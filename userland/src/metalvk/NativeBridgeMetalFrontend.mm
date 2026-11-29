@@ -33,6 +33,7 @@
 #include <sys/file.h>
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include "bridge/NativeMetalObjects.h"   // Scion: tools/metal/bridge/ (the build gives -I tools/metal)
 #include "NativeBridgeMetalFrontend.h"
@@ -369,6 +370,76 @@ static void p1273Unsupported(unsigned selector,bool baselinePrint,NSString *mess
     selector,at.dli_fname?at.dli_fname:"unknown",(unsigned long long)offset);
   }
  }
+}
+/* Rev14.1: scoped CPU/wall measurements, no fake pipeline success.
+ * The drawable pilot is off by default; never wait in commit/present/fence paths. */
+static bool p141_target();
+struct P141Cost {std::atomic<uint64_t> n{0},wall{0},cpu{0},cpuValid{0};};
+static P141Cost p141_cost[4]; /* library, function, pipeline, submit */
+struct P141Scope {
+ unsigned stage;uint64_t began;uint32_t cpu;
+ explicit P141Scope(unsigned s):stage(s),began(0),cpu(0){if(p141_target()){began=nowUs();cpu=threadCpuUs();}}
+ ~P141Scope(){if(!began)return;uint32_t end=threadCpuUs();auto &c=p141_cost[stage];c.n++;c.wall+=nowUs()-began;
+  if(cpu && end>=cpu){c.cpu+=end-cpu;c.cpuValid++;}}
+};
+static std::atomic<uint64_t> p141_drawables{0},p141_waits{0},p141_waitUs{0},p141_pipelineRefused{0},p141_nextReport{0};
+static IMP p141_originalNext;
+static bool p141_target(){
+ static const bool eligible=[](){const char *n=getprogname();return n &&
+    (!strcmp(n,"CoreLocationVanillaWhenInUseAuthPromptPlugin") || !strcmp(n,"com.apple.WebKit.GPU"));}();
+ return eligible;
+}
+static int p141_read_int(const char *key){
+ int v=0;size_t n=sizeof(v);return sysctlbyname(key,&v,&n,NULL,0)==0 && n==sizeof(v)?v:0;
+}
+static void p141_report(){
+ if(!p141_target())return;
+ uint64_t now=nowUs(),next=p141_nextReport.load(std::memory_order_relaxed);
+ if(now<next || !p141_nextReport.compare_exchange_strong(next,now+5000000))return;
+ for(unsigned s=0;s<4;s++){
+  auto &c=p141_cost[s];
+  NBSAY(@"p127141-metal-cost: pid=%d proc=%s ticks=%llu stage=%u n=%llu wall_us=%llu cpu_us=%llu cpu_valid=%llu",
+    getpid(),getprogname(),(unsigned long long)mach_absolute_time(),s,(unsigned long long)c.n.load(),
+    (unsigned long long)c.wall.load(),(unsigned long long)c.cpu.load(),(unsigned long long)c.cpuValid.load());
+ }
+ NmbShaderCacheStats cache={};bool ok=gDevice && nmb_device_shader_cache_stats(gDevice,&cache);
+ NBSAY(@"p127141-metal-producer: pid=%d proc=%s ticks=%llu drawables=%llu waits=%llu wait_us=%llu library_refused=%llu cache_valid=%u hits=%llu misses=%llu driver_hits=%llu driver_misses=%llu",
+    getpid(),getprogname(),(unsigned long long)mach_absolute_time(),(unsigned long long)p141_drawables.load(),
+    (unsigned long long)p141_waits.load(),(unsigned long long)p141_waitUs.load(),(unsigned long long)p141_pipelineRefused.load(),
+    ok?1:0,(unsigned long long)cache.hits,(unsigned long long)cache.misses,(unsigned long long)cache.driver_hits,(unsigned long long)cache.driver_misses);
+}
+static id p141_nextDrawable(id self,SEL cmd){
+ typedef id(*Next)(id,SEL);
+ static thread_local uint64_t checked=0,last=0;
+ static thread_local uintptr_t layer=0;
+ static thread_local int enabled=0,budget=0;
+ uint64_t now=nowUs();
+ if(!checked || now<checked || now-checked>=250000){
+  enabled=p141_read_int("kern.hakios.p127141_metal_pacing")==1;
+  budget=enabled?p141_read_int("kern.hakios.p12714_fps"):0;checked=now;
+ }
+ bool ours=[(CAMetalLayer*)self device]==gDeviceObject;
+ uintptr_t identity=(uintptr_t)(__bridge void*)self;
+ if(ours && enabled && (budget==20 || budget==30) && layer==identity && last && now>=last){
+  uint64_t interval=1000000u/(unsigned)budget,elapsed=now-last;
+  if(elapsed<interval){
+   uint64_t began=nowUs();usleep((useconds_t)(interval-elapsed));p141_waits++;p141_waitUs+=nowUs()-began;
+  }
+ }
+ id drawable=((Next)p141_originalNext)(self,cmd);
+ if(ours && drawable){p141_drawables++;last=nowUs();layer=identity;}
+ return drawable;
+}
+static void p141_watchDrawables(){
+ if(!p141_target())return;
+ Class cls=objc_getClass("CAMetalLayer");SEL sel=@selector(nextDrawable);
+ if(!cls)return;
+ Method m=class_getInstanceMethod(cls,sel);
+ if(!m)return;
+ p141_originalNext=method_getImplementation(m);
+ if(!p141_originalNext || p141_originalNext==(IMP)p141_nextDrawable)return;
+ class_replaceMethod(cls,sel,(IMP)p141_nextDrawable,method_getTypeEncoding(m));
+ NBSAY(@"p127141-metal-producer: pid=%d proc=%s drawable admission installed opt-in scope=thread_layer",getpid(),getprogname());
 }
 static std::atomic<uint64_t> gSaidSurfaceTextures,gBufferPresents,gDrawablePresents,gBigLoads,gBigLoadBytes,gBigLoadUs;
 // (no-copy buffers made, by callers and over IOSurfaces, and released: newBufferWithBytesNoCopy:, surfaceBuffer below)
@@ -929,7 +1000,7 @@ static std::string quartzCoreCallers();
   text+=text.empty()?"":" ";text+=c.name?c.name:head;snprintf(head,sizeof head,":%llu:",(unsigned long long)c.type);text+=head;
   for(uint64_t i=0;i<c.length;i++){snprintf(head,sizeof head,"%02x",((const uint8_t *)c.bytes)[i]);text+=head;}
  }
- const uint64_t functionBegan=nowUs();
+ P141Scope p141_measure(1);const uint64_t functionBegan=nowUs();
  NmbFunction *handle=nmb_function_new_specialized(_handle,name.UTF8String,constants.data(),(uint32_t)constants.size());gTimeFunction.add(functionBegan);
  // One S line per specialization (int-155: every QuartzCore pipeline was made on its draw, and a refused generic function would leave its
  // generic pipeline unmade without a word): the function, its constants, the time, the refusal and QuartzCore's callers.
@@ -985,7 +1056,7 @@ static std::string quartzCoreCallers();
  return names;
 }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
- const uint64_t functionBegan=nowUs();
+ P141Scope p141_measure(1);const uint64_t functionBegan=nowUs();
  NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
  if(!handle)return nil;
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
@@ -1847,10 +1918,12 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
   NBSAY(@"native-metal: the first commit: %u render passes, %u draws, %llu thousand pixels, %u dispatches, %u blits",encodedWork.passes,
    encodedWork.draws,(unsigned long long)(encodedWork.pixels>>10),encodedWork.dispatches,encodedWork.blits);
  if(self.commitIndex==1 || self.commitIndex==100 || self.commitIndex%1000==0)sayTally(self.commitIndex);
+ p141_report();
  dispatch_group_enter(_handlers);
  dispatch_group_enter(_schedulingHandlers);
  @synchronized(gInFlight){[gInFlight addObject:self];}
  if(!self.encodeFailure) {
+  P141Scope p141_measure(3);
   flushSurfaces(_surfaces);
   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
   void *context=(__bridge_retained void *)self;
@@ -2458,7 +2531,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 }
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
  const void *bytes=nullptr;size_t size=0;dispatch_data_t mapped=dispatch_data_create_map(data,&bytes,&size);
- const uint64_t libraryBegan=nowUs();
+ P141Scope p141_measure(0);const uint64_t libraryBegan=nowUs();
  NmbLibrary *handle=nmb_library_new(gDevice,bytes,size,false);(void)mapped;gTimeLibrary.add(libraryBegan);
  if(!handle)return failWith<id<MTLLibrary>>(error,@"library",nil);
  NBLibrary *library=[NBLibrary new];library.handle=handle;if(error)*error=nil;return (id<MTLLibrary>)library;
@@ -2483,7 +2556,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
   NBSAY(@"native-metal: the first library from MSL source: %lu characters to %lu bytes of metallib by Apple's front end in %llu ms",
    (unsigned long)source.length,(unsigned long)[(NSData *)contents length],(unsigned long long)((nowUs()-began)/1000));
  NSData *bytes=(NSData *)contents;
- const uint64_t libraryBegan=nowUs();
+ P141Scope p141_measure(0);const uint64_t libraryBegan=nowUs();
  NmbLibrary *handle=nmb_library_new(gDevice,bytes.bytes,bytes.length,false);gTimeLibrary.add(libraryBegan);
  if(!handle)return failWith<id<MTLLibrary>>(error,@"library from MSL source",nil);
  NBLibrary *library=[NBLibrary new];library.handle=handle;if(error)*error=nil;return (id<MTLLibrary>)library;
@@ -2497,7 +2570,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 }
 - (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
  NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;if(!bytes)return nil;
- const uint64_t libraryBegan=nowUs();
+ P141Scope p141_measure(0);const uint64_t libraryBegan=nowUs();
  NmbLibrary *handle=nmb_library_new(gDevice,bytes.bytes,bytes.length,false);gTimeLibrary.add(libraryBegan);
  if(!handle)return failWith<id<MTLLibrary>>(error,@"library",nil);
  NBLibrary *library=[NBLibrary new];library.handle=handle;if(error)*error=nil;return (id<MTLLibrary>)library;
@@ -2520,7 +2593,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  if(reflection)*reflection=nil;
  if(![(id)function isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign function");return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
- const uint64_t pipelineBegan=nowUs();
+ P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_options(gDevice,[(NBFunction *)function handle],&creation);gTimePipeline.add(pipelineBegan);
  if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
@@ -2533,7 +2606,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  std::vector<NmbBinaryArchive *> archives;
  if(!pipelineArchives(d.binaryArchives,archives,error))return nil;
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
- const uint64_t pipelineBegan=nowUs();
+ P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_descriptor(gDevice,&p,&creation);gTimePipeline.add(pipelineBegan);
  if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;
@@ -2550,7 +2623,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  std::vector<NmbBinaryArchive *> archives;
  if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
- const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+ P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
  NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);delete p;gTimePipeline.add(pipelineBegan);
  journalRenderPipeline(d,pipelineBegan,handle?nullptr:nmb_last_error(),gJournalPath.empty()?std::string():NBCost::now().since(costBegan));
  if(!handle)return failWith<id<MTLRenderPipelineState>>(error,@"render pipeline",nil);
@@ -2586,6 +2659,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 // SPI: a precompiled pipeline library (RenderBox.framework/default.pipelinelib) holds Apple GPU binaries. None is opened; the caller logs the
 // error and builds its pipelines from the shader library instead (RB::Device::render_pipeline_state).
 - (id)newPipelineLibraryWithFilePath:(NSString *)path error:(NSError **)error {
+ p141_pipelineRefused++;
  if(error)*error=nbError([NSString stringWithFormat:@"no pipeline library on this GPU: %@",path.lastPathComponent]);
  return nil;
 }
@@ -2844,6 +2918,7 @@ extern "C" bool native_bridge_metal_adopt(id object,const char *loader,const cha
  gDeviceObject=object;
  fillBaseLimits(object);
  watchDrawablePresents();
+ p141_watchDrawables();
  return true;
 }
 

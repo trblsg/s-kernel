@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include "p1274_user.h"
 #include "p127542_audio.h"
 
@@ -61,6 +62,21 @@ struct sample {
 
 static struct sample last[MAX_PROCS], now[MAX_PROCS];
 static int last_count;
+static int p141_read_int(const char *name){int v=-1;size_t n=sizeof(v);return sysctlbyname(name,&v,&n,NULL,0)==0 && n==sizeof(v)?v:-1;}
+static bool p141_focus(const char *n){
+    return !strncmp(n,"CoreLocationVanilla",19) || !strncmp(n,"com.apple.WebKit.",17) ||
+        !strcmp(n,"geod") || !strcmp(n,"locationd") || !strcmp(n,"trustd") || !strcmp(n,"amsengagementd") ||
+        !strcmp(n,"mobileassetd") || !strcmp(n,"remotemanagementd") || !strcmp(n,"bluetoothd") || strstr(n,"Poster")!=NULL;
+}
+/* Only metadata, never open, repair or delete the management database. */
+static void p141_db_meta(void){
+    const char *base="/var/mobile/Library/Application Support/com.apple.remotemanagementd";
+    const char *suffix[]={"","/RMAdminStore-Local.sqlite","/RMAdminStore-Local.sqlite-wal","/RMAdminStore-Local.sqlite-shm"};
+    for(unsigned i=0;i<4;i++){char path[256];struct stat st;snprintf(path,sizeof(path),"%s%s",base,suffix[i]);
+        int e=lstat(path,&st);if(e)printf("p127141-db: item=%u errno=%d\n",i,errno);
+        else printf("p127141-db: item=%u mode=%o uid=%u gid=%u size=%llu\n",i,(unsigned)st.st_mode,(unsigned)st.st_uid,(unsigned)st.st_gid,(unsigned long long)st.st_size);
+    }
+}
 /* Poll-observed lifetime, not a launchd/DAS decision or exact spawn hook.
  * Names are mapped to stable scalar categories, never sent as free text. */
 static unsigned p1274_process_code(const char *name)
@@ -140,7 +156,9 @@ main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	/* The actual S9 image already runs this 5s sampler; thermald may exit
 	 * when thermal_pressure is absent. No additional periodic idle wake. */
-	bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
+	bool p141=p141_read_int("kern.hakios.p127141_revision")==141;
+    unsigned p141_db_reports=0;
+    bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
 		if(audio_enabled)audio_tick();
 		p12751_persist_next();
@@ -167,7 +185,7 @@ main(int argc, char **argv)
 			int n = 0;
 			const bool p1274_observe=p1274_user_observing();
             const bool p12751_observe=p12751_boot_mode()>=0;
-            unsigned detailed=0;
+            unsigned detailed=0,p141_detailed=0;
 
 			for (int i = 0; i < count; i++) {
 				int found;
@@ -200,7 +218,20 @@ main(int argc, char **argv)
 					}
 				}
 
-				if (now[i].time > then) {
+				if(p141 && p141_detailed<12 && now[i].time>then && now[i].time-then>(at-before)/20){
+                    char pname[80]={0};
+                    if(proc_name(now[i].pid,pname,sizeof(pname))>0 && p141_focus(pname)){
+                        bool valid=prior && now[i].user>=prior->user && now[i].sys>=prior->sys &&
+                           now[i].sent>=prior->sent && now[i].received>=prior->received && now[i].csw>=prior->csw && now[i].pageins>=prior->pageins;
+                        printf("p127141-cpu: ticks=%llu pid=%d proc=%s user_ticks=%llu sys_ticks=%llu sent=%d recv=%d csw=%d pageins=%d threads=%d running=%d valid=%u\n",
+                           (unsigned long long)at,now[i].pid,pname,(unsigned long long)(valid?now[i].user-prior->user:0),
+                           (unsigned long long)(valid?now[i].sys-prior->sys:0),valid?now[i].sent-prior->sent:0,
+                           valid?now[i].received-prior->received:0,valid?now[i].csw-prior->csw:0,
+                           valid?now[i].pageins-prior->pageins:0,now[i].threads,now[i].running,valid?1:0);
+                        p141_detailed++;
+                    }
+                }
+                if (now[i].time > then) {
 					shares[n].pid = now[i].pid;
 					shares[n].time = now[i].time - then;
 					all += shares[n].time;
@@ -227,6 +258,10 @@ main(int argc, char **argv)
 			printf("cputop-meta: ticks=%llu sample_ticks=%llu processes=%d truncated=%u\n",
 			    (unsigned long long)at,(unsigned long long)(mach_absolute_time()-sample_begin),count,bytes>=(int)sizeof(pids)?1u:0u);
 		}
+        if(p141 && p141_db_reports<2 && look>= (p141_db_reports?24u:6u)){
+            int mc=p141_read_int("kern.hakios.thermal_max_mc");
+            if(mc>=1000 && mc<74000){p141_db_meta();p141_db_reports++;}
+        }
 		memcpy(last, now, sizeof(now[0]) * (size_t)count);
 		last_count = count;
 		before = at;

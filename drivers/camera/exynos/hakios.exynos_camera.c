@@ -2497,6 +2497,8 @@ bus_look(const char *step)
  * where an EEPROM would take the second byte as data). true: the sensor found, sensor_addr set.
  */
 static const uint8_t sensor_alternatives[] = { 0x10, 0x1A, 0x20, 0x2D, 0x36, 0x5A };
+static uint32_t p141_camera_profile,p141_full_scan;
+static uint64_t p141_camera_retry_at;
 
 static bool
 bus_scan(void)
@@ -2506,14 +2508,19 @@ bus_scan(void)
 	uint32_t n = 0, len = 0;
 
 	for (uint8_t a = 0x08; a <= 0x77; a++) {
+        if(p141_camera_profile && !p141_full_scan){
+            bool candidate=false;
+            for(unsigned i=0;i<sizeof(sensor_alternatives);i++)if(a==sensor_alternatives[i])candidate=true;
+            if(!candidate)continue;
+        }
 		if (hakios_hsi2c_message(&sensor_bus, a, true, &b, 1, true) == 0) {
 			seen[a] = 1;
 			n++;
 			len += (uint32_t)snprintf(list + len, sizeof(list) - len, " %02x", a);
 		}
 	}
-	say("exynos_camera: 2: the bus scanned (a one-byte read at 0x08-0x77, nothing written): %u address(es) answer%s\n",
-	    n, n ? list : ": none (no device on the bus is powered, or the bus itself is wrong: the registers above)");
+	say("exynos_camera: 2: the bus scanned (a one-byte read at %s, nothing written): %u address(es) answer%s\n",
+        p141_camera_profile&&!p141_full_scan?"six known sensor alternatives":"0x08-0x77",n,n?list:": none (no device on the bus is powered, or the bus itself is wrong: the registers above)");
 	for (uint32_t i = 0; i < sizeof(sensor_alternatives); i++) {
 		uint8_t a = sensor_alternatives[i];
 
@@ -2544,6 +2551,10 @@ sensor_up(void)
 	if (cam_rear) {
 		return rear_sensor_up();
 	}
+    if(p141_camera_profile && !p141_full_scan &&
+       mach_absolute_time()<__atomic_load_n(&p141_camera_retry_at,__ATOMIC_ACQUIRE)){
+        return false; /* do not power-cycle an absent sensor on repeated automatic opens */
+    }
 	for (uint32_t i = 0; i < NLDOS; i++) {
 		if (ldos[i].switched && (found[i] & LDO_ON) && (found[i] & LDO_VSEL) != ldos[i].vsel) {
 			say("exynos_camera: 2: %s is on at another voltage: someone else has it; nothing is written\n", ldos[i].name);
@@ -2588,6 +2599,11 @@ sensor_up(void)
 		bus_look("2");
 		if (!bus_scan()) {
 			power_down();
+            if(p141_camera_profile && !p141_full_scan){
+                uint64_t wait=0;nanoseconds_to_absolutetime(10ull*NSEC_PER_SEC,&wait);
+                __atomic_store_n(&p141_camera_retry_at,mach_absolute_time()+wait,__ATOMIC_RELEASE);
+                say("p127141-camera: absent sensor, retry backoff 10s; full diagnostic scan cam_s9_scan=1\n");
+            }
 			return false;
 		}
 		error = sensor_get(0x0000, model, 2);
@@ -3790,7 +3806,9 @@ hakios_exynos_camera_init(void)
 	if (cam_ispdiv > 15) {
 		cam_ispdiv = 1;
 	}
-	PE_parse_boot_argn("cam_s9_probe", &cam_probe, sizeof(cam_probe));
+	(void)PE_parse_boot_argn("p1279",&p141_camera_profile,sizeof(p141_camera_profile));
+    (void)PE_parse_boot_argn("cam_s9_scan",&p141_full_scan,sizeof(p141_full_scan));
+    PE_parse_boot_argn("cam_s9_probe", &cam_probe, sizeof(cam_probe));
 	PE_parse_boot_argn("cam_s9_mmu_probe", &cam_mmu_probe, sizeof(cam_mmu_probe));
 	{
 		uint32_t addr = 0;

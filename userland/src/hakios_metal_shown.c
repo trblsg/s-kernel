@@ -197,6 +197,24 @@ hakios_metal_shown(void (*say)(const char *line))
 	}
 	const char *where;
 	int named = listed(name, &where);
+    /* Loaded libraries are evidence of availability, not actual renderer use. */
+    if(say && (!strcmp(name,"com.apple.WebKit.GPU") || !strcmp(name,"CoreLocationVanillaWhenInUseAuthPromptPlugin"))){
+        static int logged;
+        if(!__atomic_exchange_n(&logged,1,__ATOMIC_RELAXED)){
+            unsigned mask=0;uint32_t count=_dyld_image_count();
+            for(uint32_t i=0;i<count;i++){
+                const char *image=_dyld_get_image_name(i);if(!image)continue;
+                if(strstr(image,"/CoreGraphics.framework/"))mask|=1;
+                if(strstr(image,"/OpenGLES.framework/"))mask|=2;
+                if(strstr(image,"/Metal.framework/"))mask|=4;
+                if(strstr(image,"/VectorKit.framework/"))mask|=8;
+                if(strstr(image,"ANGLE"))mask|=16;
+                if(strstr(image,"/WebCore.framework/"))mask|=32;
+            }
+            snprintf(line,sizeof(line),"p127141-metal-admission: pid=%d proc=%s level=%d named=%d bundle_app=%d loaded_mask=%u (presence only)",getpid(),name,level,named,isApplication(),mask);
+            say(line);
+        }
+    }
 	if (named < 0) {
 		snprintf(line, sizeof(line), "%s is not shown the device: %s says -%s", name, where, name);
 		if (say != NULL) {

@@ -368,6 +368,15 @@ look(void)
 	}
 	unsigned p14_stop=hakios_p12714_sample(last_zone_mc[0],last_zone_mc[1],last_zone_mc[2],
         good?hottest:NOT_READ_MC);
+    /* say reaches the actual USB serial path, unlike printf in Rev14. */
+    static unsigned p141_last_budget;
+    unsigned p141_budget=hakios_p12714_frame_budget();
+    if(p141_budget && (p141_budget!=p141_last_budget || reads%5==0 || p14_stop)){
+        say("p127141-thermal: ticks=%llu fps=%u previous=%u big=%d little=%d gpu=%d hottest=%d battery_cached=%d stop=%u\n",
+            (unsigned long long)mach_absolute_time(),p141_budget,p141_last_budget,
+            last_zone_mc[0],last_zone_mc[1],last_zone_mc[2],good?hottest:NOT_READ_MC,battery,p14_stop);
+        p141_last_budget=p141_budget;
+    }
     if(p14_stop && steps>=3 && !stopping && hakios_p12714_stop_claim()){
         stopping=true;
         say("p12714-thermal: critical stop reason=%u SoC=%d battery_cached=%d\n",p14_stop,good?hottest:NOT_READ_MC,battery);

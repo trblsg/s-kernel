@@ -86,6 +86,8 @@ static uint64_t p14_batt_at;
 static uint64_t p14_batt_word;
 static unsigned p14_stop_reason,p14_soc_strikes,p14_batt_strikes;
 static unsigned p14_physical_mhz;
+static int p141_slope,p141_hottest,p141_battery;
+static unsigned p141_metal_pacing;
 void hakios_p12714_enable(void){__atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);}
 unsigned hakios_p12714_enabled(void){return __atomic_load_n(&p14_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p12714_stop_claim(void){return __atomic_exchange_n(&p14_stop,1,__ATOMIC_ACQ_REL)==0;}
@@ -126,6 +128,9 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
         printf("p12714-thermal: fps=%u previous=%u big=%d little=%d gpu=%d hottest=%d battery_hundredths=%d unsatisfied=%u\n",
             fps,before,big,lit,gpu,hottest,battery,__atomic_load_n(&p14_unsatisfied,__ATOMIC_ACQUIRE));
     }
+    __atomic_store_n(&p141_slope,p14_heat.slope_mc_s,__ATOMIC_RELAXED);
+    __atomic_store_n(&p141_hottest,hottest,__ATOMIC_RELAXED);
+    __atomic_store_n(&p141_battery,battery,__ATOMIC_RELAXED);
     __atomic_store_n(&p14_stop_reason,p14_heat.stop_reason,__ATOMIC_RELEASE);
     __atomic_store_n(&p14_soc_strikes,p14_heat.soc_strikes,__ATOMIC_RELAXED);
     __atomic_store_n(&p14_batt_strikes,p14_heat.batt_strikes,__ATOMIC_RELAXED);
@@ -165,3 +170,27 @@ static int p12714_pacing_stats (__unused struct sysctl_oid *oidp,__unused void *
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12714_pacing_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12714_pacing_stats,"A","Rev14 notification cadence witness");
+
+/* Keep Rev14 sysctls for compatibility; require the new identity for pairing. */
+static int p127141_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=141;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127141_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127141_revision,"I","Rev14.1 identity");
+static int p127141_policy_stats (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[256];snprintf(out,sizeof(out),"version=1 fps=%u hottest=%d battery_hundredths=%d slope_mc_s=%d stop_reason=%u metal_pacing=%u",
+        hakios_p12714_frame_budget(),__atomic_load_n(&p141_hottest,__ATOMIC_RELAXED),
+        __atomic_load_n(&p141_battery,__ATOMIC_RELAXED),__atomic_load_n(&p141_slope,__ATOMIC_RELAXED),
+        __atomic_load_n(&p14_stop_reason,__ATOMIC_ACQUIRE),__atomic_load_n(&p141_metal_pacing,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127141_policy_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127141_policy_stats,"A","Rev14.1 early thermal policy");
+static int p127141_metal_pacing_ctl SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    int v=(int)__atomic_load_n(&p141_metal_pacing,__ATOMIC_ACQUIRE);
+    int e=sysctl_handle_int(oidp,&v,0,req);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(v && !hakios_p12714_enabled())return ENOTSUP;
+    __atomic_store_n(&p141_metal_pacing,(unsigned)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127141_metal_pacing,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127141_metal_pacing_ctl,"I","Opt-in bounded Metal drawable admission");

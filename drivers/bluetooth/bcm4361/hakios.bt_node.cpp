@@ -19,7 +19,7 @@
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSData.h>
 
-extern "C" void HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed);
+extern "C" bool HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed);
 
 class HakiosBluetooth : public IOService
 {
@@ -29,7 +29,7 @@ class HakiosBluetooth : public IOService
 OSDefineMetaClassAndStructors(HakiosBluetooth, IOService);
 
 /* Once, when the chip is up, patched and its address read. */
-void
+bool
 HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed)
 {
 	IOService * platform = IOService::getPlatform();
@@ -40,6 +40,13 @@ HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed)
 	bool ours = false;
 
 	OSSafeReleaseNULL(match);
+    unsigned any=0,all=255;
+    for(int i=0;i<6;i++){any|=hci_address[i];all&=hci_address[i];}
+    if(!any || all==255){
+        OSSafeReleaseNULL(node);
+        IOLog("p127141-bt: refusing invalid controller address publication\n");
+        return false;
+    }
 	for (int i = 0; i < 6; i++) {
 		mac[i] = hci_address[5 - i];
 	}
@@ -49,7 +56,7 @@ HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed)
 		if (platform == NULL || service == NULL || !service->init() || !service->attach(platform)) {
 			OSSafeReleaseNULL(service);
 			IOLog("HakiosBluetooth: cannot make the \"bluetooth\" service\n");
-			return;
+			return false;
 		}
 		service->setName("bluetooth");
 		node = service;
@@ -68,11 +75,21 @@ HakiosBTNodeStart(const uint8_t * hci_address, uint32_t speed)
 			node->detach(platform);
 			node->release();
 			IOLog("HakiosBluetooth: the \"bluetooth\" service did not start\n");
-			return;
+			return false;
 		}
 		node->registerService();
 	}
 	IOLog("HakiosBluetooth: %s \"bluetooth\": local-mac-address %02x:%02x:%02x:%02x:%02x:%02x, transport-speed %u\n",
 	    ours ? "our" : "the device tree's", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], speed);
+    OSData *macRead=OSDynamicCast(OSData,node->getProperty("local-mac-address"));
+    OSData *speedRead=OSDynamicCast(OSData,node->getProperty("transport-speed"));
+    bool ok=macRead && macRead->getLength()==sizeof(mac) && speedRead && speedRead->getLength()==sizeof(speed);
+    if(ok){
+        const uint8_t *m=(const uint8_t *)macRead->getBytesNoCopy();
+        const uint8_t *s=(const uint8_t *)speedRead->getBytesNoCopy(),*v=(const uint8_t *)&speed;
+        for(unsigned i=0;i<sizeof(mac);i++)if(m[i]!=mac[i])ok=false;
+        for(unsigned i=0;i<sizeof(speed);i++)if(s[i]!=v[i])ok=false;
+    }
 	node->release();
+    return ok;
 }

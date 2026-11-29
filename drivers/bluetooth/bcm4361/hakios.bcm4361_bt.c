@@ -157,7 +157,7 @@ extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler
 extern void gic_v3_spi_mask(uint32_t intid);
 extern void gic_v3_spi_unmask(uint32_t intid);
 extern void gic_v3_spi_detach(uint32_t intid);
-extern void HakiosBTNodeStart(const uint8_t *hci_address, uint32_t speed);
+extern bool HakiosBTNodeStart(const uint8_t *hci_address, uint32_t speed);
 extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
 
 #define UART_PA                 EXYNOS_UART_BT_PA
@@ -2030,7 +2030,8 @@ stage7(void)
 	resident = true;
 	if (!PE_parse_boot_argn("bt_tty", &baud, sizeof(baud)) || baud != 0) {
 		bt_tty_publish();
-		HakiosBTNodeStart(own_addr, link_baud);   /* hakios.bt_node.cpp: the "bluetooth" service bluetoothd looks for */
+		bool published=HakiosBTNodeStart(own_addr, link_baud);   /* hakios.bt_node.cpp: the "bluetooth" service bluetoothd looks for */
+        say("p127141-bt: controller registry property readback=%u; client match still requires witness\n",published?1:0);
 	}
 	return true;
 }

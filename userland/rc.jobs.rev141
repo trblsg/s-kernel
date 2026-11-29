@@ -1,0 +1,10 @@
+# Rev14.1 paired S9 profile: no automatic GPU/Vulkan/demo workload at boot.
+# All diagnostic binaries remain installed for explicit use when cool.
+# Start the existing sampler and durability service promptly.
+/redwood/bin/cputop 5 &
+/redwood/bin/var_sync 5 &
+/redwood/bin/cpu_test
+/redwood/bin/poster_cost 5 480 &
+/redwood/bin/widget_boot &
+/redwood/bin/poster_retry &
+/redwood/bin/devname

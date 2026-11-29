@@ -1,0 +1,17 @@
+const assert=require('assert'),fs=require('fs'),path=require('path');
+const read=p=>fs.readFileSync(path.join(__dirname,'../..',p),'utf8');
+const policy=read('drivers/power/hakios.p12714_policy.h'),tmu=read('drivers/power/exynos/hakios.exynos_tmu.c'),provider=read('drivers/power/hakios.thermal_provider.c'),metal=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),cam=read('drivers/camera/exynos/hakios.exynos_camera.c'),poster=read('userland/src/poster_retry.c'),jobs=read('userland/rc.jobs.rev141');
+assert(policy.includes('hottest>=74000')&&policy.includes('hottest>=80000')&&policy.includes('hottest<69000'));
+assert(policy.includes('hottest>=92000')&&policy.includes('hottest>=95000')&&policy.includes('battery_hundredths>=4700'));
+assert(tmu.includes('p127141-thermal:')&&tmu.includes('hakios_p12714_stop_claim()'));
+assert(provider.includes('p127141_revision')&&provider.includes('static unsigned p141_metal_pacing;')&&provider.includes('if(v!=0 && v!=1)return EINVAL;'));
+assert(metal.includes('p127141-metal-cost:')&&metal.includes('p127141-metal-producer:')&&metal.includes('CoreLocationVanillaWhenInUseAuthPromptPlugin'));
+const next=metal.slice(metal.indexOf('static id p141_nextDrawable'),metal.indexOf('static void p141_watchDrawables'));
+assert(next.includes('ours && enabled')&&next.includes('budget==20 || budget==30')&&next.indexOf('usleep(')<next.indexOf('((Next)p141_originalNext)'));
+const commit=metal.slice(metal.indexOf('- (void)commit {'),metal.indexOf('- (void)fireEarly {'));
+assert(!commit.includes('usleep(')&&commit.includes('nmb_command_buffer_commit'));
+assert(cam.includes('six known sensor alternatives')&&cam.includes('p141_camera_retry_at')&&cam.includes('cam_s9_scan'));
+assert(poster.includes('p141_restart_safe()')&&poster.includes('p141_read("kern.hakios.hi_display_requested")==1'));
+assert(jobs.includes('/redwood/bin/cputop 5 &')&&jobs.includes('/redwood/bin/var_sync 5 &')&&!jobs.includes('/redwood/bin/vk_test')&&!jobs.includes('/redwood/bin/mali_test'));
+assert(read('drivers/power/exynos/hakios.p12713_ufs.h').includes('if(v)return ENOTSUP;'));
+console.log('Rev14.1 source contract PASS');

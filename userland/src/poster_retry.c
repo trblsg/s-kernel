@@ -32,6 +32,7 @@
  *   usage: poster_retry [SECONDS]      give up after SECONDS (default 900)
  */
 #include <errno.h>
+#include <stdbool.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,16 @@ int proc_name(int pid, void *buffer, unsigned buffersize);
 #define TRIES           3
 
 static int pids[MAX_PROCS];
+static int p141_read(const char *name){
+    int v=-1;size_t n=sizeof(v);
+    return sysctlbyname(name,&v,&n,NULL,0)==0 && n==sizeof(v)?v:-1;
+}
+static double load(void);
+static bool p141_restart_safe(void){
+    int mc=p141_read("kern.hakios.thermal_max_mc");
+    return p141_read("kern.hakios.p12714_fps")==60 && mc>=1000 && mc<69000 &&
+        p141_read("kern.hakios.hi_display_requested")==1 && load()<QUIET;
+}
 
 /* The process called exactly NAME, or 0. */
 static int
@@ -130,6 +141,8 @@ main(int argc, char **argv)
 	int limit = argc > 1 ? atoi(argv[1]) : 900, mode = 1, board, count, tries = 0, chronod_done = 0;
 	int not_before = -1, quiet_by = -1;      /* when PosterBoard is first judged; when the load stops mattering */
 	const char *at;
+    int p141_cool=0,p141_deferred=0;
+    bool p141=p141_read("kern.hakios.p127141_revision")==141;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "poster_retry=")) != NULL) {
@@ -151,6 +164,17 @@ main(int argc, char **argv)
 		if (waited < not_before || (load() >= QUIET && waited < quiet_by)) {
 			continue;
 		}
+        /* Our optional recovery can create a fresh CPU burst. Do not run it
+         * merely because the old quiet_by deadline expired while hot/OFF. */
+        if(p141){
+            if(!p141_restart_safe()){
+                p141_cool=0;
+                if(!p141_deferred){printf("p127141-poster: recovery deferred (heat/display/load)\n");p141_deferred=1;}
+                continue;
+            }
+            if((p141_cool+=LOOK)<15)continue;
+            if(p141_deferred){printf("p127141-poster: cool foreground recovery allowed\n");p141_deferred=0;}
+        }
 		count = posters(list, sizeof(list));
 		(void)p1274_emit(5,mode,board,count,tries,waited,count>=2?2:3,0);
 		/* Do not disturb healthy widgets just because a poster check was scheduled. */
@@ -183,6 +207,7 @@ main(int argc, char **argv)
 		    count ? list : " none", tries, TRIES);
 		(void)p1274_emit(5,mode,board,count,tries,waited,5,0);
 		stop(board, "PosterBoard");
+        p141_cool=0;
 		not_before = waited + RECOVER;
 		quiet_by = not_before + QUIET_WAIT / 3;
 	}
