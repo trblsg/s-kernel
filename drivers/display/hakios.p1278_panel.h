@@ -72,6 +72,57 @@ static inline bool p144_ffc_clock_ok(uint32_t stable,uint32_t enable,const uint3
         ((r[2]&3u)<<8 | (r[3]&255u))==276u &&
         ((r[4]>>5)&7u)==2u;
 }
+/* Rev14.6: parse a complete bounded RX transaction, not an arbitrary
+ * suffix of a previous one. No caller buffer publication on failure. VC0.
+ * reason: 1 ACK error, 2 unknown/VC, 3 length/truncated, 4 duplicate,
+ * 5 no response. Headerless payload is never treated as a new packet. */
+static inline unsigned p146_rx_parse(const uint32_t *w,unsigned n,uint8_t *out,unsigned len){
+    if(!len || len>40 || n>64)return 3;
+    uint8_t tmp[40]={0};unsigned got=0;bool ended=false;
+    for(unsigned i=0;i<n;){
+        uint32_t v=w[i++];unsigned type=v&255u,size=0;
+        if(type==2){if((v>>8)&0x3f3fu)return 1;continue;}
+        if(type==8){ended=true;continue;}
+        if(ended || got)return 4;
+        if(type==0x21 || type==0x11)size=1;
+        else if(type==0x22 || type==0x12)size=2;
+        else if(type==0x1c || type==0x1a){
+            size=(v>>8)&0xffffu;
+            if(size!=len || (size+3)/4>n-i)return 3;
+            for(unsigned j=0;j<size;j++)tmp[j]=(uint8_t)(w[i+j/4]>>(8*(j%4)));
+            i+=(size+3)/4;got=size;continue;
+        }else return 2;
+        if(size!=len)return 3;
+        for(unsigned j=0;j<size;j++)tmp[j]=(uint8_t)(v>>(8+8*j));
+        got=size;
+    }
+    if(got!=len)return 5;
+    for(unsigned j=0;j<len;j++)out[j]=tmp[j];
+    return 0;
+}
+static inline bool p146_bytes_same(const uint8_t *a,const uint8_t *b,unsigned n){
+    for(unsigned i=0;i<n;i++)if(a[i]!=b[i])return false;
+    return true;
+}
+static inline bool p146_ca_valid(const uint8_t a[34]){
+    if(a[0]&0xf8u)return false;
+    for(unsigned i=2;i<34;i++)if(a[i]!=a[1])return true;
+    return false;
+}
+static inline bool p146_ffc_bytes(const uint8_t a[5]){
+    static const uint8_t expected[]={0x0d,0x10,0xb4,0x3e,0x01};
+    return p146_bytes_same(a,expected,5);
+}
+/* Decode actual PMSK fields; do not substitute a nominal frequency test.
+ * A second source of provenance may authorize the exact live tuple only. */
+static inline bool p146_pll_same(const uint32_t a[5],const uint32_t b[5]){
+    static const uint32_t mask[]={255,255,255,255,0xe0};
+    for(unsigned i=0;i<5;i++)if((a[i]&mask[i])!=(b[i]&mask[i]))return false;
+    return true;
+}
+static inline bool p146_live_ffc_ok(uint32_t stable,uint32_t enable,const uint32_t live[5],const uint32_t base[5],bool proven){
+    return proven && (stable&1u) && (enable&(1u<<23)) && p146_pll_same(live,base);
+}
 static inline bool p144_packet_drained(uint32_t f,bool long_packet){
     return !(f&0xa00u) && (f&0x400u) && (!long_packet || (f&0x100u));
 }
