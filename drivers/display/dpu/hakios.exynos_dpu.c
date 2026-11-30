@@ -442,6 +442,8 @@ static LCK_SPIN_DECLARE(psr_lock,&psr_group);
 static LCK_MTX_DECLARE(p1278_transition_lock,&psr_group);
 static bool p1278_hold,p1278_hold_fault;
 static uint32_t p1278_saved_trigger;
+static bool p145_quiet_wait; /* psr_lock; do not remask while awaiting real TE */
+static void p1278_transition_exit(bool *held){if(*held)lck_mtx_unlock(&p1278_transition_lock);}
 static void plane_off(void);
 static void psr_tick(thread_call_param_t,thread_call_param_t);
 #if __has_include(<kern/hakios_p125.h>)
@@ -538,44 +540,138 @@ bool hakios_p1278_dpu_hold_end(void){
     return ok;
 }
 bool hakios_p1278_dpu_hold_faulted(void){return __atomic_load_n(&p1278_hold_fault,__ATOMIC_ACQUIRE);}
-static bool p144_hold_begin(bool quiet){
-    if(!lck_mtx_try_lock(&p1278_transition_lock))return false;
-    lck_spin_lock(&psr_lock);
-    if(probed<=0 || mode!=2 || !decon || !dpp || !dma || !p1278_dsc ||
-       p545_dpu_masked || p1278_hold || p1278_hold_fault){
-        lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+/* Rev14.5: one bounded record per deep admission, no MMIO on mutex
+ * contention or invalid mappings. Frame progress is a TE/latch proxy, not
+ * a measurement of physical TE frequency. All snapshots under psr_lock. */
+
+struct p145_sample {uint32_t valid,shadow,trig,frame,gc,path0,path1,busy_i,busy_d,owner;};
+struct p145_trace {
+    uint32_t seq,reason,lock_polls,pre_polls,masked_polls,frame_changes;
+    uint64_t start,elapsed_us;
+    struct p145_sample first,last;
+};
+static struct p145_trace p145_last;
+static uint32_t p145_seq;
+static uint64_t p145_normal_waits,p145_normal_max_us;
+static void p145_normal_enter(void){
+    if(lck_mtx_try_lock(&p1278_transition_lock))return;
+    uint64_t start=mach_absolute_time(),ns=0;
+    lck_mtx_lock(&p1278_transition_lock);
+    absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    __atomic_add_fetch(&p145_normal_waits,1,__ATOMIC_RELAXED);
+    uint64_t us=ns/1000,old=__atomic_load_n(&p145_normal_max_us,__ATOMIC_RELAXED);
+    while(us>old && !__atomic_compare_exchange_n(&p145_normal_max_us,&old,us,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){}
+}
+static bool p145_valid_locked(void){
+    return probed>0 && mode==2 && decon && dpp && dma && p1278_dsc &&
+           !p545_dpu_masked && !p1278_hold_fault;
+}
+static bool p145_off_requested(void){
+#if __has_include(<kern/hakios_p125.h>)
+    return hakios_display_requested_on()==0;
+#else
+    return false;
+#endif
+}
+static struct p145_sample p145_sample_locked(void){
+    struct p145_sample v={0};
+    if(!p145_valid_locked())return v;
+    v.valid=1;v.shadow=rd(decon,SHADOW_REQ);v.trig=rd(decon,TRIG_CONTROL);
+    v.frame=rd(decon,FRAME_COUNT);v.gc=rd(decon,GLOBAL_CONTROL);
+    v.path0=rd(decon,DATA_PATH_0);v.path1=rd(decon,DATA_PATH_1);v.owner=psr_owner;
+    for(unsigned w=0;w<WINDOWS;w++){
+        if(!(v.path0&(1u<<(4*w))))continue;
+        int type=type_of_channel[(v.path1>>(4*w))&7];
+        if(type<0){v.busy_i|=1u<<31;continue;}
+        if(rd(idma((unsigned)type),IDMA_ENABLE)&OP_BUSY)v.busy_i|=1u<<w;
+        if(rd(dppc((unsigned)type),DPP_ENABLE)&OP_BUSY)v.busy_d|=1u<<w;
     }
+    return v;
+}
+static void p145_sample_next(struct p145_trace *t){
+    struct p145_sample v=p145_sample_locked();
+    if(t->last.valid && v.valid && t->last.frame!=v.frame)t->frame_changes++;
+    t->last=v;
+}
+static void p145_publish(struct p145_trace *t,unsigned reason){
+    uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-t->start,&ns);
+    t->elapsed_us=ns/1000;t->reason=reason;
+    lck_spin_lock(&psr_lock);t->seq=++p145_seq;p145_last=*t;lck_spin_unlock(&psr_lock);
+    say("p127145-hold: seq=%u reason=%u elapsed_us=%llu lock=%u pre=%u masked=%u frames=%u first=%u/%x/%x/%u last=%u/%x/%x/%u gc=%x busy=%x/%x owner=%u\n",
+        t->seq,t->reason,(unsigned long long)t->elapsed_us,t->lock_polls,t->pre_polls,t->masked_polls,t->frame_changes,
+        t->first.valid,t->first.shadow,t->first.trig,t->first.frame,
+        t->last.valid,t->last.shadow,t->last.trig,t->last.frame,t->last.gc,t->last.busy_i,t->last.busy_d,t->last.owner);
+}
+static bool p144_hold_begin(bool quiet){
+    struct p145_trace t={0};
+    unsigned reason=P145_MUTEX;
+    uint64_t deadline=0;
+    t.start=mach_absolute_time();
+    /* Existing show/flip/planes and attach/detach transactions share the
+     * mutex. Deep OFF may wait briefly for a whole normal submission;
+     * never sleep under psr_lock or discard an accepted frame. */
+    clock_interval_to_deadline(40,NSEC_PER_MSEC,&deadline);
+    while(!lck_mtx_try_lock(&p1278_transition_lock)){
+        if(!quiet)return false;
+        if(!p145_off_requested()){p145_publish(&t,P145_CANCEL);return false;}
+        if(mach_absolute_time()>=deadline){p145_publish(&t,P145_MUTEX);return false;}
+        t.lock_polls++;IOSleep(1);
+    }
+    lck_spin_lock(&psr_lock);
+    if(!p145_valid_locked() || p1278_hold){reason=P145_ELIG;goto pre_fail;}
+    if(quiet){t.first=p145_sample_locked();t.last=t.first;p145_quiet_wait=true;}
     if(!psr_release_locked()){
         __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
-        lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+        reason=P145_PSR;goto pre_fail;
     }
-    /* For deep OFF, give existing shadow requests a bounded chance
-     * to latch before masking TE. Never clear SHADOW_REQ by writing it.
-     * Transition mutex excludes detach; no spin lock across sleep. */
+    /* Existing stock wait_taken uses 100 ms. Keep TE unmasked, inhibit
+     * legacy PSR remask and serialize complete submissions while draining.
+     * No SHADOW_REQ clear, SW trigger, fake frame or dropped submission. */
     if(quiet){
-        for(unsigned i=0;i<25 && rd(decon,SHADOW_REQ);i++){
+        clock_interval_to_deadline(100,NSEC_PER_MSEC,&deadline);
+        for(;;){
+            p145_sample_next(&t);
+            if(!p145_off_requested()){reason=P145_CANCEL;goto pre_fail;}
+            if(!p145_valid_locked()){reason=P145_ELIG;goto pre_fail;}
+            if(!t.last.shadow)break;
+            if(mach_absolute_time()>=deadline){reason=P145_SHADOW;goto pre_fail;}
+            t.pre_polls++;
             lck_spin_unlock(&psr_lock);IOSleep(1);lck_spin_lock(&psr_lock);
             if(!psr_release_locked()){
                 __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
-                lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+                reason=P145_PSR;goto pre_fail;
             }
-        }
-        if(rd(decon,SHADOW_REQ) || probed<=0 || mode!=2 || p545_dpu_masked || p1278_hold_fault){
-            lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
         }
     }
     uint32_t trig=rd(decon,TRIG_CONTROL);
     if((trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))!=HW_TRIG_EN){
-        lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+        reason=P145_TRIGGER;goto pre_fail;
     }
-    p1278_saved_trigger=trig;p1278_hold=true;
+    p1278_saved_trigger=trig;p1278_hold=true;p145_quiet_wait=false;
     wr(decon,TRIG_CONTROL,trig|HW_TRIG_MASKED);__builtin_arm_dsb(15);
     lck_spin_unlock(&psr_lock);
-    for(unsigned i=0;i<25;i++){
-        if(rd(decon,TRIG_CONTROL)==(trig|HW_TRIG_MASKED) && p1278_dpu_transfer_idle() && (!quiet || !rd(decon,SHADOW_REQ)))return true;
-        IOSleep(1);
+    clock_interval_to_deadline(25,NSEC_PER_MSEC,&deadline);
+    for(;;){
+        lck_spin_lock(&psr_lock);
+        if(quiet)p145_sample_next(&t);
+        bool valid=p145_valid_locked();
+        reason=p145_masked_reason(valid,quiet,!quiet || p145_off_requested(),
+            valid && rd(decon,TRIG_CONTROL)==(trig|HW_TRIG_MASKED),
+            valid?rd(decon,SHADOW_REQ):0,valid && p1278_dpu_transfer_idle());
+        lck_spin_unlock(&psr_lock);
+        if(reason==P145_OK){if(quiet)p145_publish(&t,reason);return true;}
+        if(reason!=P145_DRAIN || mach_absolute_time()>=deadline)break;
+        t.masked_polls++;IOSleep(1);
     }
-    (void)hakios_p1278_dpu_hold_end();return false;
+    if(!hakios_p1278_dpu_hold_end())reason=P145_RESTORE;
+    if(quiet)p145_publish(&t,reason);
+    return false;
+pre_fail:
+    if(quiet)p145_sample_next(&t);
+    p145_quiet_wait=false;
+    lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);
+    if(quiet)p145_publish(&t,reason);
+    return false;
 }
 bool hakios_p1278_dpu_hold_begin(void){return p144_hold_begin(false);}
 bool hakios_p127144_dpu_hold_quiet(void){return p144_hold_begin(true);}
@@ -701,15 +797,19 @@ bool hakios_p1278_dpu_held_idle(uint32_t frame){
 bool hakios_p127144_dpu_held_quiet(uint32_t frame){
     P545_DISP_GUARD(false,false);
     lck_spin_lock(&psr_lock);
-    bool ok=p1278_hold && !p1278_hold_fault && !rd(decon,SHADOW_REQ) &&
-        rd(decon,TRIG_CONTROL)==(p1278_saved_trigger|HW_TRIG_MASKED) &&
-        rd(decon,FRAME_COUNT)==frame && p1278_dpu_transfer_idle();
-    lck_spin_unlock(&psr_lock);return ok;
+    struct p145_trace t=p145_last;
+    p145_sample_next(&t);
+    bool ok=t.last.valid && p1278_hold && !t.last.shadow &&
+        t.last.trig==(p1278_saved_trigger|HW_TRIG_MASKED) &&
+        t.last.frame==frame && p1278_dpu_transfer_idle();
+    lck_spin_unlock(&psr_lock);
+    if(!ok)p145_publish(&t,t.last.valid && t.last.shadow?P145_LATE_SHADOW:P145_HELD);
+    return ok;
 }
 static void
 psr_mask_locked(unsigned owner,uint32_t threshold)
 {
-    if(probed<=0 || mode!=2 || !threshold || psr_owner || p1278_hold)return;
+    if(probed<=0 || mode!=2 || !threshold || psr_owner || p1278_hold || p145_quiet_wait)return;
     uint64_t now=mach_absolute_time(),ns=0;
     if(!psr_last_frame || now<psr_last_frame)return;
     absolutetime_to_nanoseconds(now-psr_last_frame,&ns);
@@ -803,6 +903,18 @@ psr_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
 }
 #if __has_include(<kern/hakios_p125.h>)
 SYSCTL_DECL(_kern_hakios);
+static int p127145_dpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    struct p145_trace t;
+    lck_spin_lock(&psr_lock);t=p145_last;lck_spin_unlock(&psr_lock);
+    char out[512];
+    snprintf(out,sizeof(out),"version=1 seq=%u reason=%u elapsed_us=%llu lock=%u pre=%u masked=%u frames=%u first_valid=%u first_shadow=%x first_trig=%x first_frame=%u first_gc=%x last_valid=%u last_shadow=%x last_trig=%x last_frame=%u last_gc=%x path=%x/%x busy=%x/%x owner=%u normal_waits=%llu normal_max_us=%llu",
+        t.seq,t.reason,(unsigned long long)t.elapsed_us,t.lock_polls,t.pre_polls,t.masked_polls,t.frame_changes,
+        t.first.valid,t.first.shadow,t.first.trig,t.first.frame,t.first.gc,
+        t.last.valid,t.last.shadow,t.last.trig,t.last.frame,t.last.gc,t.last.path0,t.last.path1,t.last.busy_i,t.last.busy_d,t.last.owner,
+        (unsigned long long)__atomic_load_n(&p145_normal_waits,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p145_normal_max_us,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127145_dpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127145_dpu_stats,"A","Rev14.5 deep admission trace, read-only");
 static int
 p1273_psr_sysctl(__unused struct sysctl_oid *oidp,__unused void *arg1,__unused int arg2,struct sysctl_req *req)
 {
@@ -827,6 +939,8 @@ int
 hakios_scanout_show(uint64_t phys, uint32_t rowbytes)
 {
 	P545_DISP_GUARD(true,-1);
+	p145_normal_enter();
+	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t i;
 
@@ -867,6 +981,8 @@ int
 hakios_scanout_flip(unsigned index)
 {
 	P545_DISP_GUARD(true,-1);
+	p145_normal_enter();
+	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t i;
 
@@ -1172,6 +1288,8 @@ hakios_scanout_planes(uint64_t upper, uint32_t upper_rowbytes, uint64_t lower, u
     uint32_t y, uint32_t w, uint32_t h)
 {
 	P545_DISP_GUARD(true,-1);
+	p145_normal_enter();
+	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t ui;
 	uint32_t img, sw, sh, pw, ph, px0, py0, px1, py1, dw, dh;
@@ -1251,7 +1369,6 @@ p1278_scanout_detach_locked(const char *why)
 	channel_type = boot_type;
 }
 
-static void p1278_transition_exit(bool *held){if(*held)lck_mtx_unlock(&p1278_transition_lock);}
 void
 hakios_scanout_detach(const char *why)
 {

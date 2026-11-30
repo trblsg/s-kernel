@@ -75,6 +75,18 @@ static inline bool p144_ffc_clock_ok(uint32_t stable,uint32_t enable,const uint3
 static inline bool p144_packet_drained(uint32_t f,bool long_packet){
     return !(f&0xa00u) && (f&0x400u) && (!long_packet || (f&0x100u));
 }
+enum { P145_OK=0,P145_MUTEX=1,P145_ELIG=2,P145_PSR=3,P145_SHADOW=4,
+       P145_TRIGGER=5,P145_MASK=6,P145_DRAIN=7,P145_CANCEL=8,
+       P145_RESTORE=9,P145_LATE_SHADOW=10,P145_HELD=11 };
+/* Pure admission policy: cancellation, invalid mapping and mask/shadow
+ * disagreement cannot be treated as transfer-idle success. */
+static inline unsigned p145_masked_reason(bool valid,bool quiet,bool off,bool mask_ok,uint32_t shadow,bool idle){
+    if(!valid)return P145_ELIG;
+    if(quiet && !off)return P145_CANCEL;
+    if(!mask_ok)return P145_MASK;
+    if(quiet && shadow)return P145_LATE_SHADOW;
+    return idle?P145_OK:P145_DRAIN;
+}
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s);
 bool hakios_p1278_dpu_hold_begin(void);
 bool hakios_p1278_dpu_hold_end(void);

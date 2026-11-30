@@ -9,7 +9,7 @@ assert(sync.includes('p144_clock_witness() && p144_ffc_pre')&&sync.includes('if(
 assert(panel.includes('ml_io_map(0x16160000ULL,0x1000)')&&panel.includes('p144_dphy+0xc10+4*i'));
 const packet=between(panel,'dsim_packet(uint32_t header','/* one DCS command');
 assert((packet.match(/deadline_us\(50000\)/g)||[]).length===1&&packet.includes('p144_packet_drained(f,len!=0)')&&packet.includes('mach_absolute_time()<=deadline'));
-assert(dpu.includes('for(unsigned i=0;i<25 && rd(decon,SHADOW_REQ);i++)')&&dpu.includes('lck_spin_unlock(&psr_lock);IOSleep(1);lck_spin_lock(&psr_lock)'));
+assert(dpu.includes('clock_interval_to_deadline(100,NSEC_PER_MSEC,&deadline)')&&dpu.includes('lck_spin_unlock(&psr_lock);IOSleep(1);lck_spin_lock(&psr_lock)'));
 assert(panel.includes('hakios_p127144_dpu_hold_quiet()')&&panel.includes('hakios_p127144_dpu_held_quiet(p1278_pre_dpu.frame)'));
 const off=between(panel,'/* After 28 commits','panel_asleep=true;fresh_off_ok');
 assert(off.indexOf('IOSleep(100)')<off.indexOf('hakios_p1278_dpu_hold_end()'));

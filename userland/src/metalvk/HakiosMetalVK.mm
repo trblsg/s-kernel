@@ -323,11 +323,21 @@ static id p1275_layout_shim(id self,SEL sel,MTLTextureDescriptor *d,BOOL backed)
     pthread_mutex_lock(&gLock);
     if(gState==LAZY && gDevice==self && p12751_early_allowed() && p1275_layout_disabled() && !hakios_metal_is_window_server()){
         unsigned n=++p1275_deferred;
-        if(n==1 || n%32==0){
-            if(p12751_user_boot())say("P12751 layout early_nil=%u backed=%u",n,(unsigned)backed);
-            (void)p1274_emit(6,100,n,(uint64_t)backed,0,0,0,0);
+        /* Preserve lazy nil and diagnostic event sampling. Bound expensive
+         * console/file/NSLog work to first + one per 5s per process, and
+         * perform it outside gLock. No new device open or layout contract. */
+        bool log=false;
+        if((n==1 || n%32==0) && p12751_user_boot()){
+            static uint64_t next=0;
+            struct timespec ts={};
+            if(clock_gettime(CLOCK_MONOTONIC,&ts)==0){
+                uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+                if(n==1 || now>=next){log=true;next=now+5000000000ull;}
+            }else if(n==1)log=true;
         }
         pthread_mutex_unlock(&gLock);
+        if(log)say("P12751 layout early_nil=%u backed=%u rate=5s",n,(unsigned)backed);
+        if(n==1 || n%32==0)(void)p1274_emit(6,100,n,(uint64_t)backed,0,0,0,0);
         /* Natural selector evidence: at most 12 descriptors/process,
          * only when the independent busy-window probe is armed. */
         static unsigned sampled52=0;

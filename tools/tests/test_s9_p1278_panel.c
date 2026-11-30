@@ -71,6 +71,14 @@ static void active_test(void){
 }
 int main(void){
     actual_test();active_test();
+    assert(p145_masked_reason(true,true,true,true,0,true)==P145_OK);
+    assert(p145_masked_reason(false,true,true,true,0,true)==P145_ELIG);
+    assert(p145_masked_reason(true,true,false,true,0,true)==P145_CANCEL);
+    assert(p145_masked_reason(true,true,true,false,0,true)==P145_MASK);
+    assert(p145_masked_reason(true,true,true,true,0x8000003f,true)==P145_LATE_SHADOW);
+    assert(p145_masked_reason(true,true,true,true,0,false)==P145_DRAIN);
+    assert(p145_masked_reason(true,false,false,true,0x8000003f,true)==P145_OK);
+    puts("Rev14.5 masked admission predicates PASS");
     /* DTS exact reference and live register masks. FFC must be skipped
      * if PLL not stable, not enabled, or any P/M/S/K component differs. */
     const uint32_t pll[]={0x4e,0xc5,0x09,0x14,0x40};
