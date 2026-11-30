@@ -1579,6 +1579,9 @@ static struct hakios_sensor_sample queue[QUEUE];
 static uint32_t q_head, q_tail, q_lost;
 static bool q_waiting;
 static int q_readers;
+/* Last observed callback/request owner, not a per-file descriptor lease. */
+static uint64_t p142_sensor_open,p142_sensor_close,p142_gnss_open,p142_gnss_close,p142_rate_requests;
+static uint32_t p142_sensor_pid,p142_gnss_pid,p142_rate_pid,p142_rate_id,p142_rate_ms,p142_q_snapshot,p142_g_snapshot;
 
 /*
  * Set by the console's "sensors fake X Y Z S": for S seconds the accelerometer samples handed to user space read X, Y,
@@ -1751,6 +1754,9 @@ sensors_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unu
 {
 	lck_mtx_lock(&shub_lock);
 	q_readers++;
+    __atomic_fetch_add(&p142_sensor_open,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_sensor_pid,(uint32_t)proc_selfpid(),__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_q_snapshot,(unsigned)q_readers,__ATOMIC_RELEASE);
 	q_tail = q_head;
 	lck_mtx_unlock(&shub_lock);
 	return 0;
@@ -1763,6 +1769,8 @@ sensors_close(__unused dev_t dev, __unused int flags, __unused int devtype, __un
 	if (q_readers > 0) {
 		q_readers--;
 	}
+	__atomic_fetch_add(&p142_sensor_close,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_q_snapshot,(unsigned)q_readers,__ATOMIC_RELEASE);
 	if (q_readers == 0 && rates_made) {
 		rates_to_boot_locked();
 	}
@@ -1848,6 +1856,10 @@ sensors_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			if (!rates_made) {
 				rates_to_boot_locked();
 			}
+			__atomic_fetch_add(&p142_rate_requests,1,__ATOMIC_RELAXED);
+            __atomic_store_n(&p142_rate_pid,(uint32_t)proc_selfpid(),__ATOMIC_RELAXED);
+            __atomic_store_n(&p142_rate_id,(uint32_t)id,__ATOMIC_RELAXED);
+            __atomic_store_n(&p142_rate_ms,r.period_ms,__ATOMIC_RELAXED);
 			if (rate_ms[id] != r.period_ms) {
 				rate_ms[id] = r.period_ms;
 				rate_pending |= 1ull << id;
@@ -1929,6 +1941,17 @@ static int p12713_shub_stats(__unused struct sysctl_oid *o,__unused void *a,__un
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12713_shub_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12713_shub_stats,"A","Rev13 gyro/mag reason, requested, applied snapshot");
+static int p127142_shub_owners(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[320];snprintf(out,sizeof(out),"version=1 readers=%u gnss=%u sensor_open=%llu sensor_close=%llu gnss_open=%llu gnss_close=%llu last_sensor_pid=%u last_gnss_pid=%u rate_requests=%llu last_rate_pid=%u last_rate_id=%u last_rate_ms=%u scope=callback_witness",
+      __atomic_load_n(&p142_q_snapshot,__ATOMIC_ACQUIRE),__atomic_load_n(&p142_g_snapshot,__ATOMIC_ACQUIRE),
+      (unsigned long long)__atomic_load_n(&p142_sensor_open,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p142_sensor_close,__ATOMIC_RELAXED),
+      (unsigned long long)__atomic_load_n(&p142_gnss_open,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p142_gnss_close,__ATOMIC_RELAXED),
+      __atomic_load_n(&p142_sensor_pid,__ATOMIC_RELAXED),__atomic_load_n(&p142_gnss_pid,__ATOMIC_RELAXED),
+      (unsigned long long)__atomic_load_n(&p142_rate_requests,__ATOMIC_RELAXED),__atomic_load_n(&p142_rate_pid,__ATOMIC_RELAXED),
+      __atomic_load_n(&p142_rate_id,__ATOMIC_RELAXED),__atomic_load_n(&p142_rate_ms,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_shub_owners,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_shub_owners,"A","Rev14.2 sensor callback ownership witness");
 static int
 p127_shub_sysctl(__unused struct sysctl_oid *oidp,__unused void *arg1,__unused int arg2,struct sysctl_req *req)
 {
@@ -2137,6 +2160,9 @@ gnss_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused
 {
 	lck_mtx_lock(&shub_lock);
 	gnss_readers++;
+    __atomic_fetch_add(&p142_gnss_open,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_gnss_pid,(uint32_t)proc_selfpid(),__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_g_snapshot,(unsigned)gnss_readers,__ATOMIC_RELEASE);
 	lck_mtx_unlock(&shub_lock);
 	return 0;
 }
@@ -2148,6 +2174,8 @@ gnss_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unuse
 	if (gnss_readers > 0 && --gnss_readers == 0) {
 		gnss_tail = gnss_head;
 	}
+    __atomic_fetch_add(&p142_gnss_close,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p142_g_snapshot,(unsigned)gnss_readers,__ATOMIC_RELEASE);
 	lck_mtx_unlock(&shub_lock);
 	return 0;
 }

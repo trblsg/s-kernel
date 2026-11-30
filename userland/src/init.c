@@ -1110,6 +1110,17 @@ mount_writable(void)
 
 	/* the directories of the data volume, as listed in the template that ships with Darwin (sysimage/mkvarskel.py) */
 	read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
+    /* Witness the actual packaged template, not the EXTRA list alone. */
+    unsigned p142_app=0,p142_rm=0;
+    for(const char *p=skeleton;*p;){
+        const char *end=strchr(p,'\n');size_t len=end?(size_t)(end-p):strlen(p);
+        const char app[]="\t/private/var/mobile/Library/Application Support";
+        const char rm[]="\t/private/var/mobile/Library/Application Support/com.apple.remotemanagementd";
+        if(p[0]=='d' && len>=sizeof(app)-1 && !memcmp(p+len-(sizeof(app)-1),app,sizeof(app)-1))p142_app++;
+        if(p[0]=='d' && len>=sizeof(rm)-1 && !memcmp(p+len-(sizeof(rm)-1),rm,sizeof(rm)-1))p142_rm++;
+        if(!end)break;p=end+1;
+    }
+    printf("p127142-var-skeleton: kept=%d app_support_rows=%u rm_rows=%u\n",var_kept,p142_app,p142_rm);
 	for (char *line = skeleton; ok && *line;) {
 		char *end = strchr(line, '\n'), *f[6];
 		int count;

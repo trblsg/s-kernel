@@ -66,10 +66,17 @@ static int p141_read_int(const char *name){int v=-1;size_t n=sizeof(v);return sy
 static bool p141_focus(const char *n){
     return !strncmp(n,"CoreLocationVanilla",19) || !strncmp(n,"com.apple.WebKit.",17) ||
         !strcmp(n,"geod") || !strcmp(n,"locationd") || !strcmp(n,"trustd") || !strcmp(n,"amsengagementd") ||
-        !strcmp(n,"mobileassetd") || !strcmp(n,"remotemanagementd") || !strcmp(n,"bluetoothd") || strstr(n,"Poster")!=NULL;
+        !strcmp(n,"mobileassetd") || !strcmp(n,"UserEventAgent") || !strcmp(n,"RemoteManagementAgent") || !strcmp(n,"remotemanagementd") || !strcmp(n,"bluetoothd") || strstr(n,"Poster")!=NULL;
 }
 /* Only metadata, never open, repair or delete the management database. */
 static void p141_db_meta(void){
+    const char *parents[]={"/var","/private/var","/private/var/mobile","/private/var/mobile/Library","/private/var/mobile/Library/Application Support","/private/var/mobile/Library/Application Support/com.apple.remotemanagementd"};
+    for(unsigned i=0;i<sizeof(parents)/sizeof(parents[0]);i++){
+        struct stat st;int e=lstat(parents[i],&st);
+        if(e)printf("p127142-db-parent: item=%u errno=%d uid_self=%u\n",i,errno,(unsigned)geteuid());
+        else printf("p127142-db-parent: item=%u mode=%o uid=%u gid=%u dev=%llu ino=%llu\n",i,(unsigned)st.st_mode,(unsigned)st.st_uid,(unsigned)st.st_gid,(unsigned long long)st.st_dev,(unsigned long long)st.st_ino);
+        if(i==0 && !e && S_ISLNK(st.st_mode)){char link[128];ssize_t n=readlink(parents[i],link,sizeof(link)-1);if(n>=0){link[n]=0;printf("p127142-db-parent: var_link=%s\n",link);}}
+    }
     const char *base="/var/mobile/Library/Application Support/com.apple.remotemanagementd";
     const char *suffix[]={"","/RMAdminStore-Local.sqlite","/RMAdminStore-Local.sqlite-wal","/RMAdminStore-Local.sqlite-shm"};
     for(unsigned i=0;i<4;i++){char path[256];struct stat st;snprintf(path,sizeof(path),"%s%s",base,suffix[i]);

@@ -10,6 +10,9 @@ Where this tree comes from:
 
 In the repository:
 
+- Rev14.2 MAX77705 read-only shadow: policy values and register interpretation adapted from Scion-Project/scion-kernel commit
+  21a0c44ab69af06699ce0dfe3d57255094403286 (#421), based on Samsung starlte DTS. No active charger writer imported.
+
 - XNU (Apple): the kernel sources are fetched by xnu/apply.sh from github.com/apple-oss-distributions/xnu;
   our patch and files are a derivative work under the Apple Public Source License 2.0 (LICENSE.APSL).
 - ios-on-pixel-10 (TheAndersMadsen; Scion-Project/scion-blazer): devices/blazer/carried/ holds kernel-side files that are its

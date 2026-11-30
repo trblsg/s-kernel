@@ -1190,7 +1190,9 @@ static bool p545_mfc_restore_locked(bool preempt){
          * even when the actual hardware rollback was successful. */
         bool clean=!irq_answer && !R(HOST2RISC_INT) && !R(RISC2HOST_INT);
         bool irq_clean=p545_mfc_irq_open();
-        p545_mfc_restores++;__atomic_store_n(&p545_mfc_restore_pending,0,__ATOMIC_RELEASE);
+        p545_mfc_restores++;
+        /* A verified clock alone is not an IRQ restore witness. */
+        if(irq_clean)__atomic_store_n(&p545_mfc_restore_pending,0,__ATOMIC_RELEASE);
         if(!clean || !irq_clean){p545_mfc_fault++;p545_mfc_qualified=false;return false;}
     }else{
         p545_mfc_fault++;p545_mfc_qualified=false;dead=1;P54_MFC_SET(16u);
@@ -1217,14 +1219,14 @@ static bool p545_mfc_apply_locked(void){
     if((q&7u)!=QCH_REQ || dbg!=4u || irq_answer || R(HOST2RISC_INT) || R(RISC2HOST_INT)){
         unsigned why=((q&7u)!=QCH_REQ?4096u:0u)|(dbg!=4u?8192u:0u);
         if(!why)why=16384u;
-        if(!p545_mfc_irq_open()){p545_mfc_fault++;why|=65536u;}
+        if(!p545_mfc_irq_open()){__atomic_store_n(&p545_mfc_restore_pending,1,__ATOMIC_RELEASE);p545_mfc_fault++;why|=65536u;}
         return p14_mfc_preflight_fail(why);
     }
     IODelay(20);
     if(rd(cmu_mfc,P545_MFC_QCH)!=q || rd(cmu_mfc,P545_MFC_DBG)!=dbg || !p545_mfc_irq_clean() ||
        irq_answer || R(HOST2RISC_INT) || R(RISC2HOST_INT)){
         unsigned why=32768u;
-        if(!p545_mfc_irq_open()){p545_mfc_fault++;why|=65536u;}
+        if(!p545_mfc_irq_open()){__atomic_store_n(&p545_mfc_restore_pending,1,__ATOMIC_RELEASE);p545_mfc_fault++;why|=65536u;}
         return p14_mfc_preflight_fail(why);
     }
     p14_mfc_reason=0;

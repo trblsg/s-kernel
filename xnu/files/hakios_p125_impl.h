@@ -128,11 +128,41 @@ void hakios_p1273_identity(uint64_t *tid,uint64_t *task_id,uint32_t *pid)
     *task_id=task?task->task_uniqueid:0;
     *pid=task && task!=kernel_task?(uint32_t)task_pid(task):0;
 }
+/* Completed recount intervals only; no allocation or locks in hook. */
+uint32_t hakios_p127142_burst_enabled;
+struct p142_run hakios_p127142_runs[8][P142_RING];
+uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
+bool hakios_p127142_recording(void){
+    uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) &&
+        (lease&P127_MASK)==69u && lease!=__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE);
+}
+static void p142_recount(unsigned cpu,void *p,void *t,uint64_t end,uint64_t ticks){
+    uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
+    if(!__atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) ||
+       (lease&P127_MASK)!=69u || lease==__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE))return;
+    thread_t th=(thread_t)p;task_t task=(task_t)t;
+    unsigned kind=(th->options&TH_OPT_IDLE_THREAD)?0u:task==kernel_task?1u:2u;
+    if(!kind)return;
+    uint64_t n=__atomic_fetch_add(&hakios_p127142_head[cpu],1,__ATOMIC_RELAXED);
+    struct p142_run *r=&hakios_p127142_runs[cpu][n%P142_RING];
+    __atomic_store_n(&r->seq,2*n+1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->lease,lease,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->end,end,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->ticks,ticks,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->tid,th->thread_id,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->task,task->task_uniqueid,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->pid,kind==2?(uint32_t)task_pid(task):0,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->kind,kind,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->seq,2*n+2,__ATOMIC_SEQ_CST);
+}
 void hakios_p1273_recount(void *p,void *t,uint64_t end,uint64_t ticks,bool from_user,bool switched)
 {
     if(!p || !t || !ticks || ticks>end)return;
     unsigned cpu=hakios_p125_cpu();
     if(cpu>=8)return;
+    p142_recount(cpu,p,t,end,ticks);
+    if(__atomic_load_n(&hakios_p1273_trace_state,__ATOMIC_ACQUIRE)!=2)return;
     uint64_t gen=__atomic_load_n(&hakios_p1273_trace_generation,__ATOMIC_ACQUIRE);
     __atomic_fetch_add(&p1273_trace_inflight[cpu],1,__ATOMIC_SEQ_CST);
     if(__atomic_load_n(&hakios_p1273_trace_state,__ATOMIC_SEQ_CST)!=2 ||

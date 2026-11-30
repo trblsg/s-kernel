@@ -25,6 +25,46 @@ static uint64_t p13_floor_ticks,p13_suspend_ticks;
 static uint32_t p12_abort_cpu,p12_abort_ufs,p12_abort_input,p12_abort_thermal;
 static uint64_t p14_guard_claim,p14_guard_ready,p14_guard_at,p14_guard_sums;
 static uint64_t p12710_backoff_until;
+static int p127142_burst_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_ACQUIRE);int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;if(v!=0 && v!=1)return EINVAL;if(v && !p1279_profile)return EPERM;
+    __atomic_store_n(&hakios_p127142_burst_enabled,(unsigned)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_burst,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_burst_ctl,"I","Bounded completed recount witness during Composite69");
+static void p142_burst_report(uint64_t lease,uint64_t at){
+    uint64_t span=p1274_ticks_ms(100),lo=at>span?at-span:0;
+    for(unsigned cpu=0;cpu<8;cpu++){
+        struct {uint64_t tid,task,ticks;uint32_t pid,kind;} owners[16]={0};
+        unsigned n=0,valid=0,unstable=0;uint64_t total=0,unknown=0,earliest=at;
+        uint64_t head=__atomic_load_n(&hakios_p127142_head[cpu],__ATOMIC_ACQUIRE);
+        for(unsigned i=0;i<P142_RING && i<head;i++){
+            uint64_t index=head-1-i;struct p142_run *r=&hakios_p127142_runs[cpu][index%P142_RING];
+            uint64_t seq=__atomic_load_n(&r->seq,__ATOMIC_SEQ_CST);
+            if(seq!=2*index+2){unstable++;continue;}
+            uint64_t l=__atomic_load_n(&r->lease,__ATOMIC_SEQ_CST),end=__atomic_load_n(&r->end,__ATOMIC_SEQ_CST);
+            uint64_t ticks=__atomic_load_n(&r->ticks,__ATOMIC_SEQ_CST),tid=__atomic_load_n(&r->tid,__ATOMIC_SEQ_CST),task=__atomic_load_n(&r->task,__ATOMIC_SEQ_CST);
+            uint32_t pid=__atomic_load_n(&r->pid,__ATOMIC_SEQ_CST),kind=__atomic_load_n(&r->kind,__ATOMIC_SEQ_CST);
+            if(seq!=__atomic_load_n(&r->seq,__ATOMIC_SEQ_CST)){unstable++;continue;}
+            if(l!=lease || !ticks || ticks>end || end<=lo || end>at)continue;
+            uint64_t begin=end-ticks;if(begin<lo)begin=lo;
+            if(begin<earliest)earliest=begin;
+            ticks=end-begin;total+=ticks;valid++;
+            unsigned j;for(j=0;j<n;j++)if(owners[j].tid==tid && owners[j].task==task)break;
+            if(j==16){unknown+=ticks;continue;}
+            if(j==n){n++;owners[j].tid=tid;owners[j].task=task;owners[j].pid=pid;owners[j].kind=kind;}
+            owners[j].ticks+=ticks;
+        }
+        say("p127142-burst: lease=%llu at=%llu cpu=%u window_ticks=%llu records=%u unstable=%u known_busy_ticks=%llu overflow_ticks=%llu earliest=%llu scope=completed_recount_only\n",
+            (unsigned long long)lease,(unsigned long long)at,cpu,(unsigned long long)span,valid,unstable,(unsigned long long)(total-unknown),(unsigned long long)unknown,(unsigned long long)earliest);
+        for(unsigned rank=0;rank<3 && rank<n;rank++){
+            unsigned best=0;for(unsigned j=1;j<n;j++)if(owners[j].ticks>owners[best].ticks)best=j;
+            if(!owners[best].ticks)break;
+            say("p127142-owner: lease=%llu cpu=%u rank=%u pid=%u tid=%llu task=%llu kind=%u ticks=%llu\n",
+                (unsigned long long)lease,cpu,rank+1,owners[best].pid,(unsigned long long)owners[best].tid,(unsigned long long)owners[best].task,owners[best].kind,(unsigned long long)owners[best].ticks);
+            owners[best].ticks=0;
+        }
+    }
+}
 static const unsigned p1277_auto_modes[]={17u,33u,49u,65u,5u};
 static const uint32_t p1277_auto_rates[]={949000u,832000u,715000u,598000u};
 static const uint32_t p1277_auto_uv[]={731250u,700000u,668750u,637500u};
@@ -71,7 +111,8 @@ static unsigned p12710_auto_guard_detail(uint64_t lease,unsigned *subreason){
            lease==__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE)){
             uint64_t seen=__atomic_load_n(&p14_guard_claim,__ATOMIC_RELAXED);
             if(seen!=lease && __atomic_compare_exchange_n(&p14_guard_claim,&seen,lease,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
-                __atomic_store_n(&p14_guard_at,now,__ATOMIC_RELAXED);
+                __atomic_store_n(&hakios_p127142_frozen,lease,__ATOMIC_RELEASE);
+                 __atomic_store_n(&p14_guard_at,now,__ATOMIC_RELAXED);
                 __atomic_store_n(&p14_guard_sums,((uint64_t)clusters[1].sum_now<<32)|clusters[0].sum_now,__ATOMIC_RELAXED);
                 __atomic_store_n(&p14_guard_ready,lease,__ATOMIC_RELEASE);
             }
@@ -459,6 +500,7 @@ static void p1277_auto_tick_locked(uint64_t now){
                         say("p12714-cpu-guard: lease=%llu at_ticks=%llu big_sum=%u lit_sum=%u witness=guard_sample_not_pid\n",
                             (unsigned long long)lease,(unsigned long long)__atomic_load_n(&p14_guard_at,__ATOMIC_RELAXED),
                             (unsigned)(sums>>32),(unsigned)sums);
+                         if(__atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_ACQUIRE))p142_burst_report(lease,__atomic_load_n(&p14_guard_at,__ATOMIC_RELAXED));
                     }
                     if(p1277_auto_last_reason==7)p12_abort_input++;
                     if(p1277_auto_last_reason==2)p12_abort_thermal++;

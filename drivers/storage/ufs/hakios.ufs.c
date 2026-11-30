@@ -1402,7 +1402,9 @@ hakios_var_save_on_return(void)
 
 		printf("ufs: the run is ending: the file systems synced, the data volume's last writes into %s\n",
 		    (const char *)ufs_page->part[ufs_write_part].name);
-		e = sync_internal();
+		uint64_t p142_begin=mach_absolute_time();
+        e = sync_internal();
+        nufs_say("p127142-var-return: begin_ticks=%llu end_ticks=%llu sync_result=%d scope=kernel_sync_internal\n",(unsigned long long)p142_begin,(unsigned long long)mach_absolute_time(),e);
 		printf("ufs: synced (%d); %llu writes, %llu MB this run\n", e, ufs_writes, ufs_write_bytes >> 20);
 	}
 	if (!ufs_ready || ufs_write_part < 0 || ufs_var_save != VAR_SAVE_IDLE) {

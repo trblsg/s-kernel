@@ -88,6 +88,8 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 #include <sys/hakios.exynos_hsi2c.h>
 #include <sys/hakios.input.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
+#include "hakios.p127142_charge.h"
 #include <sys/hakios.exynos_soc.h>
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
@@ -869,6 +871,69 @@ haptic_start(void)
  * max77705_diag=1: the charger's registers 0xB2-0xC5, raw, in one line, and what they say (only reads; see the top of
  * this file). A register that does not answer reads "--".
  */
+/* Rev14.2 shadow samples on the existing worker only. No new I2C
+ * thread, MUIC opcodes, watchdog kick or current writes. */
+extern bool hakios_p127142_usb_host(void);
+extern int hakios_display_requested_on(void);
+static uint32_t p142_chg_shadow;
+static struct p142_charge_state p142_chg_state;
+static uint64_t p142_chg_seq,p142_chg_at,p142_chg_raw,p142_chg_raw2,p142_chg_out,p142_chg_bat;
+static void p142_charger_shadow(const struct hakios_battery_state *b,bool battery_ok){
+    if(!__atomic_load_n(&p142_chg_shadow,__ATOMIC_ACQUIRE))return;
+    struct p142_charge_in in={0};
+    uint64_t ns=0,at=mach_absolute_time();absolutetime_to_nanoseconds(at,&ns);
+    in.seconds=ns/NSEC_PER_SEC;
+    in.valid=read8(MUIC,MUIC_BC_STATUS,&in.bc)==0 &&
+        read8(MUIC,MUIC_USBC_STATUS1,&in.st1)==0 &&
+        read8(CHARGER,CHG_INT_OK,&in.ok)==0 &&
+        read8(CHARGER,0xB3,&in.dtls00)==0 && read8(CHARGER,0xB4,&in.dtls01)==0 &&
+        read8(CHARGER,0xB5,&in.dtls02)==0 && read8(CHARGER,0xB7,&in.c00)==0 &&
+        read8(CHARGER,0xB9,&in.c02)==0 && read8(CHARGER,0xBB,&in.c04)==0 &&
+        read8(CHARGER,0xBD,&in.c06)==0 && read8(CHARGER,0xC0,&in.c09)==0;
+    in.temp_valid=battery_ok && b->present && last_adc>=0;
+    in.temp=battery_ok?b->temperature_hundredths:-27300;
+    in.soc=battery_ok?b->percent_hundredths:0;in.uv=battery_ok?b->voltage_uv:0;
+    in.host=hakios_p127142_usb_host();in.siop=hakios_display_requested_on()!=0;
+    struct p142_charge_out o=p142_charge_step(&p142_chg_state,&in);
+    uint64_t raw=(uint64_t)in.bc|((uint64_t)in.st1<<8)|((uint64_t)in.ok<<16)|((uint64_t)in.dtls00<<24)|
+        ((uint64_t)in.dtls01<<32)|((uint64_t)in.dtls02<<40)|((uint64_t)in.c00<<48)|((uint64_t)in.c02<<56);
+    uint64_t raw2=(uint64_t)in.c04|((uint64_t)in.c06<<8)|((uint64_t)in.c09<<16)|
+        ((uint64_t)in.valid<<24)|((uint64_t)in.temp_valid<<25)|((uint64_t)in.host<<26)|((uint64_t)in.siop<<27);
+    uint64_t out=(uint64_t)o.input_ma|((uint64_t)o.charge_ma<<16)|((uint64_t)o.reason<<32)|
+        ((uint64_t)o.source<<48)|((uint64_t)o.allow_charge<<56);
+    uint64_t bat=(uint32_t)in.temp|((uint64_t)(uint32_t)in.soc<<32);
+    __atomic_fetch_add(&p142_chg_seq,1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p142_chg_at,at,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p142_chg_raw,raw,__ATOMIC_SEQ_CST);__atomic_store_n(&p142_chg_raw2,raw2,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p142_chg_out,out,__ATOMIC_SEQ_CST);__atomic_store_n(&p142_chg_bat,bat,__ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&p142_chg_seq,1,__ATOMIC_SEQ_CST);
+    say("p127142-charger: ticks=%llu valid=%u temp_valid=%u bc=%02x st1=%02x int_ok=%02x dtls00=%02x dtls01=%02x dtls02=%02x c00=%02x c02=%02x c04=%02x c06=%02x c09=%02x input_ma=%u charge_ma=%u source=%u host=%u siop=%u policy_input_ma=%u policy_charge_ma=%u allow=%u reason=%x wdt_expired=%u battery=%d soc=%d uv=%d writes=0\n",
+        (unsigned long long)at,in.valid,in.temp_valid,in.bc,in.st1,in.ok,in.dtls00,in.dtls01,in.dtls02,in.c00,in.c02,in.c04,in.c06,in.c09,
+        o.actual_input_ma,o.actual_charge_ma,o.source,in.host,in.siop,o.input_ma,o.charge_ma,o.allow_charge,o.reason,o.wdt_expired,in.temp,in.soc,in.uv);
+}
+SYSCTL_DECL(_kern_hakios);
+static int p127142_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    uint64_t seq=__atomic_load_n(&p142_chg_seq,__ATOMIC_SEQ_CST);
+    if(seq&1)return EBUSY;
+    uint64_t at=__atomic_load_n(&p142_chg_at,__ATOMIC_SEQ_CST),raw=__atomic_load_n(&p142_chg_raw,__ATOMIC_SEQ_CST),
+        raw2=__atomic_load_n(&p142_chg_raw2,__ATOMIC_SEQ_CST),out=__atomic_load_n(&p142_chg_out,__ATOMIC_SEQ_CST),bat=__atomic_load_n(&p142_chg_bat,__ATOMIC_SEQ_CST);
+    if(seq!=__atomic_load_n(&p142_chg_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    char buf[448];
+    snprintf(buf,sizeof(buf),"version=1 seq=%llu at=%llu valid=%u temp_valid=%u host=%u siop=%u bc=%02x st1=%02x int_ok=%02x dtls00=%02x dtls01=%02x dtls02=%02x c00=%02x c02=%02x c04=%02x c06=%02x c09=%02x policy_input=%u policy_charge=%u reason=%x source=%u allow=%u battery=%d soc=%u shadow=%u writes=0",
+        (unsigned long long)seq,(unsigned long long)at,(unsigned)((raw2>>24)&1),(unsigned)((raw2>>25)&1),(unsigned)((raw2>>26)&1),(unsigned)((raw2>>27)&1),(unsigned)(raw&255),(unsigned)((raw>>8)&255),(unsigned)((raw>>16)&255),(unsigned)((raw>>24)&255),(unsigned)((raw>>32)&255),(unsigned)((raw>>40)&255),(unsigned)((raw>>48)&255),(unsigned)(raw>>56),(unsigned)(raw2&255),(unsigned)((raw2>>8)&255),(unsigned)((raw2>>16)&255),(unsigned)(out&65535),(unsigned)((out>>16)&65535),(unsigned)((out>>32)&65535),(unsigned)((out>>48)&255),(unsigned)(out>>56),(int32_t)bat,(unsigned)(bat>>32),__atomic_load_n(&p142_chg_shadow,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,buf,strlen(buf)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_charger_stats,"A","Rev14.2 cached read-only charger shadow");
+static int p127142_charger_ctl SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    int v=__atomic_load_n(&p142_chg_shadow,__ATOMIC_ACQUIRE)?1:0;
+    int e=sysctl_handle_int(oidp,&v,0,req);if(e || !req->newptr)return e;
+    if(v==2)return ENOTSUP;
+    if(v!=0 && v!=1)return EINVAL;
+    if(v && board!=&battery_boards[0])return ENOTSUP;
+    __atomic_store_n(&p142_chg_shadow,(unsigned)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_charger,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_charger_ctl,"I","0 off, 1 read-only shadow, 2 blocked pending qualification");
 static uint32_t chg_diag, chg_diag_ticks; /* optional 30-300s register cadence on existing 5s battery worker */
 static uint32_t fg_ticks;               /* max77705_fg_s, in 5 s polls (0: off) */
 
@@ -1017,11 +1082,16 @@ battery_thread(void *arg, __unused wait_result_t result)
 	} else {
 		say("max77705: version %u, revision %u\n", rev >> 3, rev & 7);
 	}
-	if (!battery_read(&b)) {
+	uint32_t paired=0;
+	(void)PE_parse_boot_argn("p1279",&paired,sizeof(paired));
+	if(paired==1 && board==&battery_boards[0])__atomic_store_n(&p142_chg_shadow,1,__ATOMIC_RELEASE);
+	bool initial_ok=battery_read(&b);
+	if (!initial_ok) {
 		say("max77705: the gauge or the charger did not answer (%x)\n", bus.last_error);
 	} else {
 		say_state("now", &b);
 	}
+	p142_charger_shadow(&b,initial_ok);
 	(void)PE_parse_boot_argn("max77705_diag", &chg_diag, sizeof(chg_diag));
 	if (chg_diag) {
 		chg_diag_say("now");
@@ -1080,7 +1150,9 @@ battery_thread(void *arg, __unused wait_result_t result)
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {
 			chg_wdt_kick();
 		}
-		if (battery_read(&b)) {
+		bool read_ok=battery_read(&b);
+        if(tick<24 || tick%6==0)p142_charger_shadow(&b,read_ok);
+		if (read_ok) {
 			failed = 0;
 			if (chg_diag_ticks && tick%chg_diag_ticks==0 && tick%60!=0)
 				chg_diag_say("periodic");

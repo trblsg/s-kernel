@@ -399,6 +399,9 @@ static uint64_t n_resets, n_setups, n_stalls, n_in, n_out, n_events, last_phy_sa
 static bool host_first_said;            /* the first bulk OUT bytes have been logged */
 static int usb_speed_v;
 static char usb_state[24] = "off";
+static unsigned p142_usb_configured;
+bool hakios_p127142_usb_host(void);
+bool hakios_p127142_usb_host(void){return __atomic_load_n(&p142_usb_configured,__ATOMIC_ACQUIRE)!=0;}
 
 /* a picture of the panel on its way out (the console's shot): the phase, and where in it */
 enum { SHOT_OFF, SHOT_LOG, SHOT_HEAD, SHOT_PIXELS, SHOT_END, SHOT_PREP };
@@ -469,6 +472,7 @@ static void
 set_state(const char *s)
 {
 	strlcpy(usb_state, s, sizeof(usb_state));
+	__atomic_store_n(&p142_usb_configured,!strcmp(s,"configured")?1u:0u,__ATOMIC_RELEASE);
 }
 
 static inline uint32_t

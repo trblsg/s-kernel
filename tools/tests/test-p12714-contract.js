@@ -6,7 +6,7 @@ assert(t.includes('hakios_p12714_stop_claim()')&&t.includes('hakios_p12714_sampl
 assert(a.includes('hakios_p12714_denied_set()')&&a.includes('455000'));
 assert(g.includes('p12714_revision')&&g.includes('p14_gpu_cap('));
 assert(m.includes('if(!p545_mfc_irq_close())return p14_mfc_preflight_fail(2048u);'));
-assert(m.includes('if(!p545_mfc_irq_open()){p545_mfc_fault++;why|=65536u;}'));
+assert(m.includes('if(!p545_mfc_irq_open()){__atomic_store_n(&p545_mfc_restore_pending,1,__ATOMIC_RELEASE);p545_mfc_fault++;why|=65536u;}'));
 assert(p.includes('scope=notifications_only')&&p.includes('hakios_p12714_battery_sample'));
 assert(v.includes('partial or drifted overlay')&&v.includes('retain physical refresh and lock'));
 assert(read('xnu/fork.sh').includes('node "$HERE/p12714-vsync.mjs"'));

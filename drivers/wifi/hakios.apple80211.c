@@ -45,6 +45,7 @@
 #include <sys/hakios.sta.h>
 #include <sys/sockio.h>
 #include <sys/systm.h>
+#include <sys/hakios.log.h>
 
 #define SIOCSA80211             0x802869c8u     /* _IOW('i', 200, struct apple80211req) */
 #define SIOCGA80211             0xc02869c9u     /* _IOWR('i', 201, struct apple80211req) */
@@ -765,6 +766,20 @@ static struct {
 	int last_error;
 } kinds[96];
 static unsigned kind_count;
+static uint32_t p142_country_get,p142_country_set;
+/* ABI witness only. Country revision/CLM mapping still unqualified;
+ * never acknowledge a regulatory change that was not applied. */
+static void p142_country_note(const struct apple80211req *r,bool is_set,int error){
+    if(r->req_type!=51)return;
+    unsigned n=__atomic_add_fetch(is_set?&p142_country_set:&p142_country_get,1,__ATOMIC_RELAXED);
+    if(n>4 && n%64)return;
+    uint8_t bytes[8]={0};unsigned len=is_set?MIN(r->req_len,(unsigned)sizeof(bytes)):0;
+    int copied=len?copyin(r->req_data,bytes,len):0;
+    char msg[240];snprintf(msg,sizeof(msg),"p127142-country: set=%u n=%u pid=%d len=%u val=%d errno=%d copied=%u first=%02x%02x%02x%02x%02x%02x%02x%02x firmware_applied=0\n",
+        is_set?1u:0u,n,proc_selfpid(),r->req_len,r->req_val,error,copied?0u:len,
+        bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7]);
+    printf("%s",msg);loader_log_line(msg);
+}
 
 static void
 note(const struct apple80211req *request, bool is_set, int error)
@@ -819,6 +834,7 @@ hakios_apple80211_ioctl(u_long command, void *data)
 	proc_selfname(who, sizeof(who));
 	error = is_set ? set(request, what, sizeof(what)) : get(request);
 	note(request, is_set, error);
+	p142_country_note(request,is_set,error);
 	/* (a request that is repeated for ever is said a few hundred times) */
 	if (said < 800) {
 		said++;

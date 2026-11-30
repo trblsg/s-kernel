@@ -194,3 +194,8 @@ static int p127141_metal_pacing_ctl SYSCTL_HANDLER_ARGS {
     __atomic_store_n(&p141_metal_pacing,(unsigned)v,__ATOMIC_RELEASE);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127141_metal_pacing,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127141_metal_pacing_ctl,"I","Opt-in bounded Metal drawable admission");
+
+static int p127142_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=142;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_revision,"I","Rev14.2 identity");

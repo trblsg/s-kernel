@@ -829,6 +829,21 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, gov_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     policy_sysctl, "I", "the governor's policy: 1 as first, 3 scion, 2 scion without parking, 4 that with frame pacing (gov_policy=)");
 
 static uint64_t idle_before[MAX_CPUS];
+static uint64_t p142_idle_seq,p142_idle_at,p142_idle_ticks[8];
+static unsigned p142_idle_valid;
+static int p127142_cpu_idle(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    uint64_t seq=__atomic_load_n(&p142_idle_seq,__ATOMIC_SEQ_CST);
+    if(seq&1)return EBUSY;
+    uint64_t at=__atomic_load_n(&p142_idle_at,__ATOMIC_SEQ_CST),v[8];
+    unsigned valid=__atomic_load_n(&p142_idle_valid,__ATOMIC_SEQ_CST);
+    for(unsigned j=0;j<8;j++)v[j]=__atomic_load_n(&p142_idle_ticks[j],__ATOMIC_SEQ_CST);
+    if(seq!=__atomic_load_n(&p142_idle_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    char out[320];snprintf(out,sizeof(out),"version=1 at=%llu valid=%x idle_ticks=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu scope=scheduler_not_power_state",
+        (unsigned long long)at,valid,(unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],
+        (unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_cpu_idle,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_cpu_idle,"A","Rev14.2 cached per-CPU scheduler idle counts");
 static bool ever_idle[MAX_CPUS];
 
 static bool
@@ -2094,7 +2109,18 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		if (log_seconds != 0 && now - last_log >= log_every) {
 			last_log = now;
 			absolutetime_to_nanoseconds(now - start, &ns);
-			summary(ns / NSEC_PER_SEC);
+			if(p1279_profile){
+                unsigned valid=0;
+                __atomic_fetch_add(&p142_idle_seq,1,__ATOMIC_SEQ_CST);
+                for(unsigned j=0;j<8 && j<MAX_CPUS;j++){
+                    if(ever_idle[j] && !(hakios_cpu_exit_mask&(1u<<j)))valid|=1u<<j;
+                    __atomic_store_n(&p142_idle_ticks[j],idle_before[j],__ATOMIC_SEQ_CST);
+                }
+                __atomic_store_n(&p142_idle_valid,valid,__ATOMIC_SEQ_CST);
+                __atomic_store_n(&p142_idle_at,now,__ATOMIC_SEQ_CST);
+                __atomic_fetch_add(&p142_idle_seq,1,__ATOMIC_SEQ_CST);
+            }
+            summary(ns / NSEC_PER_SEC);
 			unsigned trial=p124_cpu_active(now);
 			if(trial)say("p124-cpu: active=%u big=%u lit=%u big_boost_floor=%u lit_boost_floor=%u effective=%llu bypass=%llu load_big=%u load_lit=%u ufs_busy=%u\n",
 			    trial,clusters[1].cur,clusters[0].cur,clusters[1].boost_floor,clusters[0].boost_floor,
@@ -2154,6 +2180,7 @@ hakios_exynos_cpufreq_gov_start(void)
 	p12781_profile=rev7_grant && PE_parse_boot_argn("p1278",&rev8_profile,sizeof(rev8_profile)) && rev8_profile==1;
     uint32_t rev9=0;
     p1279_profile=p12781_profile && PE_parse_boot_argn("p1279",&rev9,sizeof(rev9)) && rev9==1;
+    __atomic_store_n(&hakios_p127142_burst_enabled,p1279_profile?1u:0u,__ATOMIC_RELEASE);
 	(void)PE_parse_boot_argn("p1277_active",&p1277_active_permission,sizeof(p1277_active_permission));
 	bool rev7_active_boot=p1277_active_permission==1;
 	p1277_active_permission=rev7_active_boot || rev7_grant;

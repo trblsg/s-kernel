@@ -9,7 +9,7 @@ for(const x of ['p12712_backing','P12_BACKING_PAGE(0)','p12712_gpu_stats'])asser
 assert(c.includes('__atomic_store_n(&r.ready,1u,__ATOMIC_RELEASE)') && c.includes('ro_live=0'));
 for(const x of ['p12712_idle_stats','p12712_var_sync','p12712_big_touch','p12712_big_frame','p12712_mfc','hakios_p127545_mfc_probe()','p12712-idle-stop:'])assert(i.includes(x),x);
 assert(cpu.includes('p12712_tail_reason(true') && cpu.includes('p12_tail_reason[idx][i]'));
-assert(v.includes('sync();') && v.includes('F_FULLFSYNC') && v.includes('elapsed<(unsigned)policy'));
+assert(v.includes('sync();') && v.includes('F_FULLFSYNC') && v.includes('p142_var_wait(elapsed,(unsigned)policy'));
 assert(s.includes('!q_readers && !gnss_readers') && s.includes('const uint8_t ids[2]={SSP_GYRO,SSP_MAG}') && s.includes('p12_shub_restore_attempts[i]>=3'));
 assert(w.includes('p12712_wifi_stats') && w.includes('hakios_display_requested_on()==0') && w.includes('__atomic_store_n(&p12_wifi_fault,1'));
 console.log('Rev12 guarded source contracts PASS (not native compile or hardware qualification)');
