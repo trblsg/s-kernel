@@ -16,7 +16,9 @@ assert(read('drivers/power/hakios.thermal_provider.c').includes('p127142_revisio
 assert(read('userland/src/var_sync.c').includes('p142_var_wait')&&read('userland/src/var_sync.c').includes('if(terminating)return ok?0:1'));
 assert(read('drivers/storage/ufs/hakios.ufs.c').includes('p127142-var-return:'));
 assert(read('userland/src/cputop.c').includes('p127142-db-parent:')&&read('userland/src/init.c').includes('p127142-var-skeleton:'));
-assert(read('drivers/wifi/hakios.apple80211.c').includes('firmware_applied=0'));
+const country=read('drivers/wifi/hakios.apple80211.c');
+assert(country.includes('firmware_applied=0'));
+assert(country.includes('#include <sys/hakios.xnu.h>') && country.includes('loader_log_line(msg);'), 'COUNTRY_CODE logger needs the pinned XNU declaration');
 assert(read('drivers/input/ssp/hakios.ssp.c').includes('p127142_shub_owners'));
 assert(read('drivers/power/exynos/hakios.exynos_cpufreq.c').includes('scope=scheduler_not_power_state'));
 console.log('Rev14.2 source contract PASS');

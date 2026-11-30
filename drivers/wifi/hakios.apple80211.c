@@ -45,7 +45,7 @@
 #include <sys/hakios.sta.h>
 #include <sys/sockio.h>
 #include <sys/systm.h>
-#include <sys/hakios.log.h>
+#include <sys/hakios.xnu.h> /* loader_log_line */
 
 #define SIOCSA80211             0x802869c8u     /* _IOW('i', 200, struct apple80211req) */
 #define SIOCGA80211             0xc02869c9u     /* _IOWR('i', 201, struct apple80211req) */
