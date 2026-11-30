@@ -72,4 +72,24 @@ static inline struct p142_charge_out p142_charge_step(struct p142_charge_state *
     if(!o.allow_charge)o.charge_ma=0;
     return o;
 }
+/* Transaction preview only. Actual source entitlement and reversible
+ * register transaction are NOT established by BC classification. */
+enum {P143_CHG_NO_ENTITLEMENT=1u,P143_CHG_NO_ROLLBACK=2u,P143_CHG_UNSAFE=4u,P143_CHG_WDT=8u};
+struct p143_charge_plan {unsigned blockers,input_ma,charge_ma;uint8_t c00,c02,c09;bool change;};
+static inline struct p143_charge_plan p143_charge_preview(const struct p142_charge_in *i,const struct p142_charge_out *o){
+    struct p143_charge_plan p={.blockers=P143_CHG_NO_ENTITLEMENT|P143_CHG_NO_ROLLBACK,
+        .c00=i->c00,.c02=i->c02,.c09=i->c09,.input_ma=o->actual_input_ma,.charge_ma=o->actual_charge_ma};
+    if(o->wdt_expired)p.blockers|=P143_CHG_WDT;
+    if(!i->valid || !i->temp_valid || !o->allow_charge || !o->input_ma || !o->charge_ma){
+        p.blockers|=P143_CHG_UNSAFE;return p;
+    }
+    /* No raise, no enable, no watchdog kick; preserve unrelated bits. */
+    if(o->input_ma>=100 && o->input_ma<o->actual_input_ma){
+        p.c09=(i->c09&128u)|(uint8_t)(o->input_ma/25u-1u);p.input_ma=p142_input_ma(p.c09);
+    }
+    if(o->charge_ma<o->actual_charge_ma){
+        p.c02=(i->c02&192u)|(uint8_t)(o->charge_ma/50u);p.charge_ma=(p.c02&63u)*50u;
+    }
+    p.change=p.c02!=i->c02 || p.c09!=i->c09;return p;
+}
 #endif

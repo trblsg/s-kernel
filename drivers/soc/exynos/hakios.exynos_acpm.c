@@ -721,7 +721,8 @@ static const struct bus_pin { uint32_t index, samsung_max, samsung_boot; } bus_p
 static uint32_t bus_top[BUS_DOMAINS_MOST];      /* the APM's fastest level of each domain, kHz (0: not read) */
 static uint32_t bus_max, bus_log = 1, bus_level, bus_mask = 0x1a2, bus_mif_delay = 45;
 static bool bus_mif_ready;              /* MIF stepped up already (bus_mif_step()): bus_set() may ask it */  /* bus_level: 0 not set, 1 the boot rates, 2 the top */
-static uint64_t bus_busy_at;
+static uint64_t bus_busy_at,p143_bus_events;
+static uint32_t p143_bus_init[BUS_DOMAINS_MOST],p143_bus_min[BUS_DOMAINS_MOST],p143_bus_next[BUS_DOMAINS_MOST],p143_bus_valid[BUS_DOMAINS_MOST];
 
 static void
 bus_say(const char *format, ...)
@@ -742,6 +743,7 @@ void
 hakios_exynos_bus_busy(void)
 {
 	__atomic_store_n(&bus_busy_at, mach_absolute_time(), __ATOMIC_RELAXED);
+    __atomic_fetch_add(&p143_bus_events,1,__ATOMIC_RELAXED);
 }
 
 /* PLL_MIF as the CMU has it, MHz (the DRAM's bus at about half); 0 when it cannot be read */
@@ -789,12 +791,27 @@ p127545_cmu_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b
   if(stable)rates=p545_decode(r);
  }
  lck_mtx_unlock(&acpm_lock);
- snprintf(out,sizeof(out),"version=1 stable=%u busc_khz=%u bus1_khz=%u disp_khz=%u mif_pll_khz=%u ddrphy2x_khz=%u mif_mux=%u fsys0_khz=%u int_opp_verified=0 mif_opp_verified=0 write_allowed=0",
-  stable,rates.busc,rates.bus1,rates.disp,rates.mif_pll,rates.ddrphy2x,r[P545_MIF_M]&1,rates.fsys0);
+ snprintf(out,sizeof(out),"version=1 stable=%u busc_khz=%u bus1_khz=%u disp_khz=%u mif_pll_khz=%u ddrphy2x_khz=%u mif_mux=%u fsys0_khz=%u int_opp_verified=0 mif_opp_verified=0 write_allowed=0 at_ticks=%llu frame_decode_events=%llu last_busy_ticks=%llu",
+  stable,rates.busc,rates.bus1,rates.disp,rates.mif_pll,rates.ddrphy2x,r[P545_MIF_M]&1,rates.fsys0,(unsigned long long)mach_absolute_time(),
+  (unsigned long long)__atomic_load_n(&p143_bus_events,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&bus_busy_at,__ATOMIC_RELAXED));
  return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127545_cmu,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127545_cmu_sysctl,"A","P127545 selected CMU clock calculation; not DVFS domain proof");
+extern int hakios_display_requested_on(void);
+static int p127143_bus_plan(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[400];unsigned n=0;
+    const unsigned ids[]={0,1,5};
+    n=(unsigned)snprintf(out,sizeof(out),"version=1 at=%llu display=%d fields=valid:boot:min:next:write_allowed traffic_proxy=%llu",
+        (unsigned long long)mach_absolute_time(),hakios_display_requested_on(),(unsigned long long)__atomic_load_n(&p143_bus_events,__ATOMIC_RELAXED));
+    for(unsigned j=0;j<3;j++){unsigned d=ids[j];
+        unsigned valid=__atomic_load_n(&p143_bus_valid[d],__ATOMIC_ACQUIRE);
+        unsigned init=__atomic_load_n(&p143_bus_init[d],__ATOMIC_RELAXED),min=__atomic_load_n(&p143_bus_min[d],__ATOMIC_RELAXED),next=__atomic_load_n(&p143_bus_next[d],__ATOMIC_RELAXED);
+        n+=(unsigned)snprintf(out+n,sizeof(out)-n," d%u=%u:%u:%u:%u:0",d,valid,init,min,next);
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_bus_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_bus_plan,"A","FVMAP metadata and workload proxy; INT/MIF writes not qualified");
 
 /* every domain's levels, one line each, read only; bus_top[] filled */
 static void
@@ -821,7 +838,7 @@ bus_report(void)
 		}
 		/* Boot metadata, not live readback. Do not propose a change if the
 		 * init index is invalid or the table is not strictly descending. */
-		if (d == 1 || d == 5 || d == 7 || d == 8) {
+		if (d == 0 || d == 1 || d == 5 || d == 7 || d == 8) {
 			bool valid = init_lv < levels;
 			uint32_t prev = 4000001u;
 			for (uint32_t l = 0; l < levels; l++) {
@@ -829,7 +846,14 @@ bus_report(void)
 				if (f < 1000 || f >= prev || uv < 300000 || uv > 1500000) valid = false;
 				prev = f;
 			}
-			if (valid) bus_say("p127544-bus: domain=%u init=%u min=%u next=%u at_min=%u live_verified=0 write_allowed=0\n",
+			if(d==0 || d==1 || d==5){
+                __atomic_store_n(&p143_bus_valid[d],0,__ATOMIC_RELEASE);
+                if(valid){__atomic_store_n(&p143_bus_init[d],srd(at+8*init_lv),__ATOMIC_RELAXED);
+                    __atomic_store_n(&p143_bus_min[d],prev,__ATOMIC_RELAXED);
+                    __atomic_store_n(&p143_bus_next[d],srd(at+8*(init_lv+1<levels?init_lv+1:init_lv)),__ATOMIC_RELAXED);
+                    __atomic_store_n(&p143_bus_valid[d],1,__ATOMIC_RELEASE);}
+            }
+            if (valid) bus_say("p127544-bus: domain=%u init=%u min=%u next=%u at_min=%u live_verified=0 write_allowed=0\n",
 			    d, srd(at + 8 * init_lv), prev, srd(at + 8 * (init_lv + 1 < levels ? init_lv + 1 : init_lv)), init_lv + 1 == levels);
 			else bus_say("p127544-bus: domain=%u invalid table or init index; write_allowed=0\n", d);
 		}

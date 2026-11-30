@@ -877,7 +877,7 @@ extern bool hakios_p127142_usb_host(void);
 extern int hakios_display_requested_on(void);
 static uint32_t p142_chg_shadow;
 static struct p142_charge_state p142_chg_state;
-static uint64_t p142_chg_seq,p142_chg_at,p142_chg_raw,p142_chg_raw2,p142_chg_out,p142_chg_bat;
+static uint64_t p142_chg_seq,p142_chg_at,p142_chg_raw,p142_chg_raw2,p142_chg_out,p142_chg_bat,p143_chg_plan;
 static void p142_charger_shadow(const struct hakios_battery_state *b,bool battery_ok){
     if(!__atomic_load_n(&p142_chg_shadow,__ATOMIC_ACQUIRE))return;
     struct p142_charge_in in={0};
@@ -895,6 +895,8 @@ static void p142_charger_shadow(const struct hakios_battery_state *b,bool batter
     in.soc=battery_ok?b->percent_hundredths:0;in.uv=battery_ok?b->voltage_uv:0;
     in.host=hakios_p127142_usb_host();in.siop=hakios_display_requested_on()!=0;
     struct p142_charge_out o=p142_charge_step(&p142_chg_state,&in);
+    struct p143_charge_plan plan=p143_charge_preview(&in,&o);
+    uint64_t preview=(uint64_t)plan.c00|((uint64_t)plan.c02<<8)|((uint64_t)plan.c09<<16)|((uint64_t)plan.change<<24)|((uint64_t)plan.blockers<<32);
     uint64_t raw=(uint64_t)in.bc|((uint64_t)in.st1<<8)|((uint64_t)in.ok<<16)|((uint64_t)in.dtls00<<24)|
         ((uint64_t)in.dtls01<<32)|((uint64_t)in.dtls02<<40)|((uint64_t)in.c00<<48)|((uint64_t)in.c02<<56);
     uint64_t raw2=(uint64_t)in.c04|((uint64_t)in.c06<<8)|((uint64_t)in.c09<<16)|
@@ -906,6 +908,7 @@ static void p142_charger_shadow(const struct hakios_battery_state *b,bool batter
     __atomic_store_n(&p142_chg_at,at,__ATOMIC_SEQ_CST);
     __atomic_store_n(&p142_chg_raw,raw,__ATOMIC_SEQ_CST);__atomic_store_n(&p142_chg_raw2,raw2,__ATOMIC_SEQ_CST);
     __atomic_store_n(&p142_chg_out,out,__ATOMIC_SEQ_CST);__atomic_store_n(&p142_chg_bat,bat,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p143_chg_plan,preview,__ATOMIC_SEQ_CST);
     __atomic_fetch_add(&p142_chg_seq,1,__ATOMIC_SEQ_CST);
     say("p127142-charger: ticks=%llu valid=%u temp_valid=%u bc=%02x st1=%02x int_ok=%02x dtls00=%02x dtls01=%02x dtls02=%02x c00=%02x c02=%02x c04=%02x c06=%02x c09=%02x input_ma=%u charge_ma=%u source=%u host=%u siop=%u policy_input_ma=%u policy_charge_ma=%u allow=%u reason=%x wdt_expired=%u battery=%d soc=%d uv=%d writes=0\n",
         (unsigned long long)at,in.valid,in.temp_valid,in.bc,in.st1,in.ok,in.dtls00,in.dtls01,in.dtls02,in.c00,in.c02,in.c04,in.c06,in.c09,
@@ -924,6 +927,17 @@ static int p127142_charger_stats(__unused struct sysctl_oid *o,__unused void *a,
     return SYSCTL_OUT(req,buf,strlen(buf)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_charger_stats,"A","Rev14.2 cached read-only charger shadow");
+static int p127143_charger_plan(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    uint64_t seq=__atomic_load_n(&p142_chg_seq,__ATOMIC_SEQ_CST);
+    if(!seq || (seq&1))return EBUSY;
+    uint64_t at=__atomic_load_n(&p142_chg_at,__ATOMIC_SEQ_CST),p=__atomic_load_n(&p143_chg_plan,__ATOMIC_SEQ_CST);
+    if(seq!=__atomic_load_n(&p142_chg_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    char buf[240];
+    snprintf(buf,sizeof(buf),"version=1 at=%llu preview_c00=%02x preview_c02=%02x preview_c09=%02x change=%u blockers=%x armed=0 writes=0",
+        (unsigned long long)at,(unsigned)(p&255),(unsigned)((p>>8)&255),(unsigned)((p>>16)&255),(unsigned)((p>>24)&1),(unsigned)(p>>32));
+    return SYSCTL_OUT(req,buf,strlen(buf)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_charger_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_charger_plan,"A","Read-only lower-only charger register preview");
 static int p127142_charger_ctl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1,arg2)
     int v=__atomic_load_n(&p142_chg_shadow,__ATOMIC_ACQUIRE)?1:0;

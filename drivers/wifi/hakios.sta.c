@@ -50,7 +50,22 @@ static const struct hakios_sta_ops *sta_ops;   /* the station side, while there 
 static bool sta_thread_made;
 static bool sta_calls;                          /* the thread is in a call of the station side's */
 static unsigned sta_reads;                      /* ... and so many others are in its state() */
+static unsigned p143_country;
+static uint64_t p143_country_until;
+void hakios_p143_country_publish(unsigned country);
+unsigned hakios_p143_country_current(void);
+void hakios_p143_country_publish(unsigned country){
+    lck_mtx_lock(&sta_lock);p143_country=country;
+    clock_interval_to_deadline(60,NSEC_PER_SEC,&p143_country_until);
+    lck_mtx_unlock(&sta_lock);
+}
 static bool sta_on;                             /* the radio's power, as last asked for */
+
+unsigned hakios_p143_country_current(void){
+    lck_mtx_lock(&sta_lock);
+    unsigned country=sta_ops && sta_on && mach_absolute_time()<p143_country_until?p143_country:0;
+    lck_mtx_unlock(&sta_lock);return country;
+}
 
 /* what has been asked for and not begun */
 static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave;
@@ -232,7 +247,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 
 	if (ops == NULL) {
 		lck_mtx_lock(&sta_lock);
-		sta_ops = NULL;
+		sta_ops = NULL;p143_country=0;p143_country_until=0;
 		asked_power = asked_scan = asked_join = asked_leave = false;
 		sta_linked = false;
 		while (sta_calls || sta_reads != 0) {
@@ -309,7 +324,7 @@ hakios_sta_ask_power(bool on)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	sta_on = on;
+	sta_on = on;if(!on){p143_country=0;p143_country_until=0;}
 	asked_power = true;
 	asked_power_on = on;
 	if (!on) {

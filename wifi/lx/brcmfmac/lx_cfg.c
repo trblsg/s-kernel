@@ -383,6 +383,22 @@ station_scan(const struct hakios_sta_scan *what)
 
 /* ---- the interface ------------------------------------------------------------------------------------------ */
 
+/* Linux 7.0.14 country IOVAR: two 4-byte country strings with
+ * a LE32 revision between them. Read on serialized station path only. */
+struct brcmf_if;
+extern s32 brcmf_fil_iovar_data_get(struct brcmf_if *,const char *,void *,u32);
+extern void lx_os_country_readback(unsigned);
+static unsigned long long p143_country_last;
+static void p143_country_refresh(void){
+    unsigned char raw[12]={0};
+    unsigned country=0;
+    p143_country_last=lx_os_nanoseconds();
+    if(c.up && c.ndev && !brcmf_fil_iovar_data_get(netdev_priv(c.ndev),"country",raw,sizeof(raw)) &&
+       raw[0]>='A' && raw[0]<='Z' && raw[1]>='A' && raw[1]<='Z' && !raw[2] && !raw[3] &&
+       raw[0]==raw[8] && raw[1]==raw[9] && !raw[10] && !raw[11] && !(raw[7]&128))
+        country=raw[0]|((unsigned)raw[1]<<8);
+    lx_os_country_readback(country);
+}
 /* brcmf_netdev_open(): the firmware's "up" (brcmf_cfg80211_up()) */
 static int
 station_up(void)
@@ -401,6 +417,7 @@ station_up(void)
 	}
 	c.ndev->flags |= IFF_UP;
 	c.up = true;
+	p143_country_refresh();
 	lx_tell("lx: the interface %s is up\n", c.ndev->name);
 	return (0);
 }
@@ -435,6 +452,7 @@ station_leave(void)
 static void
 station_down(void)
 {
+    lx_os_country_readback(0);
 	station_leave();
 	if (c.up && c.ndev != NULL) {
 		c.ndev->netdev_ops->ndo_stop(c.ndev);
@@ -829,6 +847,7 @@ boundary_link_quality(struct hakios_sta_quality *quality)
 	if (!c.joined || c.ndev == NULL || c.ops->get_station == NULL) {
 		return (ENOTCONN);
 	}
+	if(lx_os_nanoseconds()-p143_country_last>=30000000000ull)p143_country_refresh();
 	bzero(&station, sizeof(station));
 	error = c.ops->get_station(c.wiphy, c.ndev, c.target.bssid, &station);
 	if (error != 0 || !(station.filled & BIT_ULL(NL80211_STA_INFO_SIGNAL)) || station.signal >= 0) {

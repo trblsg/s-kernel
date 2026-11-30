@@ -180,10 +180,11 @@ void hakios_p127_fg_record(int32_t ua,int32_t avg_ua,uint32_t uv,unsigned extern
 bool hakios_p1273_trace_arm(uint64_t start,uint64_t until,uint64_t bucket_span);
 void hakios_p1273_trace_stop(unsigned reason,uint64_t now);
 extern uint32_t hakios_p127142_burst_enabled;
-#define P142_RING 256u
+#define P142_RING 1024u
 struct p142_run {uint64_t seq,lease,end,ticks,tid,task;uint32_t pid,kind;};
 extern struct p142_run hakios_p127142_runs[8][P142_RING];
 extern uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
+extern uint64_t hakios_p127143_nested[8];
 bool hakios_p127142_recording(void);
 void hakios_p1273_recount(void *thread,void *task,uint64_t end,uint64_t ticks,bool from_user,bool switched);
 bool hakios_p1273_trace_read_begin(void);

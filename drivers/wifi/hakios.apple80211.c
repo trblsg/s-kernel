@@ -329,6 +329,7 @@ rssi_bounds_fill(int32_t *answer, size_t words)
 	}
 }
 
+extern unsigned hakios_p143_country_current(void);
 static int
 get(struct apple80211req *request)
 {
@@ -336,6 +337,12 @@ get(struct apple80211req *request)
 	int error = 0;
 
 	switch (request->req_type) {
+    case 51: {
+        unsigned cc=hakios_p143_country_current();
+        if(request->req_len!=3 || request->req_data==USER_ADDR_NULL)return EINVAL;
+        if(!cc)return EOPNOTSUPP;
+        char code[3]={(char)cc,(char)(cc>>8),0};return give(request,code,sizeof(code));
+    }
 	case 43:
 	case 44: {                              /* the driver's and the hardware's name: the text alone, in 256 bytes */
 		static const char name[256] = "hakios: ath11k for the WCN6750";
@@ -649,6 +656,16 @@ static int
 set(const struct apple80211req *request, char *said, size_t said_size)
 {
 	switch (request->req_type) {
+    case 51: {
+        uint8_t raw[8];
+        if(request->req_len!=sizeof(raw) || request->req_data==USER_ADDR_NULL)return EINVAL;
+        int e=copyin(request->req_data,raw,sizeof(raw));if(e)return e;
+        if(raw[0]!=1 || raw[1] || raw[2] || raw[3] || raw[6] || raw[7] ||
+           raw[4]<'A' || raw[4]>'Z' || raw[5]<'A' || raw[5]>'Z')return EINVAL;
+        unsigned cc=hakios_p143_country_current();
+        /* Only identical firmware-confirmed country: no regulatory SET. */
+        return cc && cc==(raw[4]|((unsigned)raw[5]<<8))?0:EOPNOTSUPP;
+    }
 	case 20:
 		return set_join(request, said, said_size);
 	case 22:                                /* leave the network */
@@ -775,9 +792,9 @@ static void p142_country_note(const struct apple80211req *r,bool is_set,int erro
     if(n>4 && n%64)return;
     uint8_t bytes[8]={0};unsigned len=is_set?MIN(r->req_len,(unsigned)sizeof(bytes)):0;
     int copied=len?copyin(r->req_data,bytes,len):0;
-    char msg[240];snprintf(msg,sizeof(msg),"p127142-country: set=%u n=%u pid=%d len=%u val=%d errno=%d copied=%u first=%02x%02x%02x%02x%02x%02x%02x%02x firmware_applied=0\n",
+    char msg[240];snprintf(msg,sizeof(msg),"p127142-country: set=%u n=%u pid=%d len=%u val=%d errno=%d copied=%u first=%02x%02x%02x%02x%02x%02x%02x%02x firmware_applied=0 already_matching=%u\n",
         is_set?1u:0u,n,proc_selfpid(),r->req_len,r->req_val,error,copied?0u:len,
-        bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7]);
+        bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],is_set && !error);
     printf("%s",msg);loader_log_line(msg);
 }
 

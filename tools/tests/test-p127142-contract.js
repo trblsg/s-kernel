@@ -10,7 +10,7 @@ assert(read('drivers/map').includes('hakios.p127142_charge.h'));
 const idle=read('drivers/power/exynos/hakios.p1277_idle.h'),recount=read('xnu/files/hakios_p125_impl.h'),hook=read('xnu/p125-timer-observer.py');
 assert(recount.includes('p142_recount(cpu,p,t,end,ticks)')&&recount.includes('row')===true);
 assert(hook.split('|| hakios_p127142_recording()').length===3);
-assert(idle.includes('p142_burst_report(lease')&&idle.includes('seq!=2*index+2')&&idle.includes('end>at')&&idle.includes('sum_now>=200u'));
+assert(idle.includes('p142_burst_report(lease')&&idle.includes('(seq>>16)!=index+1 || (seq&1u)')&&idle.includes('end>at')&&idle.includes('sum_now>=200u'));
 assert(read('drivers/power/exynos/hakios.p12713_ufs.h').includes('if(v)return ENOTSUP;'));
 assert(read('drivers/power/hakios.thermal_provider.c').includes('p127142_revision'));
 assert(read('userland/src/var_sync.c').includes('p142_var_wait')&&read('userland/src/var_sync.c').includes('if(terminating)return ok?0:1'));

@@ -33,6 +33,16 @@ int main(void){
     i=good(0x82);i.c06=0;o=p142_charge_step(&s,&i);assert(!o.allow_charge && o.reason&P142_LOCKED);
     i=good(0x82);i.c00=0x18;o=p142_charge_step(&s,&i);assert(!o.allow_charge && o.reason&P142_MODE);
     i=good(0x82);i.temp=1500;o=p142_charge_step(&s,&i);assert(o.allow_charge && o.charge_ma==700);
+    i=good(0x82);i.c09=0xa3;i.c02=0xd2;
+    o=p142_charge_step(&s,&i);
+    struct p143_charge_plan plan=p143_charge_preview(&i,&o);
+    assert(!plan.change && plan.c09==i.c09 && (plan.blockers&3)==3);
+    i.bc=0x81;o=p142_charge_step(&s,&i);plan=p143_charge_preview(&i,&o);
+    assert(plan.change && plan.input_ma==475 && plan.charge_ma==550 && plan.c09==0x92 && plan.c02==0xcb && plan.c00==i.c00);
+    i.soc=10000;o=p142_charge_step(&s,&i);plan=p143_charge_preview(&i,&o);
+    assert(!plan.change && (plan.blockers&P143_CHG_UNSAFE));
+    i.valid=false;o=p142_charge_step(&s,&i);plan=p143_charge_preview(&i,&o);
+    assert(!plan.change && (plan.blockers&P143_CHG_UNSAFE));
     assert(!p142_var_wait(5,15,0,5001,1));
     assert(p142_var_wait(5,15,15,6000,1000));
     assert(p142_var_wait(10,15,15,11000,1000));

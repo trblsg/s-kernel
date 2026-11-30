@@ -31,10 +31,10 @@ static uint32_t p1277_auto_permission=1,p1277_auto_enabled=1,p1277_active_enable
 static uint32_t hakios_p12753_busy,p12_cpu_mode,p8_big_cap_khz,hakios_p1273_offline_fixed,hakios_p1273_trace_state,p1273_cap_state,hakios_p1273_gate_watch;
 static uint32_t hakios_p127_reason,hakios_p1273_last_stop_reason,hakios_p1274_trace_late,hakios_p12710_last_stop_subreason;
 static uint64_t hakios_p1273_trace_generation,hakios_p1273_trace_trigger;
-#define P142_RING 256u
+#define P142_RING 1024u
 struct p142_run {uint64_t seq,lease,end,ticks,tid,task;uint32_t pid,kind;};
 static struct p142_run hakios_p127142_runs[8][P142_RING];
-static uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
+static uint64_t hakios_p127142_head[8],hakios_p127142_frozen,hakios_p127143_nested[8];
 static uint32_t hakios_p127142_burst_enabled;
 static bool hakios_p1273_trace_arm(uint64_t now,uint64_t until,uint64_t span){
     assert(until>now && span);if(hakios_p1273_trace_state)return false;
@@ -258,11 +258,18 @@ int main(void){
     memset(hakios_p127142_runs,0,sizeof(hakios_p127142_runs));
     memset(hakios_p127142_head,0,sizeof(hakios_p127142_head));
     hakios_p127142_head[0]=4;
-    hakios_p127142_runs[0][0]=(struct p142_run){.seq=2,.lease=lease,.end=at-50000,.ticks=80000,.tid=77,.task=12,.pid=54,.kind=2};
-    hakios_p127142_runs[0][1]=(struct p142_run){.seq=4,.lease=lease,.end=at-10000,.ticks=10000,.tid=77,.task=12,.pid=54,.kind=2};
-    hakios_p127142_runs[0][2]=(struct p142_run){.seq=5,.lease=lease,.end=at,.ticks=100000,.tid=88,.task=13,.pid=99,.kind=2};
-    hakios_p127142_runs[0][3]=(struct p142_run){.seq=8,.lease=lease+1024,.end=at,.ticks=100000,.tid=89,.task=14,.pid=98,.kind=2};
+    hakios_p127142_runs[0][0]=(struct p142_run){.seq=(1ull<<16)|2,.lease=lease,.end=at-50000,.ticks=80000,.tid=77,.task=12,.pid=54,.kind=2};
+    hakios_p127142_runs[0][1]=(struct p142_run){.seq=(2ull<<16)|4,.lease=lease,.end=at-10000,.ticks=10000,.tid=77,.task=12,.pid=54,.kind=2};
+    hakios_p127142_runs[0][2]=(struct p142_run){.seq=(3ull<<16)|1,.lease=lease,.end=at,.ticks=100000,.tid=88,.task=13,.pid=99,.kind=2};
+    hakios_p127142_runs[0][3]=(struct p142_run){.seq=(4ull<<16)|2,.lease=lease+1024,.end=at,.ticks=100000,.tid=89,.task=14,.pid=98,.kind=2};
     p142_burst_report(lease,at);
     assert(p142_mock_owner_n==1 && p142_mock_pid==54 && p142_mock_ticks==62400);
-    puts("Rev14.2 burst aggregation clips window and rejects torn/stale rows PASS (mock)");
+    puts("Rev14.3 burst aggregation clips window and rejects torn/stale rows PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_abox_ok=1;p143_cpu_only=1;
+    advance(1);advance(3000);assert(hakios_p127_mode()==65);
+    uint64_t hotlease=hakios_p127_lease;temperature=67000;advance(1);
+    assert(!hakios_p127_lease && hakios_p1273_last_stop_reason==2);
+    assert(p143_heat_ready==hotlease && p143_heat_mask==3 && (uint32_t)(p143_heat_bl>>32)==67000);
+    assert(p143_thermal_mask(66999,65999,67999,44)==0 && p143_thermal_mask(67000,65999,68000,45)==13);
+    puts("Rev14.3 CPU-only lease and unchanged thermal thresholds PASS (mock)");
 }

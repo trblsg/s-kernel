@@ -132,21 +132,50 @@ void hakios_p1273_identity(uint64_t *tid,uint64_t *task_id,uint32_t *pid)
 uint32_t hakios_p127142_burst_enabled;
 struct p142_run hakios_p127142_runs[8][P142_RING];
 uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
+uint64_t hakios_p127143_nested[8];
+static uint32_t p143_writer[8];
 bool hakios_p127142_recording(void){
     uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
     return __atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) &&
-        (lease&P127_MASK)==69u && lease!=__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE);
+        ((lease&P127_MASK)==69u || (lease&P127_MASK)==65u) && lease!=__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE);
 }
 static void p142_recount(unsigned cpu,void *p,void *t,uint64_t end,uint64_t ticks){
     uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
     if(!__atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) ||
-       (lease&P127_MASK)!=69u || lease==__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE))return;
+       ((lease&P127_MASK)!=69u && (lease&P127_MASK)!=65u) || lease==__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE))return;
     thread_t th=(thread_t)p;task_t task=(task_t)t;
     unsigned kind=(th->options&TH_OPT_IDLE_THREAD)?0u:task==kernel_task?1u:2u;
     if(!kind)return;
+    if(__atomic_exchange_n(&p143_writer[cpu],1,__ATOMIC_ACQUIRE)){
+        __atomic_fetch_add(&hakios_p127143_nested[cpu],1,__ATOMIC_RELAXED);return;
+    }
+    /* Coalesce adjacent completed intervals only if the exact previous
+     * row is still published. Nested interrupt accounting may advance
+     * head; never merge across a gap, owner or lease boundary. */
+    uint64_t head=__atomic_load_n(&hakios_p127142_head[cpu],__ATOMIC_RELAXED);
+    if(head && ticks<=end){
+        struct p142_run *prev=&hakios_p127142_runs[cpu][(head-1)%P142_RING];
+        uint64_t seq=__atomic_load_n(&prev->seq,__ATOMIC_SEQ_CST);
+        if((seq>>16)==head && !(seq&1u) && (seq&65535u)<65534u &&
+           __atomic_load_n(&prev->lease,__ATOMIC_SEQ_CST)==lease &&
+           __atomic_load_n(&prev->tid,__ATOMIC_SEQ_CST)==th->thread_id &&
+           __atomic_load_n(&prev->task,__ATOMIC_SEQ_CST)==task->task_uniqueid &&
+           __atomic_load_n(&prev->end,__ATOMIC_SEQ_CST)==end-ticks &&
+           __atomic_compare_exchange_n(&prev->seq,&seq,seq+1,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){
+            uint64_t old=__atomic_load_n(&prev->ticks,__ATOMIC_SEQ_CST);
+            bool same=__atomic_load_n(&hakios_p127142_head[cpu],__ATOMIC_RELAXED)==head &&
+                __atomic_load_n(&prev->lease,__ATOMIC_SEQ_CST)==lease && old<=end-ticks;
+            if(same){
+                __atomic_store_n(&prev->ticks,old+ticks,__ATOMIC_SEQ_CST);
+                __atomic_store_n(&prev->end,end,__ATOMIC_SEQ_CST);
+            }
+            __atomic_store_n(&prev->seq,seq+2,__ATOMIC_SEQ_CST);
+            if(same){__atomic_store_n(&p143_writer[cpu],0,__ATOMIC_RELEASE);return;}
+        }
+    }
     uint64_t n=__atomic_fetch_add(&hakios_p127142_head[cpu],1,__ATOMIC_RELAXED);
     struct p142_run *r=&hakios_p127142_runs[cpu][n%P142_RING];
-    __atomic_store_n(&r->seq,2*n+1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->seq,((n+1)<<16)|1u,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->lease,lease,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->end,end,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->ticks,ticks,__ATOMIC_SEQ_CST);
@@ -154,7 +183,8 @@ static void p142_recount(unsigned cpu,void *p,void *t,uint64_t end,uint64_t tick
     __atomic_store_n(&r->task,task->task_uniqueid,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->pid,kind==2?(uint32_t)task_pid(task):0,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->kind,kind,__ATOMIC_SEQ_CST);
-    __atomic_store_n(&r->seq,2*n+2,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->seq,((n+1)<<16)|2u,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p143_writer[cpu],0,__ATOMIC_RELEASE);
 }
 void hakios_p1273_recount(void *p,void *t,uint64_t end,uint64_t ticks,bool from_user,bool switched)
 {

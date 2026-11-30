@@ -1209,6 +1209,7 @@ static void p545_mfc_expire(__unused thread_call_param_t a,__unused thread_call_
 }
 static bool p545_mfc_apply_locked(void){
     unsigned reason=p14_mfc_idle_reason();
+    if(!hakios_p545_mfc_restored())return p14_mfc_preflight_fail(131072u);
     if(reason || p545_mfc_active || p545_mfc_fault || !p545_mfc_timer)
         return p14_mfc_preflight_fail(reason|(p545_mfc_active?256u:0u)|(p545_mfc_fault?512u:0u)|(!p545_mfc_timer?1024u:0u));
     if(!p545_mfc_irq_close())return p14_mfc_preflight_fail(2048u);
@@ -1262,14 +1263,14 @@ void hakios_p127545_mfc_invalidate(void);
 void hakios_p127545_mfc_invalidate(void){__atomic_store_n(&p545_mfc_revoke,1,__ATOMIC_RELEASE);}
 bool hakios_p127545_mfc_qualified(void){
     if(!mfc_lock || !lck_mtx_try_lock(mfc_lock))return false;
-    bool ok=p545_mfc_ready && p545_mfc_qualified && !__atomic_load_n(&p545_mfc_revoke,__ATOMIC_ACQUIRE) && !p545_mfc_fault && !dead && mfc_close_clean;
+    bool ok=hakios_p545_mfc_restored() && p545_mfc_ready && p545_mfc_qualified && !__atomic_load_n(&p545_mfc_revoke,__ATOMIC_ACQUIRE) && !p545_mfc_fault && !dead && mfc_close_clean;
     lck_mtx_unlock(mfc_lock);return ok;
 }
 unsigned hakios_p12713_mfc_probe(void){
     if(!mfc_lock || !lck_mtx_try_lock(mfc_lock))return 0;
     bool ok=false;
     uint64_t attempts=p545_mfc_attempts;
-    if(dead || p545_mfc_fault){lck_mtx_unlock(mfc_lock);return 2;}
+    if(dead || p545_mfc_fault || !hakios_p545_mfc_restored()){lck_mtx_unlock(mfc_lock);return 2;}
     p545_mfc_qualified=false;
     __atomic_store_n(&p545_mfc_revoke,0,__ATOMIC_RELEASE);
     if(p545_mfc_apply_locked()){

@@ -647,6 +647,9 @@ static uint32_t p1278_first_frame,p1278_done_frame,p1278_diag_valid,p1278_diag_r
 static bool p1278_pre_valid,p1278_replay_ok,p1278_wake_cmd_ok;
 static uint32_t p1278_refusal,p1278_drain_samples,p1278_frame_irq_raw;
 static bool p1279_panel;
+static bool p143_review_pending;
+static uint32_t p143_wake_blocked,p143_wake_timeout;
+static uint64_t p143_sleepout_at,p143_release_at;
 static uint64_t p1278_not_before;
 static struct p1278_link_state p1278_pre_link;
 static struct p1278_dpu_state p1278_pre_dpu;
@@ -790,8 +793,19 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
     if(rev8)say("p12713-panel-wake: phase=before29 at=%llu gen=%u latch=%u held=%u replay=%u cmd_ok=%u refusal=%x deadline=%llu not_before=%llu\n",
         (unsigned long long)mach_absolute_time(),gen,latched,held,p1278_replay_ok,p1278_wake_cmd_ok,p1278_refusal,
         (unsigned long long)fresh_deadline,(unsigned long long)p1278_not_before);
-    bool ok=dsim_send(key_on,sizeof(key_on)) && dsim_send(on,sizeof(on));
-    ok=dsim_send(key_off,sizeof(key_off)) && ok;
+    /* A compatibility 29 is only permissible after command restore.
+     * A deep sleep with failed decoder/hold/drain is not a recoverable
+     * command sequence. Keep the fence; never expose that stale image. */
+    bool allow29=!rev8 || (p1278_wake_cmd_ok && (latched || p1278_off_mode==1));
+    bool ok=false;
+    if(allow29){
+        ok=dsim_send(key_on,sizeof(key_on)) && dsim_send(on,sizeof(on));
+        ok=dsim_send(key_off,sizeof(key_off)) && ok;
+    }else{p143_wake_blocked++;p1278_refusal|=P78_COMMAND;}
+    if(rev8 && !latched)p143_wake_timeout++;
+    if(rev8)say("p127143-panel-wake: gen=%u mode=%u allow29=%u latch=%u timeout=%u sleepout_at=%llu release_at=%llu fifo=%x irq=%x\n",
+        gen,p1278_off_mode,allow29,latched,!latched,(unsigned long long)p143_sleepout_at,
+        (unsigned long long)p143_release_at,rd(DSIM_FIFOCTRL),rd(DSIM_INTSRC));
     if(held && !hakios_p1278_dpu_hold_end()){ok=false;p1278_wake_cmd_ok=false;p1278_refusal|=P78_RESTORE;}
     if(rev8)say("p12713-panel-wake: phase=after29 at=%llu gen=%u latch=%u command_restore_ok=%u refusal=%x\n",
         (unsigned long long)mach_absolute_time(),gen,latched,ok,p1278_refusal);
@@ -804,10 +818,17 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
     /* A verified fresh frame keeps Rev7 armed across screen cycles.
      * Any timeout/failed DCS retires it, never certifies success. */
     if(ok && persistent && (!rev8 || (latched && p1278_replay_ok)))__atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
-    if(rev8 && ok && !latched && p1278_wake_cmd_ok){/* visible compatibility path is not qualified */
+    if(rev8 && ok && !latched && p1278_wake_cmd_ok && p1278_off_mode==1){/* shallow visible compatibility path is not qualified */
         __atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
     }
     if(ok && (!rev8 || p1278_wake_cmd_ok) && (!persistent || !latched))fresh_disarm();
+    if(rev8 && latched && ok){
+        /* One physical review per successful wake. Do not leave a sleep
+         * owner armed across the next OFF while review is outstanding. */
+        p143_review_pending=true;
+        __atomic_store_n(&p1277_panel_request,0,__ATOMIC_RELEASE);
+        fresh_disarm();
+    }
     say("p127545-panel: gen=%u latch=%u display29=%u fallback=%u\n",gen,latched,ok,!latched||!ok);
     if(rev8)say("p12781-panel: mode=%u gen=%u submit=%u done=%u replay=%u dcs29=%u clean=%u reason=%u refusal=%x drain=%u irq_raw=%08x diag=%x raw=%02x/%02x/%02x/%02x\n",p1278_off_mode,gen,p1278_first_frame,p1278_done_frame,p1278_replay_ok,ok,p1278_clean_cycles,p1278_reason,p1278_refusal,p1278_drain_samples,p1278_frame_irq_raw,p1278_diag_valid,p1278_diag_raw[0],p1278_diag_raw[1],p1278_diag_raw[2],p1278_diag_raw[3]);
     lck_mtx_unlock(panel_lock);
@@ -878,6 +899,7 @@ static int p1278_power_locked(bool on){
             p1278_reason=released?2:8;p1277_panel_retire();fresh_disarm();return EIO;
         }
         p1278_off_mode=p1278_mode;p1278_replay_ok=false;p1278_wake_cmd_ok=false;
+        p143_sleepout_at=p143_release_at=0;
         bool first=dsim_send(key,sizeof(key)) && dsim_send(off,sizeof(off));
         first=dsim_send(close,sizeof(close)) && first;
         IOSleep(20);
@@ -923,8 +945,14 @@ static int p1278_power_locked(bool on){
         if(replay)replay=p1278_dsc_decoder(); /* COMP + PPS before 11 */
         sleepout=dsim_send(key,sizeof(key)) && dsim_send(out,sizeof(out));
         sleepout=dsim_send(close,sizeof(close)) && sleepout;
+        p143_sleepout_at=mach_absolute_time();
         p1278_not_before=deadline_us(120000);
-        IOSleep(30);
+        /* The old path unmasked TE after only 30ms, so a frame could
+         * be sent during the DDIC's sleep-out settling window. Wait
+         * before full-area replay and publication of fresh_ready.
+         * DPU transition mutex is held, no spin lock across sleep. */
+        IOSleep(120);
+        if(mach_absolute_time()<p1278_not_before || hakios_display_requested_on()!=1)replay=false;
         if(replay && sleepout){replay=p1278_full_area();if(replay)p1278_replays++;}
     }else p1278_not_before=deadline_us(20000);
     if(!p1279_panel && held && !(p1278_diag_valid&12u))p1278_read_diag(2);
@@ -937,6 +965,7 @@ static int p1278_power_locked(bool on){
     clock_interval_to_deadline(650,NSEC_PER_MSEC,&fresh_deadline);
     __atomic_store_n(&fresh_ready,fresh_gen,__ATOMIC_RELEASE);
     bool released=held && hakios_p1278_dpu_hold_end();
+    p143_release_at=mach_absolute_time();
     if(!drained)p1278_refusal|=P78_FIFO;
     if(!released)p1278_refusal|=P78_RESTORE;
     if(!sleepout || brightness_error || !replay)p1278_refusal|=P78_COMMAND;
@@ -1168,6 +1197,7 @@ static int p1277_panel_sysctl(__unused struct sysctl_oid *o,__unused void *a,__u
        (fresh_mode && !__atomic_load_n(&p1277_panel_persistent,__ATOMIC_ACQUIRE))){
         lck_mtx_unlock(panel_lock);return EBUSY;
     }
+    if(p143_review_pending){lck_mtx_unlock(panel_lock);return EBUSY;}
     if(v && p1278_permission && (!p1278_panel_id_ok(panel_id) || (p1278_mode==2 && !(p1278_reviewed&1u)))){lck_mtx_unlock(panel_lock);return EPERM;}
     if(v && (__atomic_load_n(&p1277_panel_failed,__ATOMIC_ACQUIRE) || !panel_write || panel_level<0)){
         lck_mtx_unlock(panel_lock);return EPERM;
@@ -1202,7 +1232,7 @@ static int p1278_panel_mode_sysctl(__unused struct sysctl_oid *o,__unused void *
     if(v!=1 && v!=2)return EINVAL;
     if(!p1278_permission || !panel_lock)return ENODEV;
     lck_mtx_lock(panel_lock);
-    if(p1277_panel_request || p1277_panel_persistent || panel_asleep || fresh_ready ||
+    if(p143_review_pending || p1277_panel_request || p1277_panel_persistent || panel_asleep || fresh_ready ||
        p1277_panel_wake_uncertain || p1277_panel_failed || hakios_display_requested_on()!=1 ||
        (v==2 && !(p1278_reviewed&1u))){lck_mtx_unlock(panel_lock);return EPERM;}
     p1278_mode=(uint32_t)v;p1278_diag_valid=0;
@@ -1218,16 +1248,17 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
     if(!p1278_permission || !panel_lock)return ENODEV;
     lck_mtx_lock(panel_lock);
     if(v==2){
-        p1277_panel_retire();p1278_reviewed=0;p1278_review_command=2;p1278_reason=9;
-        if(!panel_asleep && !fresh_ready && !p1277_panel_wake_uncertain)fresh_disarm();
+        p1277_panel_retire();p1278_reviewed=0;p1278_review_command=2;p1278_reason=9;p143_review_pending=false;
+        if(!panel_asleep && !fresh_ready && !p1277_panel_wake_uncertain){fresh_disarm();if(p1279_panel)hakios_p12711_pilot_release(2);}
         lck_mtx_unlock(panel_lock);return 0;
     }
     if(hakios_display_requested_on()!=1 || panel_asleep || fresh_ready || p1277_panel_wake_uncertain ||
-       p1277_panel_failed || !p1277_panel_persistent || !p1278_replay_ok || p1278_reason ||
+       p1277_panel_failed || !p143_review_pending || !p1278_replay_ok || p1278_reason ||
        p1278_clean_cycles==p1278_review_cycle || !p1278_off_mode){
         lck_mtx_unlock(panel_lock);return EPERM;
     }
     p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=1;
+    p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
     lck_mtx_unlock(panel_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","Rev8 1 physical operator acceptance of new clean wake, 2 reject/retire");
@@ -1240,6 +1271,15 @@ static int p1278_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void 
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_stats_sysctl,"A","Rev8 physical display recovery witnesses, visual review and input power are separate");
+static int p127143_panel_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[256];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 review_pending=%u blocked29=%u timeout=%u sleepout_at=%llu release_at=%llu clean=%u reviewed=%u scope=host_not_gram",
+        p143_review_pending,p143_wake_blocked,p143_wake_timeout,(unsigned long long)p143_sleepout_at,
+        (unsigned long long)p143_release_at,p1278_clean_cycles,p1278_reviewed);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_panel_stats,"A","Rev14.3 single-cycle panel wake review fence");
 void
 hakios_s6e3ha8_init(void)
 {

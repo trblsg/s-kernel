@@ -108,6 +108,7 @@ static bool p545_disp_restore_locked(bool preempt){
     p545_disp_end=mach_absolute_time();p545_disp_active=false;p545_disp_touched=false;
     if(ok){
         p545_disp_restores++;p545_disp_review_seq=hakios_p545_disp_frame_seq();
+        printf("p127143-disp: restored=400000 preempt=%u review_seq=%u\n",preempt,(unsigned)p545_disp_review_seq);
         p545_disp_open();
     }else{
         p545_disp_fault++;p545_disp_qual=p545_disp_pending=p545_disp_last_review=0;
@@ -127,6 +128,7 @@ static void p545_disp_expiry_worker(__unused thread_call_param_t a,__unused thre
 }
 static bool p545_disp_begin_locked(uint32_t want,uint64_t until,bool pilot){
     struct p545_cmu_rates r;
+    if(mach_absolute_time()>=until)return false;
     if(!p545_disp_optin() || bus_max || !acpm_ready || p545_dvfs_uncertain ||
        !channels[HAKIOS_ACPM_CH_DVFS].usable || channels[HAKIOS_ACPM_CH_DVFS].buffer ||
        p545_disp_fault || p545_disp_pending ||
@@ -139,6 +141,7 @@ static bool p545_disp_begin_locked(uint32_t want,uint64_t until,bool pilot){
     if(!p545_disp_demand_call || !p545_disp_expiry_call || !p545_disp_close())return false;
     if(!p545_disp_table() || !p545_disp_snap(p545_disp_base,&r) || !p545_disp_rate_match(r.disp,400000) || !p545_disp_others_match(r) ||
        hakios_display_requested_on()!=0 || p545_disp_demand() || !hakios_p545_disp_panel_quiet()){
+        printf("p127143-disp: preflight refused stock path or panel/DMA demand\n");
         p545_disp_open();return false;
     }
     /* No MMIO reader remains. Quiesce at stock and verify DMA idle. */

@@ -804,6 +804,10 @@ lx_os_station(const struct hakios_sta_ops *ops)
 	hakios_sta_attach(ops);
 }
 
+extern void hakios_p143_country_publish(unsigned);
+void lx_os_country_readback(unsigned country);
+void lx_os_country_readback(unsigned country){hakios_p143_country_publish(country);}
+
 void
 lx_os_station_lost(int error)
 {

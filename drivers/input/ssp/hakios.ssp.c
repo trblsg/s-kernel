@@ -1715,6 +1715,9 @@ struct hakios_sensor_rate {             /* one write() record; the same in userl
 extern int hakios_display_requested_on(void);
 static uint32_t p12_shub_request,p12_shub_fault,p12_shub_active,p12_shub_changes,p12_shub_restores;
 static uint32_t p12_shub_saved[2],p12_shub_restore_attempts[2];
+static uint64_t p143_mag_until;
+static uint32_t p143_mag_request,p143_mag_owns,p143_reader_backboard;
+static uint32_t p143_rate_pid[SSP_SENSORS],p143_rate_count[SSP_SENSORS];
 static uint32_t p13_shub_reason[2],p13_shub_requested[2],p13_shub_applied[2];
 static uint64_t p13_shub_at;
 static uint32_t rate_ms[SSP_SENSORS];           /* 0 = off, HAKIOS_SENSOR_RATE_BOOT = the boot's; under shub_lock */
@@ -1756,6 +1759,8 @@ sensors_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unu
 	q_readers++;
     __atomic_fetch_add(&p142_sensor_open,1,__ATOMIC_RELAXED);
     __atomic_store_n(&p142_sensor_pid,(uint32_t)proc_selfpid(),__ATOMIC_RELAXED);
+    char owner[32]={0};proc_selfname(owner,(int)sizeof(owner));
+    p143_reader_backboard=q_readers==1 && !strcmp(owner,"backboardd");
     __atomic_store_n(&p142_q_snapshot,(unsigned)q_readers,__ATOMIC_RELEASE);
 	q_tail = q_head;
 	lck_mtx_unlock(&shub_lock);
@@ -1770,6 +1775,7 @@ sensors_close(__unused dev_t dev, __unused int flags, __unused int devtype, __un
 		q_readers--;
 	}
 	__atomic_fetch_add(&p142_sensor_close,1,__ATOMIC_RELAXED);
+    p143_reader_backboard=0;
     __atomic_store_n(&p142_q_snapshot,(unsigned)q_readers,__ATOMIC_RELEASE);
 	if (q_readers == 0 && rates_made) {
 		rates_to_boot_locked();
@@ -1860,6 +1866,7 @@ sensors_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
             __atomic_store_n(&p142_rate_pid,(uint32_t)proc_selfpid(),__ATOMIC_RELAXED);
             __atomic_store_n(&p142_rate_id,(uint32_t)id,__ATOMIC_RELAXED);
             __atomic_store_n(&p142_rate_ms,r.period_ms,__ATOMIC_RELAXED);
+            p143_rate_pid[id]=(uint32_t)proc_selfpid();p143_rate_count[id]++;
 			if (rate_ms[id] != r.period_ms) {
 				rate_ms[id] = r.period_ms;
 				rate_pending |= 1ull << id;
@@ -1925,7 +1932,9 @@ SYSCTL_DECL(_kern_hakios);
 static int p12712_shub_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p12_shub_request,__ATOMIC_ACQUIRE);int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
     if(v<0 || v>1)return EINVAL;if(v && __atomic_load_n(&p12_shub_fault,__ATOMIC_ACQUIRE))return EIO;
-    __atomic_store_n(&p12_shub_request,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+    lck_mtx_lock(&shub_lock);
+    if(v && (__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE)||__atomic_load_n(&p143_mag_owns,__ATOMIC_ACQUIRE))){lck_mtx_unlock(&shub_lock);return EBUSY;}
+    __atomic_store_n(&p12_shub_request,(uint32_t)v,__ATOMIC_RELEASE);lck_mtx_unlock(&shub_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12712_shub,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12712_shub_sysctl,"I","Rev12 unused boot gyro/mag throttle while OFF, preserve active readers");
 static int p12712_shub_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -2360,7 +2369,11 @@ apply_rates(void)
 
 	lck_mtx_lock(&shub_lock);
 	pending = rate_pending;
-	rate_pending = 0;
+    /* Restore a pilot rate before applying a pending client request. */
+    unsigned active=__atomic_load_n(&p12_shub_active,__ATOMIC_ACQUIRE);
+    if(active&1u)pending&=~(1ull<<SSP_GYRO);
+    if(active&2u)pending&=~(1ull<<SSP_MAG);
+	rate_pending &= ~pending;
 	memcpy(want, rate_ms, sizeof(want));
 	lck_mtx_unlock(&shub_lock);
 	for (uint8_t id = 0; pending != 0 && id < SSP_SENSORS; id++) {
@@ -2426,6 +2439,11 @@ static void p12_shub_step(void){
     bool quiet=deny==0 && !q_readers && !gnss_readers;
     bool boot[2]={!rates_made || rate_ms[SSP_GYRO]==HAKIOS_SENSOR_RATE_BOOT,!rates_made || rate_ms[SSP_MAG]==HAKIOS_SENSOR_RATE_BOOT};
     uint32_t requested[2]={rates_made?rate_ms[SSP_GYRO]:HAKIOS_SENSOR_RATE_BOOT,rates_made?rate_ms[SSP_MAG]:HAKIOS_SENSOR_RATE_BOOT};
+    bool mag_req=__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE)!=0;
+    bool mag_quiet=mag_req && !(deny&~(1u|8u)) && q_readers==1 && p143_reader_backboard && boot[1] &&
+        !__atomic_load_n(&p12_shub_request,__ATOMIC_ACQUIRE) &&
+        mach_absolute_time()<__atomic_load_n(&p143_mag_until,__ATOMIC_ACQUIRE);
+    if(mag_req && !mag_quiet)__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);
     lck_mtx_unlock(&shub_lock);
     const uint8_t ids[2]={SSP_GYRO,SSP_MAG};
     for(unsigned i=0;i<2;i++){
@@ -2434,24 +2452,64 @@ static void p12_shub_step(void){
         __atomic_store_n(&p13_shub_reason[i],reason,__ATOMIC_RELAXED);
         __atomic_store_n(&p13_shub_requested[i],requested[i],__ATOMIC_RELAXED);
         __atomic_store_n(&p13_shub_applied[i],old,__ATOMIC_RELAXED);
+        bool eligible=(quiet && boot[i]) || (i==1 && mag_quiet);
         if(p12_shub_saved[i]){
-            if(quiet && boot[i])continue;
+            if(eligible)continue;
             if(p12_shub_restore_attempts[i]>=3)continue;
             uint8_t b[10]={id};shub_put32(b+1,p12_shub_saved[i]);
             if(ssp_cmd(SSP_CHANGE_DELAY,SSP_AP2HUB_WRITE,0,b,sizeof(b))){
                 __atomic_store_n(&p127_shub_rate[id],p12_shub_saved[i],__ATOMIC_RELAXED);p12_shub_saved[i]=0;p12_shub_restore_attempts[i]=0;
                 __atomic_fetch_and(&p12_shub_active,~(1u<<i),__ATOMIC_RELEASE);__atomic_fetch_add(&p12_shub_restores,1u,__ATOMIC_RELAXED);
-            }else{p12_shub_restore_attempts[i]++;__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);}
-        }else if(quiet && boot[i] && (ssp.enabled&(1ull<<id)) && old && old<200){
+                if(i==1)__atomic_store_n(&p143_mag_owns,0,__ATOMIC_RELEASE);
+            }else{p12_shub_restore_attempts[i]++;__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);quiet=false;mag_quiet=false;}
+        }else if(eligible && (ssp.enabled&(1ull<<id)) && old && old<200){
             uint8_t b[10]={id};shub_put32(b+1,200);
             p12_shub_saved[i]=old; /* retain original even if ACK is uncertain */
+            if(i==1 && mag_quiet)__atomic_store_n(&p143_mag_owns,1,__ATOMIC_RELEASE);
             __atomic_fetch_or(&p12_shub_active,1u<<i,__ATOMIC_RELEASE);
             if(ssp_cmd(SSP_CHANGE_DELAY,SSP_AP2HUB_WRITE,0,b,sizeof(b))){__atomic_store_n(&p127_shub_rate[id],200,__ATOMIC_RELAXED);__atomic_fetch_add(&p12_shub_changes,1u,__ATOMIC_RELAXED);}
-            else{__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);quiet=false;}
+            else{__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);quiet=false;mag_quiet=false;}
         }
     }
     __atomic_store_n(&p13_shub_at,mach_absolute_time(),__ATOMIC_RELEASE);
 }
+/* Single bounded boot-rate MAG experiment; no claim that the shared
+ * HID reader has no compass clients. Explicit rate/reader/GNSS/display
+ * transitions revoke it, and the worker restores before new rates. */
+static int p127143_shub_mag_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE);
+    int err=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(err || !req->newptr)return err;
+    if(v!=0 && v!=1)return EINVAL;
+    uint32_t permission=0;
+    if(v && (!PE_parse_boot_argn("p1279",&permission,sizeof(permission)) || permission!=1))return ENOTSUP;
+    lck_mtx_lock(&shub_lock);
+    bool ok=!v || (hakios_display_requested_on()==0 && q_readers==1 && p143_reader_backboard &&
+        !gnss_readers && !gnss_req_busy && !gnss_req_pending && !rate_pending &&
+        !console_cmd_pending && !(console_want_on|console_want_off) &&
+        (!rates_made || rate_ms[SSP_MAG]==HAKIOS_SENSOR_RATE_BOOT) &&
+        !__atomic_load_n(&p12_shub_request,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p12_shub_active,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p12_shub_fault,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p143_mag_owns,__ATOMIC_ACQUIRE));
+    if(ok){
+        uint64_t until=0;if(v)clock_interval_to_deadline(60,NSEC_PER_SEC,&until);
+        __atomic_store_n(&p143_mag_until,until,__ATOMIC_RELEASE);
+        __atomic_store_n(&p143_mag_request,(unsigned)v,__ATOMIC_RELEASE);
+    }
+    lck_mtx_unlock(&shub_lock);return ok?0:EBUSY;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_shub_mag,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_shub_mag_ctl,"I","60s OFF-only boot magnetometer pilot, sole backboardd callback reader");
+static int p127143_shub_rates(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[580];unsigned n=0;
+    const unsigned ids[]={SSP_ACCEL,SSP_GYRO,SSP_MAG,SSP_PRESSURE,SSP_PROXIMITY,SSP_LIGHT};
+    lck_mtx_lock(&shub_lock);
+    n=(unsigned)snprintf(out,sizeof(out),"version=1 mag_request=%u mag_owned=%u readers=%d backboard=%u gnss=%d pending=%llx fields=id:request:applied:pid:requests",
+        __atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE),__atomic_load_n(&p143_mag_owns,__ATOMIC_ACQUIRE),q_readers,p143_reader_backboard,gnss_readers,(unsigned long long)rate_pending);
+    for(unsigned j=0;j<sizeof(ids)/sizeof(ids[0]) && n<sizeof(out)-65;j++){
+        unsigned id=ids[j];n+=(unsigned)snprintf(out+n,sizeof(out)-n," s%u=%u:%u:%u:%u",id,rates_made?rate_ms[id]:HAKIOS_SENSOR_RATE_BOOT,
+            (__atomic_load_n(&p127_shub_mask,__ATOMIC_ACQUIRE)&(1ull<<id))?__atomic_load_n(&p127_shub_rate[id],__ATOMIC_RELAXED):0,p143_rate_pid[id],p143_rate_count[id]);
+    }
+    lck_mtx_unlock(&shub_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_shub_rates,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_shub_rates,"A","Requested/applied sensor interval and callback owner");
 static void
 run(void)
 {
@@ -2474,6 +2532,8 @@ run(void)
 	for (;;) {
         p12_shub_step();
 		uint64_t on = console_want_on, off = console_want_off;
+        /* A saved rate must be restored before any console sensor mutation. */
+        if(__atomic_load_n(&p12_shub_active,__ATOMIC_ACQUIRE))on=off=0;
 
 		if (on | off) {
 			console_want_on = 0;
@@ -2493,7 +2553,7 @@ run(void)
 		if (rate_pending) {
 			apply_rates();
 		}
-		if (console_cmd_pending) {
+		if (console_cmd_pending && !__atomic_load_n(&p12_shub_active,__ATOMIC_ACQUIRE)) {
 			console_do();
 		}
 		if (gnss_req_pending) {
