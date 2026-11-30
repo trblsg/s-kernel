@@ -175,6 +175,9 @@ SYSCTL_DECL(_kern_hakios);
 static vm_offset_t dsim;
 static lck_mtx_t *panel_lock;
 static int panel_level = -1;
+/* A partial deep restore is not a normal brightness target. Reboot
+ * clears the latch, never an automatic retry after partial GPARA. */
+static bool p144_ddic_fenced;
 static uint32_t panel_failures, read_failures, panel_id;
 static int panel_write = 1;
 
@@ -206,15 +209,16 @@ wr(uint32_t off, uint32_t v)
 	*(volatile uint32_t *)(dsim + off) = v;
 }
 
-/* one packet, its payload (if any) and then its header: true once the DSIM says the header has gone out */
+/* Bounded host FIFO completion, never proof of DDIC acceptance. */
 static bool
 dsim_packet(uint32_t header, const uint8_t *payload, uint32_t len)
 {
 	uint64_t deadline = deadline_us(50000);
 
-	while ((rd(DSIM_FIFOCTRL) & (FULL_PH | FULL_PL)) && mach_absolute_time() < deadline) {
+	while (!p144_packet_drained(rd(DSIM_FIFOCTRL),true) && mach_absolute_time() < deadline) {
 	}
-	if (rd(DSIM_FIFOCTRL) & (FULL_PH | FULL_PL)) {
+	if (!p144_packet_drained(rd(DSIM_FIFOCTRL),true) || mach_absolute_time()>=deadline) {
+        say("p127144-packet: admission_timeout type=%02x len=%u fifo=%x\n",header&255,len,rd(DSIM_FIFOCTRL));
 		return false;
 	}
 	wr(DSIM_INTSRC, SFR_PH_EMPTY);
@@ -227,10 +231,12 @@ dsim_packet(uint32_t header, const uint8_t *payload, uint32_t len)
 		wr(DSIM_PAYLOAD, word);
 	}
 	wr(DSIM_PKTHDR, header);
-	for (deadline = deadline_us(50000); !(rd(DSIM_INTSRC) & SFR_PH_EMPTY) && !(rd(DSIM_FIFOCTRL) & EMPTY_PH) &&
-	    mach_absolute_time() < deadline;) {
-	}
-	bool sent = (rd(DSIM_INTSRC) & SFR_PH_EMPTY) || (rd(DSIM_FIFOCTRL) & EMPTY_PH);
+	/* One budget including admission, and actual payload drain for long writes. */
+    uint32_t f;
+    do {f=rd(DSIM_FIFOCTRL);if(p144_packet_drained(f,len!=0))break;}
+    while(mach_absolute_time()<deadline);
+    bool sent=p144_packet_drained(f,len!=0) && mach_absolute_time()<=deadline;
+    if(!sent)say("p127144-packet: timeout type=%02x len=%u fifo=%x irq=%x\n",header&255,len,f,rd(DSIM_INTSRC));
 
 	wr(DSIM_INTSRC, SFR_PH_EMPTY);
 	return sent;
@@ -508,6 +514,7 @@ panel_set_impl(int level,bool locked)
 	uint8_t aor_packet[] = { REG_AOR, (uint8_t)(aor >> 8), (uint8_t)aor };
 
 	if(!locked)lck_mtx_lock(panel_lock);
+    if(p144_ddic_fenced){if(!locked)lck_mtx_unlock(panel_lock);return EIO;}
 	ok = dsim_send(key_on, sizeof(key_on));
 	ok = ok && (!gamma_ready || dsim_send(gamma, sizeof(gamma)));
 	ok = ok && dsim_send(aor_packet, sizeof(aor_packet)) && dsim_send(take, sizeof(take));
@@ -650,6 +657,11 @@ static bool p1279_panel;
 static bool p143_review_pending;
 static uint32_t p143_wake_blocked,p143_wake_timeout;
 static uint64_t p143_sleepout_at,p143_release_at;
+static uint32_t p144_sync_mask,p144_sync_failed,p144_ffc_blocked,p144_pll[5],p144_shadow_refused;
+static vm_offset_t p144_dphy;
+static uint32_t p144_pll_stable,p144_pll_enable,p144_ffc_pre;
+static uint32_t p144_post_gen,p144_post_submit,p144_post_done,p144_post_result,p144_visual_pass,p144_visual_fail;
+static uint64_t p144_post_until,p144_display29_at,p144_post_release_at;
 static uint64_t p1278_not_before;
 static struct p1278_link_state p1278_pre_link;
 static struct p1278_dpu_state p1278_pre_dpu;
@@ -731,6 +743,50 @@ static bool p1278_dsc_decoder(void){
         dsim_packet(0x0au|(128u<<8),p1278_wqhd_pps,sizeof(p1278_wqhd_pps));
     return dsim_send(close,sizeof(close)) && ok;
 }
+/* Exact S0/S1 init table. Read the separate DPHY master PLL, never
+ * the same offsets in DSIM MMIO. Only starlte with verified tuple. */
+static bool p144_clock_witness(void){
+    p144_pll_stable=rd(0x14);p144_pll_enable=rd(0xa0);
+    if(!p144_dphy)return false;
+    for(unsigned i=0;i<5;i++)p144_pll[i]=*(volatile uint32_t *)(p144_dphy+0xc10+4*i);
+    return p144_ffc_clock_ok(p144_pll_stable,p144_pll_enable,p144_pll);
+}
+static bool p144_sync_step(unsigned bit,const uint8_t *p,unsigned n){
+    bool ok=dsim_send(p,n);
+    if(ok)p144_sync_mask|=bit;else p144_sync_failed|=bit;
+    say("p127144-sync: step=%x cmd=%02x ok=%u fifo=%x\n",bit,p[0],ok,rd(DSIM_FIFOCTRL));
+    return ok;
+}
+static bool p144_sync_replay(void){
+    static const uint8_t l2[]={0xf0,0x5a,0x5a},close2[]={0xf0,0xa5,0xa5};
+    static const uint8_t err[]={0xed,0x4c},hsync[]={0xb9,0x01,0xb0,0x81,0x09,0,0,0,0x11,0x03},isc[]={0xf6,0x43};
+    static const uint8_t l3[]={0xfc,0x5a,0x5a},close3[]={0xfc,0xa5,0xa5},ffc[]={0xc5,0x0d,0x10,0xb4,0x3e,0x01};
+    bool clock=p144_clock_witness() && p144_ffc_pre;
+    p144_ffc_blocked=!clock;
+    say("p127144-sync: ffc_clock=%u pre=%u stable=%x enable=%x pmsk_raw=%x/%x/%x/%x/%x\n",
+        clock,p144_ffc_pre,p144_pll_stable,p144_pll_enable,p144_pll[0],p144_pll[1],p144_pll[2],p144_pll[3],p144_pll[4]);
+    bool ok=p144_sync_step(1,l2,sizeof(l2));
+    if(ok)ok=p144_sync_step(2,err,sizeof(err));
+    if(ok && clock){
+        /* Recheck live tuple immediately before L3 transaction. */
+        if(!p144_clock_witness()){p144_ffc_blocked=1;clock=false;}
+        else{
+            bool sent=p144_sync_step(64,l3,sizeof(l3));
+            if(sent)sent=p144_sync_step(128,ffc,sizeof(ffc));
+            bool closed=p144_sync_step(256,close3,sizeof(close3));
+            ok=sent && closed;
+        }
+    }
+    if(ok)ok=p144_sync_step(4,hsync,sizeof(hsync));
+    if(ok){
+        ok=dsim_packet(0x15u|(0xb0u<<8)|(3u<<16),NULL,0);
+        if(ok)p144_sync_mask|=8;else p144_sync_failed|=8;
+        say("p127144-sync: step=8 cmd=b0 offset=3 ok=%u\n",ok);
+        if(ok)ok=p144_sync_step(16,isc,sizeof(isc));
+    }
+    bool closed=p144_sync_step(32,close2,sizeof(close2));
+    return ok && closed;
+}
 static bool p1278_full_area(void){
     static const uint8_t key2[]={0xf0,0x5a,0x5a},close2[]={0xf0,0xa5,0xa5};
     static const uint8_t key1[]={0x9f,0xa5,0xa5},close1[]={0x9f,0x5a,0x5a};
@@ -742,7 +798,7 @@ static bool p1278_full_area(void){
     ok=ok && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
     bool k=dsim_send(key1,sizeof(key1));
     bool set=k && ok && dsim_send(area,sizeof(area)) && dsim_send(te,sizeof(te));
-    return dsim_send(close1,sizeof(close1)) && set;
+    return dsim_send(close1,sizeof(close1)) && set && p144_sync_replay();
 }
 static bool p1278_completed(uint32_t gen,uint64_t now){
     struct p1278_link_state l;
@@ -760,11 +816,48 @@ static bool p1278_completed(uint32_t gen,uint64_t now){
     p1278_first_frame=submitted;p1278_done_frame=frame;return true;
 }
 /* A timeout is a compatibility wake, never success evidence. */
+/* A new normal GPU-backed full-window submission after 29.
+ * Timeout is visible but unqualified; never force another DCS. */
+static void p144_post_finish(unsigned result){
+    uint32_t gen=p144_post_gen;
+    p144_post_result=result;p144_post_gen=0;
+    __atomic_store_n(&fresh_ready,0,__ATOMIC_RELEASE);
+    say("p127144-post29: gen=%u result=%u submit=%u done=%u at=%llu\n",gen,result,p144_post_submit,p144_post_done,(unsigned long long)mach_absolute_time());
+}
 static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __unused){
     P545_DISP_GUARD_VOID(true);
     static const uint8_t key_on[]={0x9f,0xa5,0xa5},key_off[]={0x9f,0x5a,0x5a},on[]={0x29};
     lck_mtx_lock(panel_lock);
     uint32_t gen=hakios_p127545_panel_generation();
+    if(p144_post_gen){
+        uint32_t frame=0,submit=0;
+        if(gen!=p144_post_gen || hakios_display_requested_on()!=1 || panel_asleep)p144_post_finish(3);
+        else if(mach_absolute_time()>=p144_post_until)p144_post_finish(2);
+        else if(hakios_p1278_dpu_full_latched(gen,&frame,&submit)){
+            struct p1278_link_state l;struct p1278_dpu_state d;
+            bool held=hakios_p1278_dpu_hold_begin();
+            bool ok=false;
+            if(held){
+                p1278_link_capture(&l);
+                ok=hakios_p1278_dpu_capture(&d) && d.frame==frame &&
+                    p1278_dpu_wqhd(&d) && p1278_dpu_same(&p1278_pre_dpu,&d) &&
+                    p1278_link_same(&p1278_pre_link,&l) && p1278_drain_held(frame);
+                if(!hakios_p1278_dpu_hold_end()){
+                    p1278_reason=8;p1277_panel_retire();
+                    __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+                    p144_post_finish(4);lck_mtx_unlock(panel_lock);return;
+                }
+            }
+            if(hakios_p1278_dpu_hold_faulted()){
+                p1278_reason=8;p1277_panel_retire();
+                __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+                p144_post_finish(4);
+            }else if(ok && hakios_display_requested_on()==1){
+                p144_post_submit=submit;p144_post_done=frame;p144_post_finish(1);
+            }else fresh_schedule();
+        }else fresh_schedule();
+        lck_mtx_unlock(panel_lock);return;
+    }
     if(!gen || hakios_display_requested_on()!=1 || panel_asleep){lck_mtx_unlock(panel_lock);return;}
     uint64_t now=mach_absolute_time();
     bool rev8=p1278_permission && p1278_off_mode && p1277_panel_persistent;
@@ -806,12 +899,22 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
     if(rev8)say("p127143-panel-wake: gen=%u mode=%u allow29=%u latch=%u timeout=%u sleepout_at=%llu release_at=%llu fifo=%x irq=%x\n",
         gen,p1278_off_mode,allow29,latched,!latched,(unsigned long long)p143_sleepout_at,
         (unsigned long long)p143_release_at,rd(DSIM_FIFOCTRL),rd(DSIM_INTSRC));
+    if(rev8 && p1278_off_mode==2 && ok && held){
+        p144_display29_at=mach_absolute_time();
+        IOSleep(20);
+        if(fresh_gen!=gen || !hakios_p1278_dpu_held_idle(p1278_done_frame)){
+            ok=false;p1278_wake_cmd_ok=false;p1278_refusal|=P78_CHANGED;
+        }
+    }
     if(held && !hakios_p1278_dpu_hold_end()){ok=false;p1278_wake_cmd_ok=false;p1278_refusal|=P78_RESTORE;}
+    if(rev8 && p1278_off_mode==2)p144_post_release_at=mach_absolute_time();
     if(rev8)say("p12713-panel-wake: phase=after29 at=%llu gen=%u latch=%u command_restore_ok=%u refusal=%x\n",
         (unsigned long long)mach_absolute_time(),gen,latched,ok,p1278_refusal);
     bool persistent=__atomic_load_n(&p1277_panel_persistent,__ATOMIC_ACQUIRE)!=0;
     if(latched && ok){fresh_ok++;if(rev8){p1278_clean_cycles++;p1278_reason=0;p1278_refusal=0;}}else{
-        if(rev8){p1278_reason=ok?5:6;p1278_reviewed=0;p1278_refusal|=ok?P78_FRAME:P78_COMMAND;}
+        if(rev8){p1278_reason=ok?5:6;p1278_reviewed=0;p1278_refusal|=ok?P78_FRAME:P78_COMMAND;
+            if(p1278_off_mode==2 && !ok)p144_ddic_fenced=true;
+        }
         fresh_fallback++;if(!ok)fresh_fault++;
         if(persistent)p1277_panel_retire();
     }
@@ -828,6 +931,15 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
         p143_review_pending=true;
         __atomic_store_n(&p1277_panel_request,0,__ATOMIC_RELEASE);
         fresh_disarm();
+        if(p1278_off_mode==2 && hakios_display_requested_on()!=1)p144_post_finish(3);
+        else if(p1278_off_mode==2){
+            if(++fresh_gen==0)++fresh_gen;
+            p144_post_gen=fresh_gen;p144_post_result=0;
+            p144_post_submit=p144_post_done=0;
+            clock_interval_to_deadline(2000,NSEC_PER_MSEC,&p144_post_until);
+            __atomic_store_n(&fresh_ready,p144_post_gen,__ATOMIC_RELEASE);
+            fresh_schedule();
+        }
     }
     say("p127545-panel: gen=%u latch=%u display29=%u fallback=%u\n",gen,latched,ok,!latched||!ok);
     if(rev8)say("p12781-panel: mode=%u gen=%u submit=%u done=%u replay=%u dcs29=%u clean=%u reason=%u refusal=%x drain=%u irq_raw=%08x diag=%x raw=%02x/%02x/%02x/%02x\n",p1278_off_mode,gen,p1278_first_frame,p1278_done_frame,p1278_replay_ok,ok,p1278_clean_cycles,p1278_reason,p1278_refusal,p1278_drain_samples,p1278_frame_irq_raw,p1278_diag_valid,p1278_diag_raw[0],p1278_diag_raw[1],p1278_diag_raw[2],p1278_diag_raw[3]);
@@ -848,6 +960,7 @@ hakios_p9_panel_auto_on(void)
 static int p1278_power_locked(bool on){
     static const uint8_t key[]={0x9f,0xa5,0xa5},close[]={0x9f,0x5a,0x5a};
     static const uint8_t off[]={0x28},in[]={0x10},out[]={0x11};
+    if(p144_ddic_fenced)return EIO;
     if(!on && fresh_ready && !panel_asleep){
         __atomic_store_n(&fresh_ready,0,__ATOMIC_RELEASE);
         p1277_panel_retire();p1278_reviewed=0;p1278_reason=7;
@@ -870,7 +983,8 @@ static int p1278_power_locked(bool on){
            (p1278_mode==2 && !(p1278_reviewed&1u))){
             p1278_refusal=P78_ID;p1278_reason=1;p1277_panel_retire();fresh_disarm();return EBUSY;
         }
-        if(!hakios_p1278_dpu_hold_begin()){
+        if(!(p1278_mode==2?hakios_p127144_dpu_hold_quiet():hakios_p1278_dpu_hold_begin())){
+            if(p1278_mode==2)p144_shadow_refused++;
             p1278_refusal=P78_HOLD;p1278_reason=1;
             if(hakios_p1278_dpu_hold_faulted()){p1278_refusal|=P78_RESTORE;p1278_reason=8;
                 __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
@@ -880,6 +994,7 @@ static int p1278_power_locked(bool on){
         p1278_pre_valid=hakios_p1278_dpu_capture(&p1278_pre_dpu);
         if(p1278_pre_valid)p1278_snapshot("before-off",&p1278_pre_link,&p1278_pre_dpu);
         p1278_refusal=p1278_admission(p1278_pre_valid,&p1278_pre_link,&p1278_pre_dpu);
+        if(p1278_mode==2 && p1278_pre_valid && p1278_pre_dpu.shadow)p1278_refusal|=P78_CHANGED;
         if(!p1278_refusal && !p1278_drain_held(p1278_pre_dpu.frame))p1278_refusal|=P78_DRAIN;
         if(p1278_refusal){
             bool released=hakios_p1278_dpu_hold_end();
@@ -892,7 +1007,8 @@ static int p1278_power_locked(bool on){
          * drain (observed refusal128). Rev9 does NOT execute optional BTA
          * in either critical DCS transition. Mandatory drain unchanged. */
         if(!p1279_panel && !(p1278_diag_valid&3u))p1278_read_diag(0);
-        if(!p1278_drain_held(p1278_pre_dpu.frame)){
+        if(!p1278_drain_held(p1278_pre_dpu.frame) || (p1278_mode==2 && !hakios_p127144_dpu_held_quiet(p1278_pre_dpu.frame)) || hakios_display_requested_on()!=0){
+            if(p1278_mode==2)p144_shadow_refused++;
             bool released=hakios_p1278_dpu_hold_end();
             p1278_refusal|=P78_DRAIN;
             if(!released){p1278_refusal|=P78_RESTORE;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
@@ -900,16 +1016,25 @@ static int p1278_power_locked(bool on){
         }
         p1278_off_mode=p1278_mode;p1278_replay_ok=false;p1278_wake_cmd_ok=false;
         p143_sleepout_at=p143_release_at=0;
+        p144_sync_mask=p144_sync_failed=p144_ffc_blocked=0;p144_post_result=p144_post_submit=p144_post_done=0;
+        p144_ffc_pre=p1278_off_mode==2 && p144_clock_witness();
+        p144_display29_at=p144_post_release_at=0;
         bool first=dsim_send(key,sizeof(key)) && dsim_send(off,sizeof(off));
         first=dsim_send(close,sizeof(close)) && first;
         IOSleep(20);
         bool second=true;
         if(p1278_off_mode==2){
-            second=dsim_send(key,sizeof(key)) && dsim_send(in,sizeof(in));
+            /* After 28 commits, finish the serialized sleep sequence even if an ON
+             * request arrived; the queued ON will restore the known state. */
+            second=first && hakios_p1278_dpu_held_idle(p1278_pre_dpu.frame) &&
+                dsim_send(key,sizeof(key)) && dsim_send(in,sizeof(in));
             second=dsim_send(close,sizeof(close)) && second;
         }
+        if(p1278_off_mode==2){
+            IOSleep(100);
+            if(!hakios_p1278_dpu_held_idle(p1278_pre_dpu.frame))second=false;
+        }
         bool released=hakios_p1278_dpu_hold_end();
-        if(p1278_off_mode==2)IOSleep(100);
         panel_asleep=true;fresh_off_ok=first&&second&&released;
         if(fresh_off_ok){
             p1278_off_count++;
@@ -955,9 +1080,13 @@ static int p1278_power_locked(bool on){
         if(mach_absolute_time()<p1278_not_before || hakios_display_requested_on()!=1)replay=false;
         if(replay && sleepout){replay=p1278_full_area();if(replay)p1278_replays++;}
     }else p1278_not_before=deadline_us(20000);
-    if(!p1279_panel && held && !(p1278_diag_valid&12u))p1278_read_diag(2);
-    int brightness_error=panel_level>=0?panel_set_impl(panel_level,true):EINVAL;
-    bool drained=held && p1278_fifo_idle();
+    if(!p1279_panel && held && !(p1278_diag_valid&12u) && (p1278_off_mode!=2 || (replay && sleepout)))p1278_read_diag(2);
+    /* After an incomplete deep replay (especially GPARA), do not send
+     * brightness or other target commands into uncertain DDIC state. */
+    int brightness_error=(p1278_off_mode==2 && (!replay || !sleepout))?EIO:
+        panel_level>=0?panel_set_impl(panel_level,true):EINVAL;
+    if(p1278_off_mode==2)IOSleep(5);
+    bool drained=held && p1278_fifo_idle() && hakios_display_requested_on()==1;
     /* Publish the new generation before releasing TE: a normal renderer
      * may queue a fresh buffer while the trigger is still held. The worker
      * cannot run until panel_lock is released, after restore is witnessed. */
@@ -975,6 +1104,7 @@ static int p1278_power_locked(bool on){
     p1278_replay_ok=replay && p1278_wake_cmd_ok && drained && released;
     if(!p1278_replay_ok){
         p1278_reason=4;p1277_panel_retire();p1278_reviewed=0;
+        if(p1278_off_mode==2)p144_ddic_fenced=true;
     }
     /* Still recover visibly if a diagnostic/refused replay occurs.
      * It is never a qualified wake and the policy cannot repeat. */
@@ -997,6 +1127,7 @@ hakios_s6e3ha8_power(bool on)
 
 	if (dsim == 0 || panel_lock == NULL) return ENODEV;
 	lck_mtx_lock(panel_lock);
+    if(!on && p144_post_gen)p144_post_finish(3);
 	/* Delay activation until an actual OFF request after panel init.
 	 * No early-boot DCS writes, no fake display event. */
 	if(!on && !panel_sleep && !panel_asleep && fresh_boot && fresh_call &&
@@ -1248,17 +1379,19 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
     if(!p1278_permission || !panel_lock)return ENODEV;
     lck_mtx_lock(panel_lock);
     if(v==2){
+        if(p144_post_gen)p144_post_finish(3);
+        if(p143_review_pending)p144_visual_fail++;
         p1277_panel_retire();p1278_reviewed=0;p1278_review_command=2;p1278_reason=9;p143_review_pending=false;
         if(!panel_asleep && !fresh_ready && !p1277_panel_wake_uncertain){fresh_disarm();if(p1279_panel)hakios_p12711_pilot_release(2);}
         lck_mtx_unlock(panel_lock);return 0;
     }
     if(hakios_display_requested_on()!=1 || panel_asleep || fresh_ready || p1277_panel_wake_uncertain ||
        p1277_panel_failed || !p143_review_pending || !p1278_replay_ok || p1278_reason ||
-       p1278_clean_cycles==p1278_review_cycle || !p1278_off_mode){
+       p1278_clean_cycles==p1278_review_cycle || !p1278_off_mode || (p1278_off_mode==2 && p144_post_result!=1)){
         lck_mtx_unlock(panel_lock);return EPERM;
     }
     p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=1;
-    p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
+    p144_visual_pass++;p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
     lck_mtx_unlock(panel_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","Rev8 1 physical operator acceptance of new clean wake, 2 reject/retire");
@@ -1280,6 +1413,16 @@ static int p127143_panel_stats(__unused struct sysctl_oid *o,__unused void *a,__
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_panel_stats,"A","Rev14.3 single-cycle panel wake review fence");
+static int p127144_panel_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[480];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 host_clean=%u visual_pass=%u visual_fail=%u pending=%u fenced=%u sync=%x sync_failed=%x ffc_blocked=%u ffc_pre=%u stable=%x enable=%x pll=%x/%x/%x/%x/%x shadow_refused=%u post_gen=%u post_result=%u post_submit=%u post_done=%u display29_at=%llu post_release_at=%llu",
+        p1278_clean_cycles,p144_visual_pass,p144_visual_fail,p143_review_pending,p144_ddic_fenced,p144_sync_mask,p144_sync_failed,p144_ffc_blocked,p144_ffc_pre,p144_pll_stable,p144_pll_enable,
+        p144_pll[0],p144_pll[1],p144_pll[2],p144_pll[3],p144_pll[4],p144_shadow_refused,p144_post_gen,p144_post_result,p144_post_submit,p144_post_done,
+        (unsigned long long)p144_display29_at,(unsigned long long)p144_post_release_at);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127144_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127144_panel_stats,"A","Rev14.4 host and visual review plus post29 normal frame witness");
 void
 hakios_s6e3ha8_init(void)
 {
@@ -1321,6 +1464,9 @@ hakios_s6e3ha8_init(void)
 	uint32_t rev8_profile=0;
 	(void)PE_parse_boot_argn("p1278",&rev8_profile,sizeof(rev8_profile));
 	p1278_permission=rev8_profile==1 && rev7_profile==1 && p1277_panel_permission && strcmp(HAKIOS_DEVICE,"starlte")==0;
+    /* DTS DSIM second reg resource: DPHY 0x16160000 size 0x4000.
+     * Read-only use of CTRL04..08 in the master half; no PHY writes. */
+    if(p1278_permission)p144_dphy=ml_io_map(0x16160000ULL,0x1000);
 	uint32_t rev9_panel=0;
     p1279_panel=p1278_permission && PE_parse_boot_argn("p1279",&rev9_panel,sizeof(rev9_panel)) && rev9_panel==1;
     if(p1278_permission)rev7_panel_boot=false;

@@ -538,7 +538,7 @@ bool hakios_p1278_dpu_hold_end(void){
     return ok;
 }
 bool hakios_p1278_dpu_hold_faulted(void){return __atomic_load_n(&p1278_hold_fault,__ATOMIC_ACQUIRE);}
-bool hakios_p1278_dpu_hold_begin(void){
+static bool p144_hold_begin(bool quiet){
     if(!lck_mtx_try_lock(&p1278_transition_lock))return false;
     lck_spin_lock(&psr_lock);
     if(probed<=0 || mode!=2 || !decon || !dpp || !dma || !p1278_dsc ||
@@ -549,6 +549,21 @@ bool hakios_p1278_dpu_hold_begin(void){
         __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
         lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
     }
+    /* For deep OFF, give existing shadow requests a bounded chance
+     * to latch before masking TE. Never clear SHADOW_REQ by writing it.
+     * Transition mutex excludes detach; no spin lock across sleep. */
+    if(quiet){
+        for(unsigned i=0;i<25 && rd(decon,SHADOW_REQ);i++){
+            lck_spin_unlock(&psr_lock);IOSleep(1);lck_spin_lock(&psr_lock);
+            if(!psr_release_locked()){
+                __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
+                lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+            }
+        }
+        if(rd(decon,SHADOW_REQ) || probed<=0 || mode!=2 || p545_dpu_masked || p1278_hold_fault){
+            lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
+        }
+    }
     uint32_t trig=rd(decon,TRIG_CONTROL);
     if((trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))!=HW_TRIG_EN){
         lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);return false;
@@ -557,11 +572,13 @@ bool hakios_p1278_dpu_hold_begin(void){
     wr(decon,TRIG_CONTROL,trig|HW_TRIG_MASKED);__builtin_arm_dsb(15);
     lck_spin_unlock(&psr_lock);
     for(unsigned i=0;i<25;i++){
-        if(rd(decon,TRIG_CONTROL)==(trig|HW_TRIG_MASKED) && p1278_dpu_transfer_idle())return true;
+        if(rd(decon,TRIG_CONTROL)==(trig|HW_TRIG_MASKED) && p1278_dpu_transfer_idle() && (!quiet || !rd(decon,SHADOW_REQ)))return true;
         IOSleep(1);
     }
     (void)hakios_p1278_dpu_hold_end();return false;
 }
+bool hakios_p1278_dpu_hold_begin(void){return p144_hold_begin(false);}
+bool hakios_p127144_dpu_hold_quiet(void){return p144_hold_begin(true);}
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s){
     P545_DISP_GUARD(false,false);
     /* Panel callers are serialized by panel_lock; hold is owned by that caller. */
@@ -677,6 +694,14 @@ bool hakios_p1278_dpu_held_idle(uint32_t frame){
     P545_DISP_GUARD(false,false);
     lck_spin_lock(&psr_lock);
     bool ok=p1278_hold && !p1278_hold_fault &&
+        rd(decon,TRIG_CONTROL)==(p1278_saved_trigger|HW_TRIG_MASKED) &&
+        rd(decon,FRAME_COUNT)==frame && p1278_dpu_transfer_idle();
+    lck_spin_unlock(&psr_lock);return ok;
+}
+bool hakios_p127144_dpu_held_quiet(uint32_t frame){
+    P545_DISP_GUARD(false,false);
+    lck_spin_lock(&psr_lock);
+    bool ok=p1278_hold && !p1278_hold_fault && !rd(decon,SHADOW_REQ) &&
         rd(decon,TRIG_CONTROL)==(p1278_saved_trigger|HW_TRIG_MASKED) &&
         rd(decon,FRAME_COUNT)==frame && p1278_dpu_transfer_idle();
     lck_spin_unlock(&psr_lock);return ok;

@@ -1323,7 +1323,7 @@ errno_name(int error)
 {
 	switch (error) {
 	case ENOENT: return "ENOENT: no such name";
-	case EPERM: return "EPERM: not marked CTLFLAG_KERN, so the kernel may not reach it (user space may)";
+	case EPERM: return "EPERM: permission or driver admission refused (check state and sysctl flags)";
 	case EISDIR: return "EISDIR: a node, not a value";
 	case EINVAL: return "EINVAL: the value was refused";
 	case EIO: return "EIO: the hardware did not take it";

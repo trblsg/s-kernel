@@ -61,9 +61,25 @@ static inline bool p1278_dpu_same(const struct p1278_dpu_state *a,const struct p
     for(unsigned i=0;i<2;i++)for(unsigned j=0;j<17;j++)if(a->enc[i][j]!=b->enc[i][j])return false;
     return true;
 }
+/* Samsung starlte EUR rev26 DTS s6e3ha8_star_ddi: HS 898 MHz,
+ * PMSK 2,276,2,20165. regs-dsim.h + dsim_reg_set_pll_freq:
+ * PHY CTRL04/05 K, 06 P/Mhi, 07 Mlo, 08 S; DSIM link stable bit0,
+ * PLLCTRL enable bit23. Exact tuple match, not measured lane frequency. */
+static inline bool p144_ffc_clock_ok(uint32_t stable,uint32_t enable,const uint32_t r[5]){
+    return (stable&1u) && (enable&(1u<<23)) &&
+        ((r[0]&255u)<<8 | (r[1]&255u))==20165u &&
+        ((r[2]>>2)&63u)==2u &&
+        ((r[2]&3u)<<8 | (r[3]&255u))==276u &&
+        ((r[4]>>5)&7u)==2u;
+}
+static inline bool p144_packet_drained(uint32_t f,bool long_packet){
+    return !(f&0xa00u) && (f&0x400u) && (!long_packet || (f&0x100u));
+}
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s);
 bool hakios_p1278_dpu_hold_begin(void);
 bool hakios_p1278_dpu_hold_end(void);
+bool hakios_p127144_dpu_hold_quiet(void);
+bool hakios_p127144_dpu_held_quiet(uint32_t frame);
 /* Refusal bits are independent so a snapshot can expose multiple mismatches. */
 enum { P78_CAPTURE=1u, P78_LINK=2u, P78_DSC=4u, P78_FIFO=8u,
        P78_HOLD=16u, P78_RESTORE=32u, P78_CHANGED=64u, P78_DRAIN=128u,

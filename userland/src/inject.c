@@ -1271,7 +1271,21 @@ extern void IOHIDEventSetFloatValue(IOHIDEventRef event, uint32_t field, double 
 #define GYRO_DPS_PER_COUNT      (1.0 / 16400)   /* to rad/s below */
 #define MAG_UT_PER_COUNT        0.015
 
-static volatile int proximity_near;     /* sensors_thread()'s: the proximity sensor covered (tap_to_wake()) */
+static int proximity_near;     /* sensors_thread()'s: the proximity sensor covered (tap_to_wake()) */
+/* Single atomic witness: observed timestamp (ms), raw flag byte, ADC.
+ * A long age may be normal for an on-change sensor, not a stale fault. */
+static uint64_t p144_prox_sample;
+static void p144_tap_note(unsigned phase,unsigned mask,unsigned held,unsigned mode,uint64_t at,unsigned duration){
+    static unsigned reports;
+    unsigned n=++reports;
+    if(n>16 && n%64)return;
+    uint64_t sample=__atomic_load_n(&p144_prox_sample,__ATOMIC_ACQUIRE);
+    uint64_t stamp=sample>>24;
+    uint64_t now=at/1000;
+    say("p127144-tap: n=%u phase=%u reject=%x held=%x mode=%x prox_seen=%u prox_valid=%u prox_raw=%u prox_adc=%u prox_age_ms=%llu duration_ms=%u\n",
+        n,phase,mask,held,mode,stamp!=0,stamp!=0 && ((sample>>16)&255)<=1,(unsigned)((sample>>16)&255),(unsigned)(sample&65535),
+        (unsigned long long)(stamp && now>=stamp?now-stamp:UINT64_MAX),duration);
+}
 static IOHIDEventSystemClientRef hid_client;    /* input_thread()'s, once the touch screen is made */
 
 static struct {
@@ -1674,10 +1688,12 @@ sensors_thread(void *arg)
 			break;
 		}
 		case HAKIOS_SENSOR_PROXIMITY:
+            __atomic_store_n(&p144_prox_sample,((now_us/1000)<<24)|((uint64_t)(uint8_t)s.v[0]<<16)|(uint16_t)s.v[1],__ATOMIC_RELEASE);
 			if (sensor.proximity != NULL && (s.v[0] != 0) != near) {
 				near = s.v[0] != 0;
-				proximity_near = near;
+				__atomic_store_n(&proximity_near,near,__ATOMIC_RELEASE);
 				say("hakios: sensors: proximity %s\n", near ? "near" : "far");
+                say("p127144-proximity: raw=%d adc=%d sample_us=%llu\n",s.v[0],s.v[1],(unsigned long long)now_us);
 				sensor_send(sensor.proximity, NULL, IOHIDEventCreateProximtyEvent(NULL, s.time, near ?
 				    PROXIMITY_RECEIVER : 0, 0), HID_EVENT_PROXIMITY);
 			}
@@ -1732,15 +1748,20 @@ tap_to_wake(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 	static bool candidate;                  /* the one finger down may still be a tap */
 	static uint32_t finger, x0, y0;
 	static uint64_t down_us;
+    static unsigned rejected;
 	unsigned bit = 1u << (t->finger & 31);
 	bool wake = (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL;
 
 	if (t->type == HAKIOS_TOUCH_DOWN) {
 		if (!wake && held == 0) {
+            if((touch_mode&0xff)==TOUCH_MODE_WAKE)p144_tap_note(1,65u,held,(unsigned)touch_mode,micros(t->time),0);
 			return false;
 		}
 		/* a second finger, or a finger landing while one of before is still down: no tap */
-		candidate = wake && held == 0 && !proximity_near;
+		int prox=__atomic_load_n(&proximity_near,__ATOMIC_ACQUIRE);
+        candidate = wake && held == 0 && !prox;
+        rejected=(!wake?1u:0u)|(held?2u:0u)|(prox?4u:0u);
+        p144_tap_note(1,rejected,held,(unsigned)touch_mode,micros(t->time),0);
 		held |= bit;
 		finger = t->finger, x0 = t->x, y0 = t->y, down_us = micros(t->time);
 		return true;
@@ -1751,12 +1772,18 @@ tap_to_wake(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 	if (candidate && t->finger == finger) {
 		uint32_t dx = t->x > x0 ? t->x - x0 : x0 - t->x, dy = t->y > y0 ? t->y - y0 : y0 - t->y;
 
-		if (dx > TAP_TRAVEL || dy > TAP_TRAVEL || micros(t->time) - down_us > TAP_MOST_MS * 1000ull) {
+		if(dx>TAP_TRAVEL || dy>TAP_TRAVEL)rejected|=8u;
+        if(micros(t->time)-down_us>TAP_MOST_MS*1000ull)rejected|=16u;
+        if (dx > TAP_TRAVEL || dy > TAP_TRAVEL || micros(t->time) - down_us > TAP_MOST_MS * 1000ull) {
 			candidate = false;
 		}
 	}
 	if (t->type == HAKIOS_TOUCH_UP) {
 		held &= ~bit;
+        if(!wake)rejected|=1u;
+        if(held)rejected|=2u;
+        if(!candidate && !rejected)rejected|=32u;
+        p144_tap_note(2,rejected,held,(unsigned)touch_mode,micros(t->time),(unsigned)((micros(t->time)-down_us)/1000));
 		if (candidate && held == 0 && wake) {
 			struct hakios_touch press = { .time = t->time, .type = HAKIOS_BUTTON_DOWN, .finger = HAKIOS_BUTTON_LOCK };
 

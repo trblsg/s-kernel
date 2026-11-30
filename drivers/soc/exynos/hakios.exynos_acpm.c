@@ -801,7 +801,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p127545_cmu,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_
 extern int hakios_display_requested_on(void);
 static int p127143_bus_plan(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[400];unsigned n=0;
-    const unsigned ids[]={0,1,5};
+    const unsigned ids[]={0,1,8};
     n=(unsigned)snprintf(out,sizeof(out),"version=1 at=%llu display=%d fields=valid:boot:min:next:write_allowed traffic_proxy=%llu",
         (unsigned long long)mach_absolute_time(),hakios_display_requested_on(),(unsigned long long)__atomic_load_n(&p143_bus_events,__ATOMIC_RELAXED));
     for(unsigned j=0;j<3;j++){unsigned d=ids[j];
@@ -846,7 +846,7 @@ bus_report(void)
 				if (f < 1000 || f >= prev || uv < 300000 || uv > 1500000) valid = false;
 				prev = f;
 			}
-			if(d==0 || d==1 || d==5){
+			if(d==0 || d==1 || d==8){
                 __atomic_store_n(&p143_bus_valid[d],0,__ATOMIC_RELEASE);
                 if(valid){__atomic_store_n(&p143_bus_init[d],srd(at+8*init_lv),__ATOMIC_RELAXED);
                     __atomic_store_n(&p143_bus_min[d],prev,__ATOMIC_RELAXED);
