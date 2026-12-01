@@ -4,7 +4,12 @@ const p=r('drivers/display/panel/hakios.s6e3ha8.c'),h=r('drivers/display/hakios.
 function between(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)}
 const rx=between(p,'dsim_read_bounded(uint8_t reg','/* a read, tried three times');
 assert(rx.includes('p146_rx_collect(w,&n,deadline_us(10000))'));
-assert(rx.includes('bool timely=(irq&RX_DATA_DONE)!=0;')&&rx.includes('if(!timely || (irq&(BTA_TIMEOUT|LPRX_TIMEOUT)))'));
+assert(rx.includes('if(observed&RX_DATA_DONE){timely=true;break;}')&&rx.includes('if(!timely || (irq&(LPRX_TIMEOUT|RX_ECC_ERROR)))'));
+assert(rx.includes('bool boot_id=p1461_id_window && reg==REG_ID && len==3;')&&rx.includes('if(!boot_id || !clean_pre || !(irq&RX_BUS_TURN) ||'));
+assert(rx.includes('!p1461_mixed_id(w,n,buf)')&&rx.includes('p1461_rx_pre&RX_IRQ_OWNED'));
+assert(rx.includes('p1461_id_window=false;')&&rx.includes('!p146_bytes_same(a,b,3)')&&rx.includes('p1461_id_verified=true'));
+assert(p.includes('have_id = p1461_boot_read_id(id);')&&p.includes('p1271461_rx_stats'));
+assert(h.includes('(w[0]&0x00ffffffu)!=0x0000031cu')&&h.includes('if(!p1278_panel_id_ok(v))return false;'));
 assert(rx.indexOf('bool boundary=')<rx.indexOf('p146_rx_parse(w,n,buf,len)'));
 assert(rx.includes('p146_rx_fenced=true')&&rx.includes('if(p146_rx_fenced || !len || len>40)return false'));
 assert(!/wr\(DSIM_FIFOCTRL|wr\(0xa0/.test(rx));

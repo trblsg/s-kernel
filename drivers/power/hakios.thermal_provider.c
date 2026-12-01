@@ -215,3 +215,7 @@ static int p127146_revision (__unused struct sysctl_oid *o,__unused void *a,__un
     int v=146;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127146_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127146_revision,"I","Rev14.6 identity");
+static int p1271461_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=1461;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271461_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271461_revision,"I","Rev14.6.1 identity");

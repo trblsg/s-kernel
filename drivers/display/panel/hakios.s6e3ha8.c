@@ -138,6 +138,9 @@ SYSCTL_DECL(_kern_hakios);
 #define  LPRX_TIMEOUT   (1u << 21)
 #define  BTA_TIMEOUT    (1u << 20)
 #define  RX_DATA_DONE   (1u << 18)
+#define  RX_BUS_TURN    (1u << 25) /* Samsung DSIM_INTSRC_BUS_TURN_OVER */
+#define  RX_ECC_ERROR   (1u << 15)
+#define  RX_IRQ_OWNED   (RX_DATA_DONE|BTA_TIMEOUT|LPRX_TIMEOUT|RX_BUS_TURN|RX_ECC_ERROR)
 #define DSIM_PKTHDR     0x58
 #define  PKTHDR_BTA     (1u << 24)      /* turn the bus round after this packet: the panel answers */
 #define DSIM_PAYLOAD    0x5C
@@ -191,6 +194,10 @@ static bool gamma_ready;
  * as another command's data. panel_lock serializes all callers. */
 static uint32_t p146_rx_reads,p146_rx_ok,p146_rx_reason,p146_rx_stale,p146_rx_discard,p146_rx_irq;
 static bool p146_rx_fenced;
+/* Exception is confined to the two boot DCS04 identity transactions.
+ * Mixed timeout candidates never qualify vendor data or awake probes. */
+static bool p1461_id_window,p1461_id_verified;
+static uint32_t p1461_id_attempts,p1461_id_mixed,p1461_id_reason,p1461_rx_first,p1461_rx_pre;
 static uint8_t p146_restore_gamma[HA8_CA];
 static bool p146_restore_ca; /* scoped to the deep wake brightness call */
 
@@ -277,49 +284,95 @@ static bool p146_rx_collect(uint32_t *w,unsigned *n,uint64_t until){
         }else quiet=0;
     }
 }
+static void p1461_log_id_words(const uint32_t *w,unsigned n,unsigned reason,uint32_t first,uint32_t final){
+    say("p1271461-id-rx: attempt=%u reason=%u words=%u pre=%08x first_irq=%08x final_irq=%08x\n",
+        p1461_id_attempts,reason,n,p1461_rx_pre,first,final);
+    for(unsigned i=0;i<n;i++)say("p1271461-id-word: attempt=%u index=%u word=%08x\n",p1461_id_attempts,i,w[i]);
+}
 static bool
 dsim_read_bounded(uint8_t reg, uint8_t *buf, uint32_t len, uint32_t timeout_us)
 {
     uint32_t w[RX_WORDS];unsigned n=0,why=0;
+    bool boot_id=p1461_id_window && reg==REG_ID && len==3;
+    bool clean_pre=false;
+    uint32_t first_irq=0,irq=0;
     if(p146_rx_fenced || !len || len>40)return false;
+    p1461_rx_first=p1461_rx_pre=p146_rx_irq=0;
     p146_rx_reads++;
     /* Establish a clean boundary before starting a new transaction. */
     if(!p146_rx_collect(w,&n,deadline_us(10000))){
         p146_rx_stale+=n;why=6;goto fence;
     }
-    p146_rx_stale+=n;n=0;
-    wr(DSIM_INTSRC,RX_DATA_DONE|BTA_TIMEOUT|LPRX_TIMEOUT);
+    p146_rx_stale+=n;clean_pre=n==0;n=0;
+    wr(DSIM_INTSRC,RX_IRQ_OWNED);
+    p1461_rx_pre=rd(DSIM_INTSRC);
+    if(p1461_rx_pre&RX_IRQ_OWNED){why=6;goto fence;}
     if(!dsim_packet(MAX_RETURN|len<<8,NULL,0) ||
        !dsim_packet(DCS_READ|(uint32_t)reg<<8|PKTHDR_BTA,NULL,0)){
         why=7;goto fence;
     }
     uint64_t until=deadline_us(timeout_us);
-    uint32_t irq=0;
-    do{irq=rd(DSIM_INTSRC);
-       if(irq&(RX_DATA_DONE|BTA_TIMEOUT|LPRX_TIMEOUT))break;
-    }while(mach_absolute_time()<until);
-    p146_rx_irq=irq;
-    bool timely=(irq&RX_DATA_DONE)!=0;
+    bool timely=false;
+    while(mach_absolute_time()<until){
+        uint32_t observed=rd(DSIM_INTSRC);irq|=observed;
+        if(!first_irq && (observed&RX_IRQ_OWNED))first_irq=observed;
+        if(observed&RX_DATA_DONE){timely=true;break;}
+        if(observed&(LPRX_TIMEOUT|RX_ECC_ERROR))break;
+        /* BTA_TOUT can precede RX_DONE on this live DSIM. Only the boot
+         * identity path waits for fresh DONE within the original budget. */
+        if(!boot_id && (observed&BTA_TIMEOUT))break;
+    }
+    p1461_rx_first=first_irq;p146_rx_irq=irq;
     bool boundary=p146_rx_collect(w,&n,deadline_us(10000));
     irq|=rd(DSIM_INTSRC);p146_rx_irq=irq;
     if(!boundary){why=8;goto fence;}
-    if(!timely || (irq&(BTA_TIMEOUT|LPRX_TIMEOUT))){why=9;goto fence;}
-    /* The collector has consumed even trailing junk. Parse only once,
-     * accept exactly one correctly-sized response, no partial copy. */
-    why=p146_rx_parse(w,n,buf,len);
-    if(!why){p146_rx_ok++;p146_rx_reason=0;
-        wr(DSIM_INTSRC,RX_DATA_DONE|BTA_TIMEOUT|LPRX_TIMEOUT);return true;}
-    goto fail;
+    if(!timely || (irq&(LPRX_TIMEOUT|RX_ECC_ERROR))){why=9;goto fence;}
+    if(irq&BTA_TIMEOUT){
+        /* Rev146 log: 1600031c, 3 words, IRQ03140000. A good header
+         * alone proves nothing. Require a clean independent boundary,
+         * fresh bus turnover, exact DCS ID response and known ID.
+         * Candidate is only published globally after the second match. */
+        if(!boot_id || !clean_pre || !(irq&RX_BUS_TURN) ||
+           (irq&((1u<<27)|(1u<<23)|(1u<<22))) ||
+           !p1278_fifo_drained(rd(DSIM_FIFOCTRL)) ||
+           !p1461_mixed_id(w,n,buf)){why=9;goto fence;}
+        p1461_id_mixed++;
+    }else{
+        why=p146_rx_parse(w,n,buf,len);
+        if(why)goto fail;
+    }
+    p146_rx_ok++;p146_rx_reason=0;
+    wr(DSIM_INTSRC,RX_IRQ_OWNED);
+    if(boot_id)p1461_log_id_words(w,n,0,first_irq,irq);
+    return true;
 fence:
     p146_rx_fenced=true;
     /* Best-effort bounded cleanup, never a second command or reset. */
     if(n<RX_WORDS)(void)p146_rx_collect(w,&n,deadline_us(10000));
 fail:
     p146_rx_reason=why;p146_rx_discard+=n;
-    wr(DSIM_INTSRC,RX_DATA_DONE|BTA_TIMEOUT|LPRX_TIMEOUT);
+    wr(DSIM_INTSRC,RX_IRQ_OWNED);
+    if(boot_id)p1461_log_id_words(w,n,why,first_irq,p146_rx_irq);
     if(read_failures++<12)say("p127146-rx: reg=%02x len=%u reason=%u words=%u first=%08x irq=%x fifo=%x fenced=%u\n",
         reg,len,why,n,n?w[0]:0,p146_rx_irq,rd(DSIM_FIFOCTRL),p146_rx_fenced);
     return false;
+}
+
+/* Two separate transactions, with fresh pre-boundaries and W1C of
+ * owned RX flags in each. Never publish a single mixed candidate. */
+static bool p1461_boot_read_id(uint8_t out[3]){
+    uint8_t a[3]={0},b[3]={0};
+    p1461_id_window=true;p1461_id_verified=false;p1461_id_attempts=1;
+    bool ok=dsim_read_bounded(REG_ID,a,3,100000);
+    if(ok){p1461_id_attempts=2;ok=dsim_read_bounded(REG_ID,b,3,100000);}
+    p1461_id_window=false;
+    p1461_id_reason=ok?0:1;
+    if(ok && (!p146_bytes_same(a,b,3) || !(a[0]|a[1]|a[2]))){p1461_id_reason=2;ok=false;}
+    if(ok){for(unsigned i=0;i<3;i++)out[i]=a[i];p1461_id_verified=true;}
+    else{p146_rx_fenced=true;for(unsigned i=0;i<3;i++)out[i]=0;}
+    say("p1271461-id: verified=%u attempts=%u mixed=%u reason=%u first=%02x%02x%02x second=%02x%02x%02x\n",
+        p1461_id_verified,p1461_id_attempts,p1461_id_mixed,p1461_id_reason,a[0],a[1],a[2],b[0],b[1],b[2]);
+    return ok;
 }
 
 /* a read, tried three times (Samsung's mipi_read tries five, resetting the DSIM in between: not done here) */
@@ -375,8 +428,10 @@ panel_gamma_init(uint32_t mode)
 	int match = -1;
 
 	lck_mtx_lock(panel_lock);
-	have_id = panel_read(REG_ID, id, sizeof(id));
-	keys = panel_keys(true);
+	have_id = p1461_boot_read_id(id);
+    /* A failed boot identity or fenced RX does not justify opening
+     * vendor keys for reads that cannot be used. */
+	keys = have_id && !p146_rx_fenced && panel_keys(true);
 	if (keys) {
 		have_mtp = panel_read(REG_MTP, mtp[0], HA8_CA) && panel_read(REG_MTP, mtp[1], HA8_CA);
 		have_ca = panel_read(REG_GAMMA, ca, HA8_CA);
@@ -387,7 +442,7 @@ panel_gamma_init(uint32_t mode)
             p146_ca_valid(ca) && p146_bytes_same(ca,ca2,HA8_CA);
 		have_aor = panel_read(REG_AOR, aor, sizeof(aor));
 	}
-	keys = panel_keys(false) && keys;
+	if(have_id)keys = panel_keys(false) && keys;
 	lck_mtx_unlock(panel_lock);
 
 	panel_id = (uint32_t)id[0] << 16 | (uint32_t)id[1] << 8 | id[2];
@@ -1659,6 +1714,14 @@ static int p146_stats(__unused struct sysctl_oid *o,__unused void *a,__unused in
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127146_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p146_stats,"A","Rev14.6 bounded RX, exact baseline replay, read-only retained config and refusal history");
+static int p1461_rx_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[256];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 id=%06x verified=%u attempts=%u mixed=%u id_reason=%u rx_first=%x rx_pre=%x rx_final=%x rx_fenced=%u",
+        panel_id,p1461_id_verified,p1461_id_attempts,p1461_id_mixed,p1461_id_reason,p1461_rx_first,p1461_rx_pre,p146_rx_irq,p146_rx_fenced);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271461_rx_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1461_rx_stats,"A","Rev14.6.1 independent boot ID and RX boundary witness");
 void
 hakios_s6e3ha8_init(void)
 {

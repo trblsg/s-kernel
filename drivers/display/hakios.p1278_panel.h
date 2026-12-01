@@ -100,6 +100,21 @@ static inline unsigned p146_rx_parse(const uint32_t *w,unsigned n,uint8_t *out,u
     for(unsigned j=0;j<len;j++)out[j]=tmp[j];
     return 0;
 }
+/* Mixed BTA timeout/DONE is NOT ordinary RX success. This narrow
+ * candidate requires exactly a VC0 DCS long response, WC=3, optional
+ * single EOT or zero-error ACK, and a real supported ID in payload.
+ * The caller checks transport flags and independently repeats DCS04.
+ * Do not assume the unlogged Rev146 payload or third word. */
+static inline bool p1461_mixed_id(const uint32_t *w,unsigned n,uint8_t out[3]){
+    if(n<2 || n>3 || (w[0]&0x00ffffffu)!=0x0000031cu)return false;
+    if(n==3 && (w[2]&255u)!=8u && (w[2]&0x00ffffffu)!=2u)return false;
+    uint8_t id[3];
+    if(p146_rx_parse(w,n,id,3))return false;
+    uint32_t v=((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2];
+    if(!p1278_panel_id_ok(v))return false;
+    for(unsigned i=0;i<3;i++)out[i]=id[i];
+    return true;
+}
 static inline bool p146_bytes_same(const uint8_t *a,const uint8_t *b,unsigned n){
     for(unsigned i=0;i<n;i++)if(a[i]!=b[i])return false;
     return true;
