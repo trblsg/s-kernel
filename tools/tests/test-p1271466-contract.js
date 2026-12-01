@@ -18,7 +18,7 @@ const choose=cut(p,'static uint32_t p1464_choose_profile(void)','static bool p14
 assert(choose.includes('uint32_t profile=P146_DSU|P146_SHORT'));
 assert(choose.includes('!p1465_vendor_qualified'));
 const init=cut(p,'p1463_direct=p1279_panel','if(p1278_permission)rev7_panel_boot=false;');
-assert(init.includes('direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only'));
+assert(init.includes('direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime'));
 assert(!init.includes('p1464_kick()'));
 const post=cut(p,'static void p144_post_finish(unsigned result)','static void fresh_worker');
 assert(!post.includes('hakios_p1271466_scanout_resync(3000)'));

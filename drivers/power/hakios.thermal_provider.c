@@ -244,3 +244,7 @@ static int p1271467_revision (__unused struct sysctl_oid *o,__unused void *a,__u
     int v=1467;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271467_revision,"I","Rev14.6.7 explicit Deep arm and pre-mask shadow-drain resync identity");
+static int p1271468_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=1468;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271468_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271468_revision,"I","Rev14.6.8 stock-faithful selectable DDIC wake identity");

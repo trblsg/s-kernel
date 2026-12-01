@@ -203,6 +203,14 @@ static uint32_t p1466_auto_resync,p1466_manual_resync,p1466_resync_fail;
 static bool p1467_direct_armed;
 static uint32_t p1467_arm_seq,p1467_arm_consumed,p1467_arm_expired,p1467_arm_rejected;
 static uint64_t p1467_arm_until;
+/* Rev14.6.8 DDIC wake variants. Variant is selected while awake before
+ * arming and frozen into p1468_selected when the one-shot OFF is admitted.
+ * 0: stock post-11 half + SHORT (default)
+ * 1: Rev14.6.7 legacy post-11 COMP0/COMP1/PPS reprime + SHORT
+ * 2: stock post-11 half without SHORT for packet-encoding isolation. */
+enum { P1468_STOCK_SHORT=0,P1468_LEGACY_REPRIME=1,P1468_STOCK_LONG2=2 };
+static uint32_t p1468_variant=P1468_STOCK_SHORT,p1468_selected=P1468_STOCK_SHORT;
+static uint32_t p1468_variant_changes,p1468_stock_replays,p1468_legacy_replays;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
@@ -1121,22 +1129,35 @@ static bool p1278_full_area(void){
     static const uint8_t scaler[]={0xba,0x01,0x26,0x08,0x08,0xf3};
     static const uint8_t caset[]={0x2a,0,0,0x05,0x9f},paset[]={0x2b,0,0,0x0b,0x8f};
     static const uint8_t area[]={0x1a,0x1f,0,0,0,0},te[]={0x35,0};
-    /* S0/S1 stock live DSU mode tables use COMP/PPS, CASET/PASET,
-     * then scaler. Deep retains the original COMP/PPS before 11; this
-     * isolated variant reprograms the SAME WQHD decoder after 11 while
-     * display remains OFF and TE masked. No resolution or rail change. */
     bool dsu=(p146_profile&P146_DSU)!=0;
+    bool direct_stock=p1463_direct && p1468_selected!=P1468_LEGACY_REPRIME;
     bool ok=true;
-    if(dsu)ok=(p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()) && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
+    /* Samsung init sends the one COMP=1/PPS before DCS11, then after the
+     * sleep-out wait programs scaler -> CASET -> PASET. Rev14.6.8
+     * variants0/2 reproduce that post-11 half exactly: no second PPS and
+     * no explicit COMP0->COMP1 toggle. Variant1 retains Rev14.6.7 as an
+     * in-build comparison. Non-direct legacy behavior is unchanged. */
+    if(dsu && !direct_stock){
+        ok=(p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()) &&
+            dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
+    }else if(direct_stock){
+        p1463_reprime=0;
+    }
     if(!ok)return false;
     ok=dsim_send(key2,sizeof(key2)) && dsim_send(scaler,sizeof(scaler));
     ok=dsim_send(close2,sizeof(close2)) && ok;
-    if(!dsu)ok=ok && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
+    if(direct_stock && dsu){
+        ok=ok && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
+    }else if(!dsu)ok=ok && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset));
     bool k=dsim_send(key1,sizeof(key1));
     bool set=k && ok && dsim_send(area,sizeof(area)) && p146_init_send(te,sizeof(te));
     bool done=dsim_send(close1,sizeof(close1)) && set && p144_sync_replay();
     if(done && (p146_profile&P146_SHORT))p146_applied|=P146_SHORT;
     if(done && dsu)p146_applied|=P146_DSU;
+    if(done && p1463_direct && dsu){
+        if(p1468_selected==P1468_LEGACY_REPRIME)p1468_legacy_replays++;
+        else p1468_stock_replays++;
+    }
     return done;
 }
 /* Direct awake capture: a fresh terminal IRQ and the full response
@@ -1384,9 +1405,11 @@ static bool p146_profile_valid(void){
  * after an awake brightness change or a changed PLL tuple. */
 static uint32_t p1464_choose_profile(void){
     uint32_t profile=P146_DSU|P146_SHORT;
-    /* Rev14.6.5 default direct repair is deliberately profile12.
-     * Optional vendor state can extend it only after an explicit awake
-     * probe completed with a restored presenter/DPU lifecycle. */
+    /* Rev14.6.8 variant2 isolates the two-byte packet encoding while
+     * retaining the same WQHD DSU geometry. Variants0/1 remain profile12. */
+    if(p1463_direct && p1468_selected==P1468_STOCK_LONG2)profile&=~P146_SHORT;
+    /* Optional vendor state can extend the base profile only after an
+     * explicit awake probe completed with a restored presenter/DPU lifecycle. */
     if(!p1465_vendor_qualified || p146_rx_fenced || p1464_transport_bad || p1464_id_conflict)return profile;
     if((p146_ready&P146_CA) && !gamma_ready && panel_level==p146_base_level)profile|=P146_CA;
     if((p146_ready&P146_FFC) && p144_dphy){
@@ -1882,12 +1905,12 @@ hakios_s6e3ha8_power(bool on)
             say("p1271463: direct OFF deferred reason=%u (no DCS)\n",why);
             lck_mtx_unlock(panel_lock);return ENODEV;
         }
-        p1278_mode=2;p146_profile=p1464_choose_profile();
+        p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();
         p1464_selected=p146_profile;
         p1467_direct_armed=false;p1467_arm_consumed++;
         __atomic_store_n(&p1463_attempted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&p1277_panel_request,1,__ATOMIC_RELEASE);
-        say("p1271467: direct repair admitted id=%06x profile=%u vendor_qualified=%u\n",panel_id,p146_profile,p1465_vendor_qualified);
+        say("p1271468: direct repair admitted id=%06x variant=%u profile=%u vendor_qualified=%u\n",panel_id,p1468_selected,p146_profile,p1465_vendor_qualified);
     }
 	/* Delay activation until an actual OFF request after panel init.
 	 * No early-boot DCS writes, no fake display event. */
@@ -2335,6 +2358,32 @@ static void p1464_kick(void){
 void hakios_p1271464_present_hint(void);
 void hakios_p1271464_present_hint(void){}
 
+/* Rev14.6.8 DDIC wake selector. It is deliberately runtime-only and may
+ * only change before the explicit arm/one-shot attempt.
+ * 0 stock post-11 half + SHORT (default)
+ * 1 legacy post-11 COMP0/COMP1/PPS reprime + SHORT
+ * 2 stock post-11 half without SHORT. */
+static int p1468_variant_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)p1468_variant,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v<P1468_STOCK_SHORT || v>P1468_STOCK_LONG2)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(p1467_direct_armed || p1463_attempted || !p146_awake_idle() ||
+       p143_review_pending || panel_asleep || fresh_ready ||
+       __atomic_load_n(&p1277_panel_request,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1277_panel_persistent,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0){
+        lck_mtx_unlock(panel_lock);return EBUSY;
+    }
+    if(p1468_variant!=(uint32_t)v)p1468_variant_changes++;
+    p1468_variant=(uint32_t)v;p1468_selected=p1468_variant;
+    say("p1271468-variant: selected=%u changes=%u\n",p1468_variant,p1468_variant_changes);
+    lck_mtx_unlock(panel_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271468_variant,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1468_variant_sysctl,"I","Rev14.6.8 DDIC wake variant: 0 stock-short, 1 legacy-reprime-short, 2 stock-no-short");
+
 /* Rev14.6.7: direct Deep recovery is no longer eligible merely because
  * p1278=2 was present at boot. The user must arm one attempt while the
  * display is already awake/interactive. The arm expires after 30 s so a
@@ -2362,7 +2411,7 @@ static int p1467_arm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unu
     p1467_direct_armed=true;p1467_arm_seq++;
     clock_interval_to_deadline(30000,NSEC_PER_MSEC,&p1467_arm_until);
     p1463_direct_reason=0;
-    say("p1271467-arm: seq=%u armed=1 expires_at=%llu\n",p1467_arm_seq,(unsigned long long)p1467_arm_until);
+    say("p1271467-arm: seq=%u armed=1 variant=%u expires_at=%llu\n",p1467_arm_seq,p1468_variant,(unsigned long long)p1467_arm_until);
     lck_mtx_unlock(panel_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_arm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1467_arm_sysctl,"I","Rev14.6.7 explicit 30-second one-shot arm for direct Deep OFF");
@@ -2537,6 +2586,16 @@ static int p1467_stats(__unused struct sysctl_oid *o,__unused void *a,__unused i
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1467_stats,"A","Rev14.6.7 explicit arm and pre-mask shadow-drain resync summary");
+static int p1468_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[560];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 variant=%u selected=%u changes=%u stock_replays=%u legacy_replays=%u profile=%u applied=%u reprime=%u armed=%u attempted=%u vendor_qualified=%u auto_resync=%u resync_fail=%u post_result=%u",
+        p1468_variant,p1468_selected,p1468_variant_changes,p1468_stock_replays,p1468_legacy_replays,
+        p146_profile,p146_applied,p1463_reprime,p1467_direct_armed,p1463_attempted,p1465_vendor_qualified,
+        p1466_auto_resync,p1466_resync_fail,p144_post_result);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271468_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1468_stats,"A","Rev14.6.8 stock-faithful/legacy/no-short DDIC wake selector summary");
 static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2653,7 +2712,7 @@ hakios_s6e3ha8_init(void)
     if(p1463_direct){
         /* Default direct path is profile12 and performs no awake BTA.
          * Allocate the optional worker only for an explicit sysctl request. */
-        say("p1271467: direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only\n");
+        say("p1271468: direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime\n");
         thread_call_t call=thread_call_allocate(p1464_capture_worker,NULL);
         __atomic_store_n(&p1464_capture_call,call,__ATOMIC_RELEASE);
         __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);

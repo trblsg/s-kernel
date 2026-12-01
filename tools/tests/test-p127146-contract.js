@@ -27,8 +27,11 @@ assert(p.includes('p146_applied!=p146_profile')&&p.includes('p144_post_result!=1
 assert(p.includes('p146_applied|=P146_FFC')&&p.includes('p146_applied|=P146_SHORT'));
 assert(p.includes('if((p146_profile&P146_SHORT) && n==2)'));
 const area=between(p,'static bool p1278_full_area(void)','static bool p146_read_pair');
-assert(area.includes('if(dsu)ok=(p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()) && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset))'));
-assert(area.indexOf('if(dsu)ok=')<area.indexOf('dsim_send(scaler,sizeof(scaler))'));
+assert(area.includes('bool direct_stock=p1463_direct && p1468_selected!=P1468_LEGACY_REPRIME;'));
+assert(area.includes('if(dsu && !direct_stock)'));
+assert(area.includes('p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()'));
+assert(area.includes('if(direct_stock && dsu)'));
+assert(area.indexOf('dsim_send(scaler,sizeof(scaler))')<area.lastIndexOf('dsim_send(caset,sizeof(caset))'));
 assert(area.includes('if(done && dsu)p146_applied|=P146_DSU'));
 assert(power.includes('if(replay && sleepout && (p146_profile&P146_DSU) && !p1278_drain_held(d.frame))replay=false;'));
 assert(p.includes('p146_baseline_attempt || p143_review_pending')&&p.includes('p146_after_attempt || !p146_baseline_attempt'));

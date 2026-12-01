@@ -9,7 +9,7 @@ const collect=cut('static bool p146_rx_collect(','static void p1461_log_id_words
 const rx=cut('#define P1464_RX_FATAL','/* Read twice with exact same bytes');
 const select=cut('static uint32_t p1464_choose_profile(void)','static bool p1462_frame_same');
 const capture=cut('static void p1464_capture_locked(void)','static void p1464_capture_worker');
-const worker=cut('static void p1464_capture_worker','static int p1467_arm_sysctl');
+const worker=cut('static void p1464_capture_worker','static int p1468_variant_sysctl');
 const trace=cut('struct p1464_rx_trace {','static uint32_t p1464_selected');
 const power=cut('static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
 const fresh=cut('static void fresh_worker','int\nhakios_p9_panel_auto_on');
@@ -21,12 +21,12 @@ assert(fresh.includes('if(p1463_direct && ok)p1463_brightness_blocked=false;'));
 assert(fresh.includes('p146_applied!=p146_profile'));
 assert(src.includes('if(p1463_direct && p1278_off_mode==2 && p1278_replay_ok')&&src.includes('if(result==1)p1464_host_done=1;'));
 assert(src.includes('bool clock=(!p1463_direct || (p146_profile&P146_FFC))'));
-assert(src.includes('p1278_mode=2;p146_profile=p1464_choose_profile();'));
+assert(src.includes('p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();'));
 assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){}'));
 assert(src.includes('if(!p1465_vendor_qualified || p146_rx_fenced'));
 assert(!capture.includes('hakios_p1271462_park(')&&!capture.includes('p144_ddic_fenced=true')&&!capture.includes('p1277_panel_wake_uncertain'));
 assert(capture.includes('hakios_p1271465_awake_abort()'));
-assert(src.includes('direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only'));
+assert(src.includes('direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime'));
 const pre=String.raw`
 #include <assert.h>
 #include <stdbool.h>
@@ -59,13 +59,14 @@ const pre=String.raw`
 typedef void *thread_call_t;
 typedef void *thread_call_param_t;
 enum {P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8};
+enum {P1468_STOCK_SHORT=0,P1468_LEGACY_REPRIME=1,P1468_STOCK_LONG2=2};
 static uint32_t p146_rx_reads,p146_rx_ok,p146_rx_reason,p146_rx_stale,p146_rx_discard,p146_rx_irq,p1461_rx_pre,p1461_rx_first,p1462_rx_sub,p1462_rx_n;
 static bool p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p1464_window,p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
 static bool p1466_boot_tail_armed;
 static uint32_t p1466_late_tail_n,p1466_late_tail_bad,p1466_late_tail_word[P1466_TAIL_WORDS];
 static bool p1466_tail_word_ok(uint32_t word){return (word&255u)==8u || ((word&255u)==2u && (((word>>8)&0x3f3fu)==0));}
 static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_state,p1464_reason,p1465_stage,p1465_probe_requests;
-static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason;
+static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason,p1468_selected;
 static bool p146_baseline_attempt,p144_ddic_fenced,gamma_ready;
 static unsigned p1277_panel_wake_uncertain,p146_boot_stable,p146_boot_enable,p144_pll_stable,p144_pll_enable;
 static uint32_t p146_pre_pll[5],p146_boot_pll[5],p144_pll[5],live[5];
@@ -176,7 +177,7 @@ static void reset(void){
  p146_rx_fenced=p1464_transport_bad=p1464_id_conflict=p1464_window=p1465_vendor_qualified=p1465_direct_disabled=p1465_cleanup_ok=false;
  p1466_boot_tail_armed=true;p1466_late_tail_n=p1466_late_tail_bad=0;memset(p1466_late_tail_word,0,sizeof(p1466_late_tail_word));
  p1464_frame=p1464_candidates=p1464_pairs=p1464_mismatches=p1464_last_reg=p1464_last_reason=p1464_last_irq=p1464_reason=p1464_trace_count=p1465_stage=p1465_probe_requests=0;p1464_state=3;
- p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1277_panel_wake_uncertain=0;
+ p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1468_selected=p1277_panel_wake_uncertain=0;
  p146_baseline_attempt=p144_ddic_fenced=gamma_ready=false;
  p146_boot_stable=p144_pll_stable=1;p146_boot_enable=p144_pll_enable=0x800000;
  const uint32_t stock[]={0,0,0x12,0x29,0x40};
