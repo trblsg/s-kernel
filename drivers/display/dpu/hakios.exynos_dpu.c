@@ -896,7 +896,81 @@ static uint32_t p1466_resync_before_trig,p1466_resync_masked_trig,p1466_resync_a
 static uint32_t p1466_resync_before_busy_i,p1466_resync_before_busy_d;
 static uint32_t p1466_resync_after_busy_i,p1466_resync_after_busy_d;
 static uint32_t p1466_resync_quiet_us,p1466_resync_cleanup;
+static uint32_t p1467_quiet_hold_reason,p1467_quiet_pre_polls,p1467_quiet_frame;
 static uint64_t p1466_resync_elapsed_us;
+
+/* Rev14.6.7: unlike the ordinary awake diagnostic hold, scanout resync
+ * must not mask HW trigger while an already-accepted shadow update is
+ * pending. Close presenter admission first, serialize new submissions,
+ * leave TE/HW trigger running until shadow/IDMA/DPP/transfer state is
+ * quiet for two samples, then mask. This is the exact missing pre-drain
+ * observed on hardware as SHADOW_REQ=0x8000003f in Rev14.6.6. */
+static bool p1467_awake_hold_quiet(void){
+    uint64_t deadline=0;
+    unsigned stable=0;
+    struct p145_sample v={0};
+    p1467_quiet_hold_reason=0;p1467_quiet_pre_polls=0;p1467_quiet_frame=0;
+    clock_interval_to_deadline(100,NSEC_PER_MSEC,&deadline);
+    while(!lck_mtx_try_lock(&p1278_transition_lock)){
+#if __has_include(<kern/hakios_p125.h>)
+        if(hakios_display_requested_on()!=1){p1467_quiet_hold_reason=1;return false;}
+#endif
+        if(mach_absolute_time()>=deadline){p1467_quiet_hold_reason=2;return false;}
+        p1467_quiet_pre_polls++;IOSleep(1);
+    }
+    lck_spin_lock(&psr_lock);
+    if(p1462_phase!=1 || !p145_valid_locked() || p1278_hold){
+        p1467_quiet_hold_reason=3;goto pre_fail;
+    }
+    p145_quiet_wait=true;
+    if(!psr_release_locked()){p1467_quiet_hold_reason=4;goto pre_fail;}
+    clock_interval_to_deadline(100,NSEC_PER_MSEC,&deadline);
+    for(;;){
+        v=p145_sample_locked();
+#if __has_include(<kern/hakios_p125.h>)
+        if(hakios_display_requested_on()!=1){p1467_quiet_hold_reason=1;goto pre_fail;}
+#endif
+        if(p1462_phase!=1 || !p145_valid_locked()){p1467_quiet_hold_reason=3;goto pre_fail;}
+        bool quiet=!v.shadow && !v.busy_i && !v.busy_d && p1278_dpu_transfer_idle();
+        if(quiet){
+            if(stable && v.frame==p1467_quiet_frame)break;
+            p1467_quiet_frame=v.frame;stable=1;
+        }else stable=0;
+        if(mach_absolute_time()>=deadline){p1467_quiet_hold_reason=5;goto pre_fail;}
+        p1467_quiet_pre_polls++;
+        lck_spin_unlock(&psr_lock);IOSleep(1);lck_spin_lock(&psr_lock);
+        if(!psr_release_locked()){p1467_quiet_hold_reason=4;goto pre_fail;}
+    }
+    uint32_t trig=rd(decon,TRIG_CONTROL);
+    if((trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))!=HW_TRIG_EN){
+        p1467_quiet_hold_reason=6;goto pre_fail;
+    }
+    p1278_saved_trigger=trig;p1278_hold=true;p145_quiet_wait=false;
+    wr(decon,TRIG_CONTROL,trig|HW_TRIG_MASKED);__builtin_arm_dsb(15);
+    lck_spin_unlock(&psr_lock);
+
+    clock_interval_to_deadline(25,NSEC_PER_MSEC,&deadline);
+    for(;;){
+        lck_spin_lock(&psr_lock);
+        v=p145_sample_locked();
+        bool ok=p1462_phase==1 && p1278_hold && p145_valid_locked() &&
+            v.frame==p1467_quiet_frame && !v.shadow && !v.busy_i && !v.busy_d &&
+            v.trig==(p1278_saved_trigger|HW_TRIG_MASKED) && p1278_dpu_transfer_idle();
+        lck_spin_unlock(&psr_lock);
+        if(ok)return true;
+        if(mach_absolute_time()>=deadline)break;
+        IOSleep(1);
+    }
+    /* Hold/mutex ownership deliberately remains with phase1 so the caller
+     * can use the single Rev14.6.5 awake-abort cleanup path. */
+    p1467_quiet_hold_reason=7;
+    return false;
+pre_fail:
+    p145_quiet_wait=false;
+    lck_spin_unlock(&psr_lock);
+    lck_mtx_unlock(&p1278_transition_lock);
+    return false;
+}
 bool hakios_p1271466_scanout_resync(unsigned quiet_us){
     struct p145_sample before={0},after={0},v={0};
     uint64_t start=mach_absolute_time(),until=0,ns=0;
@@ -906,7 +980,7 @@ bool hakios_p1271466_scanout_resync(unsigned quiet_us){
     if(quiet_us>20000)quiet_us=20000;
     p1466_resync_before_trig=p1466_resync_masked_trig=p1466_resync_after_trig=0;
     if(!(gate=hakios_p1271462_prepare_awake())){reason=1;goto publish;}
-    if(!hakios_p1278_dpu_hold_begin()){reason=2;goto cleanup;}
+    if(!p1467_awake_hold_quiet()){reason=2;goto cleanup;}
     lck_spin_lock(&psr_lock);
     before=p145_sample_locked();
     lck_spin_unlock(&psr_lock);
@@ -958,8 +1032,8 @@ publish:
     p1466_resync_after_trig=after.trig;
     p1466_resync_before_busy_i=before.busy_i;p1466_resync_before_busy_d=before.busy_d;
     p1466_resync_after_busy_i=after.busy_i;p1466_resync_after_busy_d=after.busy_d;
-    say("p1271466-resync: seq=%u result=%u reason=%u cleanup=%u quiet_us=%u elapsed_us=%llu frame=%u/%u shadow=%x/%x trig=%x/%x/%x busy=%x/%x/%x/%x\n",
-        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1466_resync_cleanup,
+    say("p1271467-resync: seq=%u result=%u reason=%u hold_reason=%u pre_polls=%u cleanup=%u quiet_us=%u elapsed_us=%llu frame=%u/%u shadow=%x/%x trig=%x/%x/%x busy=%x/%x/%x/%x\n",
+        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1467_quiet_hold_reason,p1467_quiet_pre_polls,p1466_resync_cleanup,
         p1466_resync_quiet_us,(unsigned long long)p1466_resync_elapsed_us,
         p1466_resync_before_frame,p1466_resync_after_frame,
         p1466_resync_before_shadow,p1466_resync_after_shadow,
@@ -969,14 +1043,15 @@ publish:
 }
 static int p1466_resync_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[384];
-    snprintf(out,sizeof(out),"version=1 seq=%u result=%u reason=%u cleanup=%u quiet_us=%u elapsed_us=%llu before_frame=%u after_frame=%u before_shadow=%x after_shadow=%x before_trig=%x masked_trig=%x after_trig=%x before_busy=%x/%x after_busy=%x/%x",
-        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1466_resync_cleanup,p1466_resync_quiet_us,
+    snprintf(out,sizeof(out),"version=2 seq=%u result=%u reason=%u hold_reason=%u pre_polls=%u quiet_frame=%u cleanup=%u quiet_us=%u elapsed_us=%llu before_frame=%u after_frame=%u before_shadow=%x after_shadow=%x before_trig=%x masked_trig=%x after_trig=%x before_busy=%x/%x after_busy=%x/%x",
+        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1467_quiet_hold_reason,p1467_quiet_pre_polls,p1467_quiet_frame,p1466_resync_cleanup,p1466_resync_quiet_us,
         (unsigned long long)p1466_resync_elapsed_us,p1466_resync_before_frame,p1466_resync_after_frame,
         p1466_resync_before_shadow,p1466_resync_after_shadow,p1466_resync_before_trig,p1466_resync_masked_trig,p1466_resync_after_trig,
         p1466_resync_before_busy_i,p1466_resync_before_busy_d,p1466_resync_after_busy_i,p1466_resync_after_busy_d);
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_resync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_resync_stats,"A","Rev14.6.6 no-BTA awake trigger pause/re-arm witness");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_resync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_resync_stats,"A","Rev14.6.6/7 no-BTA awake trigger pause/re-arm witness");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_resync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_resync_stats,"A","Rev14.6.7 pre-mask shadow-drain resync witness");
 
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s){
     P545_DISP_GUARD(false,false);

@@ -8,7 +8,7 @@ const set=cut(p,'static int panel_set(int level)','static int\npanel_sysctl_brig
 assert(!set.includes('p1464_kick'));
 assert(p.includes('hakios_p1271464_present_hint(void){}'));
 const init=cut(p,'p1463_direct=p1279_panel','if(p1278_permission)rev7_panel_boot=false;');
-assert(init.includes('direct profile12 default; awake vendor BTA disabled unless explicitly requested'));
+assert(init.includes('direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only'));
 assert(init.includes('__atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE)'));
 assert(!init.includes('p1464_kick()'));
 const choose=cut(p,'static uint32_t p1464_choose_profile(void)','static bool p1462_frame_same');

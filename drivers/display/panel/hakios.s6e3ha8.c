@@ -200,6 +200,9 @@ static bool p1464_transport_bad,p1464_id_conflict,p1464_window;
 static bool p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
 static uint32_t p1465_stage,p1465_probe_requests;
 static uint32_t p1466_auto_resync,p1466_manual_resync,p1466_resync_fail;
+static bool p1467_direct_armed;
+static uint32_t p1467_arm_seq,p1467_arm_consumed,p1467_arm_expired,p1467_arm_rejected;
+static uint64_t p1467_arm_until;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
@@ -1418,18 +1421,13 @@ static void p144_post_finish(unsigned result){
     uint32_t gen=p144_post_gen;
     p144_post_result=result;p144_post_gen=0;
     __atomic_store_n(&fresh_ready,0,__ATOMIC_RELEASE);
-    /* Direct one-shot ends on a host witness, not an optical approval.
-     * No manual review needed and no owner leak on verified awake end. */
-    if(p1463_direct && result==1 && !p1277_panel_wake_uncertain &&
-       !p144_ddic_fenced && !panel_asleep){
-        /* Rev14.6.6: after the first real post29 GPU frame is proven,
-         * reproduce the no-DDIC trigger pause/re-arm that coincided with
-         * optical recovery on Rev14.6.5. This sends no BTA or DCS. */
-        if(p1278_off_mode==2){
-            p1466_auto_resync++;
-            if(!hakios_p1271466_scanout_resync(3000))p1466_resync_fail++;
-        }
-        p1464_host_done=1;p143_review_pending=false;
+    /* Rev14.6.7: post29 generation is retained as host telemetry, but the
+     * DPU-only resync no longer depends on result==1. A clean direct wake
+     * must also release its pilot owner on a strict witness timeout. */
+    if(p1463_direct && p1278_off_mode==2 && p1278_replay_ok &&
+       !p1277_panel_wake_uncertain && !p144_ddic_fenced && !panel_asleep){
+        if(result==1)p1464_host_done=1;
+        p143_review_pending=false;
         hakios_p12711_pilot_release(2);
     }
     say("p127144-post29: gen=%u result=%u submit=%u done=%u at=%llu\n",gen,result,p144_post_submit,p144_post_done,(unsigned long long)mach_absolute_time());
@@ -1547,6 +1545,16 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
     /* A verified fresh frame keeps Rev7 armed across screen cycles.
      * Any timeout/failed DCS retires it, never certifies success. */
     if(ok && persistent && (!rev8 || (latched && p1278_replay_ok)))__atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
+    /* Rev14.6.7: exercise the no-DDIC repair immediately after the clean
+     * DCS29 wake has been published as certain, independent of the later
+     * full-latched post29 witness. The awake-specific acquisition drains
+     * accepted shadow work with HW trigger still unmasked before masking. */
+    if(rev8 && p1278_off_mode==2 && p1463_direct && latched && ok &&
+       p1278_replay_ok && hakios_display_requested_on()==1 &&
+       !p1277_panel_wake_uncertain && !p144_ddic_fenced){
+        p1466_auto_resync++;
+        if(!hakios_p1271466_scanout_resync(3000))p1466_resync_fail++;
+    }
     if(rev8 && ok && !latched && p1278_wake_cmd_ok && p1278_off_mode==1){/* shallow visible compatibility path is not qualified */
         __atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
     }
@@ -1575,7 +1583,8 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
 int
 hakios_p9_panel_auto_on(void)
 {
-    return (int)((p1463_direct && !__atomic_load_n(&p1463_attempted,__ATOMIC_ACQUIRE)) ||
+    return (int)((p1463_direct && p1467_direct_armed &&
+                  !__atomic_load_n(&p1463_attempted,__ATOMIC_ACQUIRE)) ||
         __atomic_load_n(&p9_panel_auto, __ATOMIC_ACQUIRE) || __atomic_load_n(&fresh_mode,__ATOMIC_ACQUIRE) ||
         __atomic_load_n(&p1277_panel_request,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1277_panel_wake_uncertain,__ATOMIC_ACQUIRE));
 }
@@ -1856,6 +1865,10 @@ hakios_s6e3ha8_power(bool on)
        !p144_ddic_fenced && !p9_panel_auto && !panel_sleep_boot && !fresh_mode){
         unsigned why=0;
         if(!p1278_panel_id_ok(panel_id) || p1462_id_source!=1 || !panel_write || panel_level<0)why=1;
+        else if(!p1467_direct_armed)why=9;
+        else if(mach_absolute_time()>=p1467_arm_until){
+            p1467_direct_armed=false;p1467_arm_expired++;why=10;
+        }
         else if(hakios_p1271463_thermal_stopped())why=2;
         else if(p1465_direct_disabled)why=7;
         else if(__atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
@@ -1871,9 +1884,10 @@ hakios_s6e3ha8_power(bool on)
         }
         p1278_mode=2;p146_profile=p1464_choose_profile();
         p1464_selected=p146_profile;
+        p1467_direct_armed=false;p1467_arm_consumed++;
         __atomic_store_n(&p1463_attempted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&p1277_panel_request,1,__ATOMIC_RELEASE);
-        say("p1271465: direct repair admitted id=%06x profile=%u vendor_qualified=%u\n",panel_id,p146_profile,p1465_vendor_qualified);
+        say("p1271467: direct repair admitted id=%06x profile=%u vendor_qualified=%u\n",panel_id,p146_profile,p1465_vendor_qualified);
     }
 	/* Delay activation until an actual OFF request after panel init.
 	 * No early-boot DCS writes, no fake display event. */
@@ -2321,6 +2335,38 @@ static void p1464_kick(void){
 void hakios_p1271464_present_hint(void);
 void hakios_p1271464_present_hint(void){}
 
+/* Rev14.6.7: direct Deep recovery is no longer eligible merely because
+ * p1278=2 was present at boot. The user must arm one attempt while the
+ * display is already awake/interactive. The arm expires after 30 s so a
+ * later unrelated system blank cannot consume it. */
+static int p1467_arm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(v==0){
+        p1467_direct_armed=false;p1467_arm_until=0;
+        lck_mtx_unlock(panel_lock);return 0;
+    }
+    if(p1463_attempted || p1465_direct_disabled || !p146_awake_idle() ||
+       hakios_p1271463_thermal_stopped() || !hakios_p1271463_present_available() ||
+       hakios_p1271462_present_phase()!=0 ||
+       __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
+       __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
+       __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==1){
+        p1467_arm_rejected++;
+        lck_mtx_unlock(panel_lock);return EBUSY;
+    }
+    p1467_direct_armed=true;p1467_arm_seq++;
+    clock_interval_to_deadline(30000,NSEC_PER_MSEC,&p1467_arm_until);
+    p1463_direct_reason=0;
+    say("p1271467-arm: seq=%u armed=1 expires_at=%llu\n",p1467_arm_seq,(unsigned long long)p1467_arm_until);
+    lck_mtx_unlock(panel_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_arm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1467_arm_sysctl,"I","Rev14.6.7 explicit 30-second one-shot arm for direct Deep OFF");
+
 /* Explicit optional vendor qualification. This never participates in
  * the default p1278=2 path. One request per boot, before direct OFF. */
 static int p1465_vendor_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -2480,6 +2526,17 @@ static int p1466_stats(__unused struct sysctl_oid *o,__unused void *a,__unused i
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_stats,"A","Rev14.6.6 boot RX tail, qualified vendor state and scanout resync summary");
+static int p1467_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[560];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 armed=%u arm_seq=%u consumed=%u expired=%u rejected=%u arm_until=%llu auto_resync=%u manual_resync=%u resync_fail=%u direct=%u attempted=%u reason=%u disabled=%u vendor_qualified=%u profile=%u applied=%u post_result=%u",
+        p1467_direct_armed,p1467_arm_seq,p1467_arm_consumed,p1467_arm_expired,p1467_arm_rejected,
+        (unsigned long long)p1467_arm_until,p1466_auto_resync,p1466_manual_resync,p1466_resync_fail,
+        p1463_direct,p1463_attempted,p1463_direct_reason,p1465_direct_disabled,p1465_vendor_qualified,
+        p146_profile,p146_applied,p144_post_result);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1467_stats,"A","Rev14.6.7 explicit arm and pre-mask shadow-drain resync summary");
 static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2596,7 +2653,7 @@ hakios_s6e3ha8_init(void)
     if(p1463_direct){
         /* Default direct path is profile12 and performs no awake BTA.
          * Allocate the optional worker only for an explicit sysctl request. */
-        say("p1271465: direct profile12 default; awake vendor BTA disabled unless explicitly requested\n");
+        say("p1271467: direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only\n");
         thread_call_t call=thread_call_allocate(p1464_capture_worker,NULL);
         __atomic_store_n(&p1464_capture_call,call,__ATOMIC_RELEASE);
         __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);

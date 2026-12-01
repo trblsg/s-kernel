@@ -18,14 +18,15 @@ const choose=cut(p,'static uint32_t p1464_choose_profile(void)','static bool p14
 assert(choose.includes('uint32_t profile=P146_DSU|P146_SHORT'));
 assert(choose.includes('!p1465_vendor_qualified'));
 const init=cut(p,'p1463_direct=p1279_panel','if(p1278_permission)rev7_panel_boot=false;');
-assert(init.includes('direct profile12 default; awake vendor BTA disabled unless explicitly requested'));
+assert(init.includes('direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only'));
 assert(!init.includes('p1464_kick()'));
 const post=cut(p,'static void p144_post_finish(unsigned result)','static void fresh_worker');
-assert(post.includes('hakios_p1271466_scanout_resync(3000)'));
-assert(post.indexOf('hakios_p1271466_scanout_resync(3000)')<post.indexOf('hakios_p12711_pilot_release(2)'));
+assert(!post.includes('hakios_p1271466_scanout_resync(3000)'));
+const worker=cut(p,'static void fresh_worker','int\nhakios_p9_panel_auto_on');
+assert(worker.includes('hakios_p1271466_scanout_resync(3000)'));
 const resync=cut(d,'bool hakios_p1271466_scanout_resync(unsigned quiet_us)','static int p1466_resync_stats');
 assert(resync.includes('hakios_p1271462_prepare_awake()'));
-assert(resync.includes('hakios_p1278_dpu_hold_begin()'));
+assert(resync.includes('p1467_awake_hold_quiet()'));
 assert(resync.includes('hakios_p1271465_awake_abort()'));
 assert(!/dsim|DCS_READ|MAX_RETURN|panel_keys|RXFIFO/i.test(resync));
 const probe=cut(p,'static int p1465_vendor_probe_sysctl','static int p1466_resync_sysctl');
@@ -34,4 +35,4 @@ const area=cut(p,'static bool p1278_full_area(void)','/* Direct awake capture:')
 const sync=cut(p,'static bool p144_sync_replay(void)','static bool p1278_full_area(void)');
 assert(!area.includes('0xb5')&&!area.includes('0xf4'));
 assert(!sync.includes('0xb5')&&!sync.includes('0xf4'));
-console.log('Rev14.6.6 contract: bounded boot tail, qualified equivalent FFC tuple, profile12 default, no-BTA post29 resync and no blind full-init replay PASS');
+console.log('Rev14.6.6/7 contract: bounded boot tail, equivalent FFC tuple, profile12 default, no-BTA resync and no blind full-init replay PASS');

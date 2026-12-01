@@ -9,7 +9,7 @@ const collect=cut('static bool p146_rx_collect(','static void p1461_log_id_words
 const rx=cut('#define P1464_RX_FATAL','/* Read twice with exact same bytes');
 const select=cut('static uint32_t p1464_choose_profile(void)','static bool p1462_frame_same');
 const capture=cut('static void p1464_capture_locked(void)','static void p1464_capture_worker');
-const worker=cut('static void p1464_capture_worker','static int p1465_vendor_probe_sysctl');
+const worker=cut('static void p1464_capture_worker','static int p1467_arm_sysctl');
 const trace=cut('struct p1464_rx_trace {','static uint32_t p1464_selected');
 const power=cut('static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
 const fresh=cut('static void fresh_worker','int\nhakios_p9_panel_auto_on');
@@ -19,14 +19,14 @@ assert(power.includes('int restore_level=(p1463_direct && p146_restore_ca)?p146_
 assert(fresh.indexOf('panel_level!=p1464_brightness_sent')<fresh.indexOf('ok=dsim_send(key_on,sizeof(key_on))'));
 assert(fresh.includes('if(p1463_direct && ok)p1463_brightness_blocked=false;'));
 assert(fresh.includes('p146_applied!=p146_profile'));
-assert(src.includes('if(p1463_direct && result==1')&&src.includes('p1464_host_done=1;p143_review_pending=false;'));
+assert(src.includes('if(p1463_direct && p1278_off_mode==2 && p1278_replay_ok')&&src.includes('if(result==1)p1464_host_done=1;'));
 assert(src.includes('bool clock=(!p1463_direct || (p146_profile&P146_FFC))'));
 assert(src.includes('p1278_mode=2;p146_profile=p1464_choose_profile();'));
 assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){}'));
 assert(src.includes('if(!p1465_vendor_qualified || p146_rx_fenced'));
 assert(!capture.includes('hakios_p1271462_park(')&&!capture.includes('p144_ddic_fenced=true')&&!capture.includes('p1277_panel_wake_uncertain'));
 assert(capture.includes('hakios_p1271465_awake_abort()'));
-assert(src.includes('direct profile12 default; awake vendor BTA disabled unless explicitly requested'));
+assert(src.includes('direct profile12 requires explicit runtime arm; awake vendor BTA remains explicit only'));
 const pre=String.raw`
 #include <assert.h>
 #include <stdbool.h>
