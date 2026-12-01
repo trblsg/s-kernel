@@ -236,3 +236,7 @@ static int p1271465_revision (__unused struct sysctl_oid *o,__unused void *a,__u
     int v=1465;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271465_revision,"I","Rev14.6.5 safe awake-abort and profile12-default identity");
+static int p1271466_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=1466;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271466_revision,"I","Rev14.6.6 boot RX tail, qualified FFC and no-BTA resync identity");

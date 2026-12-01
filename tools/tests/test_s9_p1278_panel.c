@@ -93,11 +93,15 @@ int main(void){
     /* DTS exact reference and live register masks. FFC must be skipped
      * if PLL not stable, not enabled, or any P/M/S/K component differs. */
     const uint32_t pll[]={0x4e,0xc5,0x09,0x14,0x40};
+    const uint32_t sboot[]={0,0,0x12,0x29,0x40};
     assert(p144_ffc_clock_ok(1,1u<<23,pll));
+    assert(p144_ffc_clock_ok(1,1u<<23,sboot));
     assert(!p144_ffc_clock_ok(0,1u<<23,pll));
-    assert(!p144_ffc_clock_ok(1,0,pll));
+    assert(!p144_ffc_clock_ok(1,0,sboot));
     for(unsigned i=0;i<5;i++){
         uint32_t x[5];memcpy(x,pll,sizeof(x));x[i]^=i==4?0x20:1;
+        assert(!p144_ffc_clock_ok(1,1u<<23,x));
+        memcpy(x,sboot,sizeof(x));x[i]^=i==4?0x20:1;
         assert(!p144_ffc_clock_ok(1,1u<<23,x));
     }
     assert(p144_packet_drained(0x4507,true));
@@ -106,7 +110,7 @@ int main(void){
     assert(!p144_packet_drained(0x100,true));
     assert(!p144_packet_drained(0xf00,true));
     assert(!p144_packet_drained(0x700,false));
-    puts("Rev14.4 exact PLL tuple and FIFO completion predicates PASS");
+    puts("Rev14.6.6 equivalent DTS/S-Boot FFC tuple and FIFO completion predicates PASS");
     assert(p1278_panel_id_ok(0x910443));assert(p1278_panel_id_ok(0x910444));assert(!p1278_panel_id_ok(0x910442));
     struct p1278_link_state l={.config=0x4887c7f,.resol=(2960u<<16)|480,.cprs=2,.slice01=(720u<<16)|720};
     assert(p1278_link_wqhd(&l));struct p1278_link_state q=l;q.resol^=1;assert(!p1278_link_wqhd(&q));assert(!p1278_link_same(&l,&q));

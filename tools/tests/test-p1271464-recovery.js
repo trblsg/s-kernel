@@ -35,6 +35,7 @@ const pre=String.raw`
 #include <string.h>
 #include "hakios.p1278_panel.h"
 #define RX_WORDS 64
+#define P1466_TAIL_WORDS 8
 #define DSIM_INTSRC 0x50
 #define DSIM_FIFOCTRL 0x68
 #define DSIM_RXFIFO 0x60
@@ -60,6 +61,9 @@ typedef void *thread_call_param_t;
 enum {P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8};
 static uint32_t p146_rx_reads,p146_rx_ok,p146_rx_reason,p146_rx_stale,p146_rx_discard,p146_rx_irq,p1461_rx_pre,p1461_rx_first,p1462_rx_sub,p1462_rx_n;
 static bool p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p1464_window,p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
+static bool p1466_boot_tail_armed;
+static uint32_t p1466_late_tail_n,p1466_late_tail_bad,p1466_late_tail_word[P1466_TAIL_WORDS];
+static bool p1466_tail_word_ok(uint32_t word){return (word&255u)==8u || ((word&255u)==2u && (((word>>8)&0x3f3fu)==0));}
 static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_state,p1464_reason,p1465_stage,p1465_probe_requests;
 static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason;
 static bool p146_baseline_attempt,p144_ddic_fenced,gamma_ready;
@@ -170,6 +174,7 @@ const post=String.raw`
 static void reset(void){
  p146_rx_reads=p146_rx_ok=p146_rx_reason=p146_rx_stale=p146_rx_discard=p146_rx_irq=p1461_rx_pre=p1461_rx_first=p1462_rx_sub=p1462_rx_n=0;
  p146_rx_fenced=p1464_transport_bad=p1464_id_conflict=p1464_window=p1465_vendor_qualified=p1465_direct_disabled=p1465_cleanup_ok=false;
+ p1466_boot_tail_armed=true;p1466_late_tail_n=p1466_late_tail_bad=0;memset(p1466_late_tail_word,0,sizeof(p1466_late_tail_word));
  p1464_frame=p1464_candidates=p1464_pairs=p1464_mismatches=p1464_last_reg=p1464_last_reason=p1464_last_irq=p1464_reason=p1464_trace_count=p1465_stage=p1465_probe_requests=0;p1464_state=3;
  p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1277_panel_wake_uncertain=0;
  p146_baseline_attempt=p144_ddic_fenced=gamma_ready=false;
@@ -207,7 +212,8 @@ int main(void){
  reset();fail_reg=REG_ID;mode=CANCEL;manual_run();assert(reads==1&&!p1464_pairs&&!keys_open&&!gate&&!owner);
  reset();prepare_fail=true;p1464_state=0;p1464_capture_worker(NULL,NULL);assert(reads==0&&p1464_state==3&&!gate&&!owner);
  reset();sticky=true;manual_run();assert(p1464_transport_bad&&p1465_direct_disabled&&!gate&&!held&&!owner&&reads==0);
- reset();active=true;rn=1;reply[0]=0x80808080;manual_run();assert(p1464_transport_bad&&p1465_direct_disabled&&!gate&&!owner&&reads==0&&p146_rx_stale==1);
+ reset();active=true;rn=1;reply[0]=8;manual_run();assert(!p1464_transport_bad&&p1465_vendor_qualified&&p1466_late_tail_n==1&&p1466_late_tail_word[0]==8&&reads==8&&!gate&&!owner);
+ reset();active=true;rn=1;reply[0]=0x80808080;manual_run();assert(p1464_transport_bad&&p1465_direct_disabled&&!gate&&!owner&&reads==0&&p146_rx_stale==1&&p1466_late_tail_bad==1);
  reset();abort_ok=false;manual_run();assert(p1465_direct_disabled&&p1464_transport_bad&&!gate&&!held&&!owner&&!p144_ddic_fenced&&!p1277_panel_wake_uncertain);
  uint8_t out[3]={0xa5,0xa5,0xa5};uint32_t w[]={0x1600031c,0x00430491,0x00c0c002,8};
  assert(!p1464_parse_dcs(w,4,out,3)&&out[0]==0x91&&out[2]==0x43);

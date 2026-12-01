@@ -880,6 +880,104 @@ static int p1462_guard_stats(__unused struct sysctl_oid *o,__unused void *a,__un
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271462_guard_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1462_guard_stats,"A","Rev14.6.2 retained sleep trigger ownership");
 bool hakios_p1278_dpu_hold_begin(void){return p144_hold_begin(false);}
 bool hakios_p127144_dpu_hold_quiet(void){return p144_hold_begin(true);}
+
+/* Rev14.6.6: reproduce only the hardware-affecting part of the awake
+ * vendor-probe episode that coincided with optical recovery: close
+ * presenter admission, mask HW trigger, prove a quiet/stable DPU
+ * boundary, then restore the exact saved trigger. No DSIM/BTA/DCS here.
+ *
+ * This is deliberately an awake phase1 transaction. Every exit calls the
+ * Rev14.6.5 abort/unwind path, so an optional resync cannot strand the
+ * presenter gate or turn into Deep-Sleep phase4. */
+static uint32_t p1466_resync_seq,p1466_resync_result,p1466_resync_reason;
+static uint32_t p1466_resync_before_frame,p1466_resync_after_frame;
+static uint32_t p1466_resync_before_shadow,p1466_resync_after_shadow;
+static uint32_t p1466_resync_before_trig,p1466_resync_masked_trig,p1466_resync_after_trig;
+static uint32_t p1466_resync_before_busy_i,p1466_resync_before_busy_d;
+static uint32_t p1466_resync_after_busy_i,p1466_resync_after_busy_d;
+static uint32_t p1466_resync_quiet_us,p1466_resync_cleanup;
+static uint64_t p1466_resync_elapsed_us;
+bool hakios_p1271466_scanout_resync(unsigned quiet_us){
+    struct p145_sample before={0},after={0},v={0};
+    uint64_t start=mach_absolute_time(),until=0,ns=0;
+    unsigned reason=0;
+    bool gate=false,cleanup=false,quiet_ok=false;
+    if(quiet_us<1000)quiet_us=1000;
+    if(quiet_us>20000)quiet_us=20000;
+    p1466_resync_before_trig=p1466_resync_masked_trig=p1466_resync_after_trig=0;
+    if(!(gate=hakios_p1271462_prepare_awake())){reason=1;goto publish;}
+    if(!hakios_p1278_dpu_hold_begin()){reason=2;goto cleanup;}
+    lck_spin_lock(&psr_lock);
+    before=p145_sample_locked();
+    lck_spin_unlock(&psr_lock);
+    p1466_resync_before_trig=p1278_saved_trigger;
+    p1466_resync_masked_trig=before.trig;
+    if(!before.valid || before.shadow ||
+       before.trig!=(p1278_saved_trigger|HW_TRIG_MASKED) ||
+       before.busy_i || before.busy_d){reason=3;goto cleanup;}
+    clock_interval_to_deadline(quiet_us,NSEC_PER_USEC,&until);
+    quiet_ok=true;
+    while(mach_absolute_time()<until){
+        IOSleep(1);
+        lck_spin_lock(&psr_lock);
+        v=p145_sample_locked();
+        bool phase=p1462_phase==1 && p1278_hold;
+        lck_spin_unlock(&psr_lock);
+#if __has_include(<kern/hakios_p125.h>)
+        if(hakios_display_requested_on()!=1){quiet_ok=false;reason=4;break;}
+#endif
+        if(!phase || !v.valid || v.frame!=before.frame || v.shadow ||
+           v.trig!=(p1278_saved_trigger|HW_TRIG_MASKED) ||
+           v.busy_i || v.busy_d){quiet_ok=false;reason=5;break;}
+    }
+cleanup:
+    if(gate){
+        cleanup=hakios_p1271465_awake_abort();
+        if(!cleanup && !reason)reason=6;
+    }
+    lck_spin_lock(&psr_lock);
+    after=p145_sample_locked();
+    lck_spin_unlock(&psr_lock);
+    /* Once the gate is reopened a normal presenter may immediately
+     * create shadow/busy work. Only the restored trigger/mapping are
+     * cleanup invariants; retain post-unmask busy/shadow as telemetry. */
+    if(!after.valid ||
+       (after.trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))!=HW_TRIG_EN){
+        if(!reason)reason=7;
+        quiet_ok=false;
+    }
+publish:
+    absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    p1466_resync_seq++;
+    p1466_resync_result=(gate && cleanup && quiet_ok && !reason)?1u:0u;
+    p1466_resync_reason=reason;p1466_resync_cleanup=cleanup?1u:0u;
+    p1466_resync_quiet_us=quiet_us;p1466_resync_elapsed_us=ns/1000;
+    p1466_resync_before_frame=before.frame;p1466_resync_after_frame=after.frame;
+    p1466_resync_before_shadow=before.shadow;p1466_resync_after_shadow=after.shadow;
+    if(!p1466_resync_masked_trig)p1466_resync_masked_trig=before.trig;
+    p1466_resync_after_trig=after.trig;
+    p1466_resync_before_busy_i=before.busy_i;p1466_resync_before_busy_d=before.busy_d;
+    p1466_resync_after_busy_i=after.busy_i;p1466_resync_after_busy_d=after.busy_d;
+    say("p1271466-resync: seq=%u result=%u reason=%u cleanup=%u quiet_us=%u elapsed_us=%llu frame=%u/%u shadow=%x/%x trig=%x/%x/%x busy=%x/%x/%x/%x\n",
+        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1466_resync_cleanup,
+        p1466_resync_quiet_us,(unsigned long long)p1466_resync_elapsed_us,
+        p1466_resync_before_frame,p1466_resync_after_frame,
+        p1466_resync_before_shadow,p1466_resync_after_shadow,
+        p1466_resync_before_trig,p1466_resync_masked_trig,p1466_resync_after_trig,
+        p1466_resync_before_busy_i,p1466_resync_before_busy_d,p1466_resync_after_busy_i,p1466_resync_after_busy_d);
+    return p1466_resync_result!=0;
+}
+static int p1466_resync_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[384];
+    snprintf(out,sizeof(out),"version=1 seq=%u result=%u reason=%u cleanup=%u quiet_us=%u elapsed_us=%llu before_frame=%u after_frame=%u before_shadow=%x after_shadow=%x before_trig=%x masked_trig=%x after_trig=%x before_busy=%x/%x after_busy=%x/%x",
+        p1466_resync_seq,p1466_resync_result,p1466_resync_reason,p1466_resync_cleanup,p1466_resync_quiet_us,
+        (unsigned long long)p1466_resync_elapsed_us,p1466_resync_before_frame,p1466_resync_after_frame,
+        p1466_resync_before_shadow,p1466_resync_after_shadow,p1466_resync_before_trig,p1466_resync_masked_trig,p1466_resync_after_trig,
+        p1466_resync_before_busy_i,p1466_resync_before_busy_d,p1466_resync_after_busy_i,p1466_resync_after_busy_d);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_resync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_resync_stats,"A","Rev14.6.6 no-BTA awake trigger pause/re-arm witness");
+
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s){
     P545_DISP_GUARD(false,false);
     /* Panel callers are serialized by panel_lock; hold is owned by that caller. */

@@ -199,6 +199,7 @@ static uint32_t p1464_selected,p1464_dropped,p1464_host_done;
 static bool p1464_transport_bad,p1464_id_conflict,p1464_window;
 static bool p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
 static uint32_t p1465_stage,p1465_probe_requests;
+static uint32_t p1466_auto_resync,p1466_manual_resync,p1466_resync_fail;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
@@ -410,10 +411,36 @@ static bool p1461_boot_read_id(uint8_t out[3]){
 /* Rev145 DCS04 compatibility: preserve first terminal IRQ / FIFO wait
  * and Samsung ACK mask. Never use this path for calibration or awake BTA.
  * Record every attempt, not just a console line lost before serial attach. */
-struct p1462_id_trace {uint32_t n,stale,pre,first_irq,final_irq,fifo,reason,got;uint32_t word[RX_WORDS],stale_word[RX_WORDS];};
+#define P1466_TAIL_WORDS 8
+struct p1462_id_trace {
+    uint32_t n,stale,pre,first_irq,final_irq,fifo,reason,got;
+    uint32_t tail_n,tail_bad,tail_irq,tail_fifo;
+    uint32_t word[RX_WORDS],stale_word[RX_WORDS],tail_word[P1466_TAIL_WORDS];
+};
 static struct p1462_id_trace p1462_id_trace[3];
 static unsigned p1462_id_count,p1462_id_source;
-static bool p1462_boot_calibration_skipped;
+static bool p1462_boot_calibration_skipped,p1466_boot_tail_armed;
+static uint32_t p1466_late_tail_n,p1466_late_tail_bad,p1466_late_tail_word[P1466_TAIL_WORDS];
+static bool p1466_tail_word_ok(uint32_t word){
+    switch(word&0xffu){
+    case RX_EOT:return true;
+    case RX_ACK_ERROR:return ((word>>8)&RX_ERRORS)==0;
+    default:return false;
+    }
+}
+static void p1466_collect_boot_tail(struct p1462_id_trace *t){
+    uint64_t until=deadline_us(3000);
+    while(mach_absolute_time()<until){
+        if(!(rd(DSIM_FIFOCTRL)&EMPTY_RX)){
+            uint32_t word=rd(DSIM_RXFIFO);
+            if(t->tail_n<P1466_TAIL_WORDS)t->tail_word[t->tail_n++]=word;
+            else t->tail_bad=1;
+            if(!p1466_tail_word_ok(word))t->tail_bad=1;
+        }else IOSleep(1);
+    }
+    t->tail_irq=rd(DSIM_INTSRC);t->tail_fifo=rd(DSIM_FIFOCTRL);
+    if(!(t->tail_fifo&EMPTY_RX))t->tail_bad=1;
+}
 static bool
 p1462_rx_pop(uint32_t *word, uint64_t us)
 {
@@ -504,6 +531,12 @@ p1462_legacy_id(uint8_t *buf,struct p1462_id_trace *t)
 	if (why == NULL && got != len) {
 		reason=words==0?6:7;why = words == 0 ? "no answer" : "an answer of another length";
 	}
+    /* Rev14.6.6: the old compatibility parser used a zero-timeout outer
+     * read after the payload and could return before a trailing EOT/clean
+     * ACK arrived. Keep a bounded 3 ms tail window and record every tail
+     * word. Unknown tails are retained as evidence; only a non-empty FIFO
+     * after the window makes the transport unusable for future BTA. */
+    if(why==NULL && got==len)p1466_collect_boot_tail(t);
 out:
 	intsrc = rd(DSIM_INTSRC);
 	t->n=words;t->final_irq=intsrc;t->fifo=rd(DSIM_FIFOCTRL);t->reason=reason;t->got=got;
@@ -529,9 +562,13 @@ static bool p1462_boot_read_id(uint8_t out[3]){
             for(unsigned j=0;j<3;j++)out[j]=id[j];
             p1462_id_source=1; /* actual known ID, single compatible transaction */
             p1461_id_reason=0;
-            /* Calibration remains strict. Do not inherit a dirty boundary. */
-            if(!(t->fifo&EMPTY_RX))p146_rx_fenced=true;
-            say("p1271462-id: source=rev145 attempts=%u id=%06x reason=0 irq=%x fifo=%x\n",i+1,v,t->final_irq,t->fifo);
+            /* Calibration remains strict, but a fully drained late
+             * EOT/clean ACK is a recorded boot tail, not a dirty future
+             * transaction. A truly non-empty boundary still fences BTA. */
+            if(!(t->fifo&EMPTY_RX) || !(t->tail_fifo&EMPTY_RX))p146_rx_fenced=true;
+            p1466_boot_tail_armed=!p146_rx_fenced;
+            say("p1271462-id: source=rev145 attempts=%u id=%06x reason=0 irq=%x fifo=%x tail=%u tail_bad=%u tail_irq=%x tail_fifo=%x\n",
+                i+1,v,t->final_irq,t->fifo,t->tail_n,t->tail_bad,t->tail_irq,t->tail_fifo);
             return true;
         }
         if(ok)t->reason=10; /* unsupported ID */
@@ -1115,6 +1152,15 @@ static bool p1464_boundary(void){
         p1278_fifo_idle() && (rd(DSIM_FIFOCTRL)&EMPTY_RX) &&
         p1278_phy_drained(rd(0x1c));
 }
+static bool p1466_accept_late_boot_tail(const uint32_t *w,unsigned n){
+    if(!p1466_boot_tail_armed || !n || n>P1466_TAIL_WORDS)return false;
+    p1466_late_tail_n=n;p1466_late_tail_bad=0;
+    for(unsigned i=0;i<n;i++){
+        p1466_late_tail_word[i]=w[i];
+        if(!p1466_tail_word_ok(w[i]))p1466_late_tail_bad=1;
+    }
+    return p1466_late_tail_bad==0;
+}
 static void p1464_retain(uint8_t reg,unsigned len,const uint32_t *w,unsigned n,
                          uint32_t pre,uint32_t first,uint32_t irq,unsigned reason,bool clean){
     if(p1464_trace_count>=8)return;
@@ -1128,9 +1174,22 @@ static bool p1464_rx_once(uint8_t reg,uint8_t *out,unsigned len){
     if(!p1464_continue() || !len || len>40)return false;
     p1464_last_reg=reg;p146_rx_reads++;p1462_rx_sub=p1462_rx_n=0;
     p1461_rx_pre=p1461_rx_first=p146_rx_irq=0;
-    if(!p146_rx_collect(w,&n,deadline_us(10000)) || n || !p1464_boundary()){
-        p146_rx_stale+=n;why=6;goto unsafe;
+    bool preclean=p146_rx_collect(w,&n,deadline_us(10000));
+    if(!preclean || !p1464_boundary()){
+        p146_rx_stale+=n;why=6;p1466_boot_tail_armed=false;goto unsafe;
     }
+    if(n){
+        p146_rx_stale+=n;
+        if(!p1466_accept_late_boot_tail(w,n)){why=6;p1466_boot_tail_armed=false;goto unsafe;}
+        /* The only tolerated residue is a recognized terminal tail from
+         * the one compatibility boot-ID transaction. Prove another quiet
+         * boundary before issuing the first new BTA. */
+        n=0;IOSleep(2);
+        if(!(rd(DSIM_FIFOCTRL)&EMPTY_RX) || !p1464_boundary()){
+            why=6;p1466_boot_tail_armed=false;goto unsafe;
+        }
+    }
+    p1466_boot_tail_armed=false;
     wr(DSIM_INTSRC,RX_IRQ_OWNED);pre=rd(DSIM_INTSRC);p1461_rx_pre=pre;
     if(pre&(RX_IRQ_OWNED|P1464_RX_FATAL)){why=6;goto unsafe;}
     if(!p1464_continue()){why=10;goto rejected;}
@@ -1259,9 +1318,8 @@ static unsigned p146_probe_locked(unsigned phase,unsigned scope){
     p1278_link_capture(&l);captured=hakios_p1278_dpu_capture(&d);
     if(!captured || p1278_admission(captured,&l,&d) ||
        !p1278_drain_held(d.frame)){reason=2;goto release;}
-    (void)p144_clock_witness();
+    bool clk=p144_dphy && p144_clock_witness();
     uint32_t pll[5];for(unsigned i=0;i<5;i++)pll[i]=p144_pll[i];
-    bool clk=p144_dphy && (p144_pll_stable&1u) && (p144_pll_enable&(1u<<23));
     if(!p146_read_pair(0x04,id,3) || (((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2])!=panel_id){reason=3;goto release;}
     v->valid|=1u<<8;
     for(unsigned i=0;i<5;i++)if((!scope || i==0 || i==4) && p146_read_pair((uint8_t)(0x0a+i),&v->status[i],1))v->valid|=1u<<i;
@@ -1284,8 +1342,8 @@ static unsigned p146_probe_locked(unsigned phase,unsigned scope){
         bool closed=p1278_fifo_idle() && p1278_phy_drained(rd(0x1c)) && panel_keys(false);
         if(!keys || !closed || !origin_ok){reason=4;if(!closed || !origin_ok)p146_rx_fenced=true;goto release;}
     }
-    (void)p144_clock_witness();
-    if(phase==1 && !p146_rx_fenced && clk &&
+    bool live_clk=p144_clock_witness();
+    if(phase==1 && !p146_rx_fenced && clk && live_clk &&
        p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,pll,true)){
         for(unsigned i=0;i<5;i++)p146_pre_pll[i]=pll[i];
         if((v->valid&(1u<<7)) && p146_ffc_bytes(v->ffc) &&
@@ -1364,6 +1422,13 @@ static void p144_post_finish(unsigned result){
      * No manual review needed and no owner leak on verified awake end. */
     if(p1463_direct && result==1 && !p1277_panel_wake_uncertain &&
        !p144_ddic_fenced && !panel_asleep){
+        /* Rev14.6.6: after the first real post29 GPU frame is proven,
+         * reproduce the no-DDIC trigger pause/re-arm that coincided with
+         * optical recovery on Rev14.6.5. This sends no BTA or DCS. */
+        if(p1278_off_mode==2){
+            p1466_auto_resync++;
+            if(!hakios_p1271466_scanout_resync(3000))p1466_resync_fail++;
+        }
         p1464_host_done=1;p143_review_pending=false;
         hakios_p12711_pilot_release(2);
     }
@@ -2153,9 +2218,8 @@ static void p1464_capture_locked(void){
        !p1278_drain_held(d.frame)){reason=2;goto release;}
     p1464_frame=d.frame;p1464_window=true;p1465_stage=4;
     p146_probe_until=deadline_us(500000);
-    (void)p144_clock_witness();
+    bool clk=p144_dphy && p144_clock_witness();
     uint32_t pll[5];for(unsigned i=0;i<5;i++)pll[i]=p144_pll[i];
-    bool clk=p144_dphy && (p144_pll_stable&1u) && (p144_pll_enable&(1u<<23));
     if(!p1464_pair(REG_ID,id,3,false)){reason=3;goto release;}
     p1465_stage=5;
     if((((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2])!=panel_id){
@@ -2181,8 +2245,8 @@ close_keys:
         p1464_transport_bad=true;reason=4;goto release;
     }
     if(!keys)goto release;
-    (void)p144_clock_witness();
-    if(!p146_rx_fenced && clk && (p146_base.valid&(1u<<7)) &&
+    bool live_clk=p144_clock_witness();
+    if(!p146_rx_fenced && clk && live_clk && (p146_base.valid&(1u<<7)) &&
        p146_ffc_bytes(p146_base.ffc) &&
        p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,pll,true) &&
        p146_live_ffc_ok(p146_boot_stable,p146_boot_enable,p146_boot_pll,pll,true)){
@@ -2280,6 +2344,33 @@ static int p1465_vendor_probe_sysctl(__unused struct sysctl_oid *o,__unused void
     return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_vendor_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_vendor_probe_sysctl,"I","Rev14.6.5 explicit optional awake C5/CA/B1 qualification");
+
+/* No-DDIC A/B primitive. It is safe even after vendor qualification was
+ * disabled because it never touches RXFIFO, packet headers or panel keys. */
+static int p1466_resync_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=1)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(!p146_awake_idle() || panel_asleep || fresh_ready ||
+       __atomic_load_n(&p1277_panel_request,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1277_panel_persistent,__ATOMIC_ACQUIRE) ||
+       hakios_display_requested_on()!=1 || hakios_p1271463_thermal_stopped() ||
+       !hakios_p1271463_present_available() ||
+       __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
+       !hakios_p12711_pilot_claim(2)){
+        lck_mtx_unlock(panel_lock);return EBUSY;
+    }
+    p1466_manual_resync++;
+    bool ok=hakios_p1271466_scanout_resync(3000);
+    if(!ok)p1466_resync_fail++;
+    hakios_p12711_pilot_release(2);
+    lck_mtx_unlock(panel_lock);
+    return ok?0:EIO;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_scanout_resync,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_resync_sysctl,"I","Rev14.6.6 no-BTA/no-DCS awake trigger pause and re-arm");
 
 static int p146_profile_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p146_profile,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
@@ -2379,6 +2470,16 @@ static int p1465_stats(__unused struct sysctl_oid *o,__unused void *a,__unused i
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_stats,"A","Rev14.6.5 profile12 default and explicit awake vendor probe lifecycle");
+static int p1466_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[512];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 auto_resync=%u manual_resync=%u resync_fail=%u boot_tail_armed=%u boot_late_tail=%u boot_late_bad=%u direct=%u attempted=%u disabled=%u vendor_qualified=%u ready=%u selected=%u dropped=%u profile=%u applied=%u",
+        p1466_auto_resync,p1466_manual_resync,p1466_resync_fail,p1466_boot_tail_armed,
+        p1466_late_tail_n,p1466_late_tail_bad,p1463_direct,p1463_attempted,p1465_direct_disabled,
+        p1465_vendor_qualified,p146_ready,p1464_selected,p1464_dropped,p146_profile,p146_applied);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_stats,"A","Rev14.6.6 boot RX tail, qualified vendor state and scanout resync summary");
 static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2428,6 +2529,21 @@ P1462_RAW(p1271462_stale1,5);
 P1462_RAW(p1271462_stale2,6);
 P1462_RAW(p1271462_rx_last,8);
 #undef P1462_RAW
+static int p1466_boot_rx_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[640];lck_mtx_lock(panel_lock);
+    if(!p1462_id_count){lck_mtx_unlock(panel_lock);return ENOENT;}
+    const struct p1462_id_trace *t=&p1462_id_trace[p1462_id_count-1];
+    size_t at=(size_t)snprintf(out,sizeof(out),"version=1 attempt=%u id_source=%u tail=%u tail_bad=%u tail_irq=%x tail_fifo=%x late_tail=%u late_bad=%u armed=%u",
+        p1462_id_count,p1462_id_source,t->tail_n,t->tail_bad,t->tail_irq,t->tail_fifo,
+        p1466_late_tail_n,p1466_late_tail_bad,p1466_boot_tail_armed);
+    for(unsigned i=0;i<t->tail_n && i<P1466_TAIL_WORDS && at+10<sizeof(out);i++)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at," boot:%08x",t->tail_word[i]);
+    for(unsigned i=0;i<p1466_late_tail_n && i<P1466_TAIL_WORDS && at+10<sizeof(out);i++)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at," late:%08x",p1466_late_tail_word[i]);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271466_boot_rx,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1466_boot_rx_stats,"A","Rev14.6.6 retained late boot-ID RX tail and one-shot pre-probe residue");
 void
 hakios_s6e3ha8_init(void)
 {

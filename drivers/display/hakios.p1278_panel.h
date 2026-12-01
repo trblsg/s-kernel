@@ -88,15 +88,22 @@ static inline bool p1462_dpu_frame_same(const struct p1278_dpu_state *a,const st
     return p1278_dpu_same(a,&normalized);
 }
 /* Samsung starlte EUR rev26 DTS s6e3ha8_star_ddi: HS 898 MHz,
- * PMSK 2,276,2,20165. regs-dsim.h + dsim_reg_set_pll_freq:
- * PHY CTRL04/05 K, 06 P/Mhi, 07 Mlo, 08 S; DSIM link stable bit0,
- * PLLCTRL enable bit23. Exact tuple match, not measured lane frequency. */
+ * PMSK 2,276,2,20165. Real S-Boot on the test phone programs the same
+ * ~898.6 MHz lane clock as P=4,M=553,S=2,K=0. regs-dsim.h +
+ * dsim_reg_set_pll_freq: PHY CTRL04/05 K, 06 P/Mhi, 07 Mlo, 08 S;
+ * DSIM link stable bit0, PLLCTRL enable bit23.
+ *
+ * This only qualifies the clock family. FFC is still forbidden unless
+ * C5 was read back twice, matched the known bytes and the exact live
+ * tuple remains identical to the captured tuple at the wake transaction. */
 static inline bool p144_ffc_clock_ok(uint32_t stable,uint32_t enable,const uint32_t r[5]){
-    return (stable&1u) && (enable&(1u<<23)) &&
-        ((r[0]&255u)<<8 | (r[1]&255u))==20165u &&
-        ((r[2]>>2)&63u)==2u &&
-        ((r[2]&3u)<<8 | (r[3]&255u))==276u &&
-        ((r[4]>>5)&7u)==2u;
+    if(!(stable&1u) || !(enable&(1u<<23)))return false;
+    unsigned k=((r[0]&255u)<<8)|(r[1]&255u);
+    unsigned p=(r[2]>>2)&63u;
+    unsigned m=((r[2]&3u)<<8)|(r[3]&255u);
+    unsigned s=(r[4]>>5)&7u;
+    return (p==2u && m==276u && s==2u && k==20165u) ||
+           (p==4u && m==553u && s==2u && k==0u);
 }
 /* Rev14.6: parse a complete bounded RX transaction, not an arbitrary
  * suffix of a previous one. No caller buffer publication on failure. VC0.
@@ -244,6 +251,7 @@ bool hakios_p1278_dpu_hold_faulted(void);
 bool hakios_p1271462_prepare(void);
 bool hakios_p1271462_prepare_awake(void);
 bool hakios_p1271465_awake_abort(void);
+bool hakios_p1271466_scanout_resync(unsigned quiet_us);
 void hakios_p1271462_cancel(void);
 bool hakios_p1271462_park(uint32_t frame,bool commands_ok);
 bool hakios_p1271462_adopt(void);
