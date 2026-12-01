@@ -39,7 +39,7 @@ int main(void){
     bad(huge,1,40,3);
     uint32_t f[]={0x4e,0xc5,0x09,0x14,0x40},live[]={0,0,0x12,0x29,0x40};
     assert(p144_ffc_clock_ok(1,1u<<23,f));
-    assert(!p144_ffc_clock_ok(1,1u<<23,live));
+    assert(p144_ffc_clock_ok(1,1u<<23,live));
     assert(p146_live_ffc_ok(1,1u<<23,live,live,true));
     assert(!p146_live_ffc_ok(1,1u<<23,live,live,false));
     assert(!p146_live_ffc_ok(0,1u<<23,live,live,true));
@@ -50,6 +50,6 @@ int main(void){
     uint8_t gamma[34]={0};assert(!p146_ca_valid(gamma));gamma[0]=7;
     assert(!p146_ca_valid(gamma));gamma[1]=0x80;assert(p146_ca_valid(gamma));
     gamma[0]=0x80;assert(!p146_ca_valid(gamma));
-    puts("Rev14.6 RX transaction exact parsing, no partial publication, PLL provenance and CA/FFC predicates PASS");
+    puts("Rev14.6.6 RX parsing, dual equivalent FFC clock families, exact live PLL provenance and CA/FFC predicates PASS");
     return 0;
 }
