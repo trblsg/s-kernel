@@ -271,6 +271,7 @@ void hakios_cs47l93_quiesce(void) {}
 void hakios_max98512_quiesce(void) {}
 #endif
 #ifndef HAKIOS_S6E3HA8
+void hakios_p1271464_present_hint(void){}
 bool hakios_p545_disp_panel_quiet(void){return false;}
 void hakios_s6e3ha8_init(void) {}
 bool hakios_s6e3ha8_blank(__unused int (*say)(const char *, ...)) { return false; }      /* "not blanked" */

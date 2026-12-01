@@ -467,9 +467,15 @@ int hakios_p1271462_present_enter(unsigned abi){
     __atomic_store_n(&p1462_present_seen,true,__ATOMIC_RELEASE);
     return 1;
 }
+extern void hakios_p1271464_present_hint(void);
+static bool p1464_present_notified;
 void hakios_p1271462_present_exit(void){
     __atomic_store_n(&p1462_present_owner,0,__ATOMIC_RELEASE);
     __atomic_fetch_sub(&p1462_gate,1,__ATOMIC_RELEASE);
+    /* Once at the first real native presentation, never take panel_lock
+     * from the renderer. The panel helper only queues an awake worker. */
+    if(!__atomic_exchange_n(&p1464_present_notified,true,__ATOMIC_ACQ_REL))
+        hakios_p1271464_present_hint();
 }
 unsigned hakios_p1271462_present_phase(void){
     lck_spin_lock(&psr_lock);unsigned phase=p1462_phase;lck_spin_unlock(&psr_lock);return phase;

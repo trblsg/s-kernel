@@ -126,6 +126,42 @@ static inline unsigned p146_rx_parse(const uint32_t *w,unsigned n,uint8_t *out,u
     for(unsigned j=0;j<len;j++)out[j]=tmp[j];
     return 0;
 }
+/* Awake DCS candidate: exactly one VC0 DCS response, exact length,
+ * optional Samsung ACK (at most one) and terminal EOT. Inspect ALL
+ * words even for ACK errors. Never publish partial/malformed payload.
+ * Return 1 only for a structurally complete error ACK, 2..5 invalid.
+ * Independent transactions, fresh IRQ and link boundaries are checked
+ * by the caller, not inferred from packet bytes. */
+static inline unsigned p1464_parse_dcs(const uint32_t *w,unsigned n,uint8_t *out,unsigned len){
+    if(!len || len>40 || n>64)return 3;
+    uint8_t tmp[40]={0};unsigned got=0;
+    bool ack=false,err=false,eot=false;
+    for(unsigned i=0;i<n;){
+        uint32_t v=w[i++];unsigned type=v&255u,size=0;
+        if(eot)return 4;
+        if(type==2){
+            if(ack)return 4;
+            ack=true;err=((v>>8)&0x3f3fu)!=0;continue;
+        }
+        if(type==8){eot=true;continue;}
+        if(got)return 4;
+        if(type==0x21)size=1;
+        else if(type==0x22)size=2;
+        else if(type==0x1c){
+            size=(v>>8)&0xffffu;
+            if(size!=len || (size+3)/4>n-i)return 3;
+            for(unsigned j=0;j<size;j++)tmp[j]=(uint8_t)(w[i+j/4]>>(8*(j%4)));
+            i+=(size+3)/4;got=size;continue;
+        }else return 2;
+        if(size!=len)return 3;
+        for(unsigned j=0;j<size;j++)tmp[j]=(uint8_t)(v>>(8+8*j));
+        got=size;
+    }
+    if(err)return 1;
+    if(got!=len)return 5;
+    for(unsigned j=0;j<len;j++)out[j]=tmp[j];
+    return 0;
+}
 /* Mixed BTA timeout/DONE is NOT ordinary RX success. This narrow
  * candidate requires exactly a VC0 DCS long response, WC=3, optional
  * single EOT or zero-error ACK, and a real supported ID in payload.

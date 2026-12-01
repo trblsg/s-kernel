@@ -185,6 +185,20 @@ static bool p144_ddic_fenced;
  * path must not issue vendor packets while the DDIC is in Sleep-In. */
 static bool p1463_direct,p1463_attempted,p1463_brightness_blocked;
 static uint32_t p1463_deferred_brightness,p1463_direct_reason,p1463_reprime,p1463_origin;
+/* Rev1464 optional awake qualification, separate from the proven boot ID.
+ * state 0=waiting, 1=running, 2=finished, 3=skipped, 4=unsafe.
+ * The first real OFF never waits for a pending optional worker. */
+static thread_call_t p1464_capture_call;
+static uint32_t p1464_state,p1464_queued,p1464_checks,p1464_reason;
+static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches;
+static uint32_t p1464_last_reg,p1464_last_reason,p1464_last_irq;
+struct p1464_rx_trace {uint32_t reg,len,n,pre,first,irq,reason,clean,word[RX_WORDS];};
+static struct p1464_rx_trace p1464_traces[8];
+static uint32_t p1464_trace_count;
+static uint32_t p1464_selected,p1464_dropped,p1464_host_done;
+static bool p1464_transport_bad,p1464_id_conflict,p1464_window;
+static int p1464_brightness_sent=-1;
+static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
 extern unsigned hakios_p1271463_thermal_stopped(void);
 static uint32_t panel_failures, read_failures, panel_id;
@@ -752,7 +766,11 @@ panel_set_impl(int level,bool locked)
 	return ok ? 0 : EIO;
 }
 
-static int panel_set(int level){return panel_set_impl(level,false);}
+static int panel_set(int level){
+    int error=panel_set_impl(level,false);
+    if(!error)p1464_kick();
+    return error;
+}
 
 static int
 panel_sysctl_brightness(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
@@ -1018,15 +1036,23 @@ static bool p144_sync_replay(void){
     static const uint8_t l2[]={0xf0,0x5a,0x5a},close2[]={0xf0,0xa5,0xa5};
     static const uint8_t err[]={0xed,0x4c},hsync[]={0xb9,0x01,0xb0,0x81,0x09,0,0,0,0x11,0x03},isc[]={0xf6,0x43};
     static const uint8_t l3[]={0xfc,0x5a,0x5a},close3[]={0xfc,0xa5,0xa5},ffc[]={0xc5,0x0d,0x10,0xb4,0x3e,0x01};
-    bool clock=p144_clock_witness() && p144_ffc_pre;
+    bool clock=(!p1463_direct || (p146_profile&P146_FFC)) && p144_clock_witness() && p144_ffc_pre;
     p144_ffc_blocked=!clock;
+    if(p1463_direct && !clock && (p146_profile&P146_FFC)){
+        p1464_dropped|=P146_FFC;p146_profile&=~P146_FFC;
+    }
     say("p127144-sync: ffc_clock=%u pre=%u stable=%x enable=%x pmsk_raw=%x/%x/%x/%x/%x\n",
         clock,p144_ffc_pre,p144_pll_stable,p144_pll_enable,p144_pll[0],p144_pll[1],p144_pll[2],p144_pll[3],p144_pll[4]);
     bool ok=p144_sync_step(1,l2,sizeof(l2));
     if(ok)ok=p144_sync_step(2,err,sizeof(err));
     if(ok && clock){
         /* Recheck live tuple immediately before L3 transaction. */
-        if(!p144_clock_witness()){p144_ffc_blocked=1;clock=false;}
+        if(!p144_clock_witness()){
+            p144_ffc_blocked=1;clock=false;
+            if(p1463_direct && (p146_profile&P146_FFC)){
+                p1464_dropped|=P146_FFC;p146_profile&=~P146_FFC;
+            }
+        }
         else{
             bool sent=p144_sync_step(64,l3,sizeof(l3));
             if(sent)sent=p144_sync_step(128,ffc,sizeof(ffc));
@@ -1074,6 +1100,125 @@ static bool p1278_full_area(void){
     if(done && (p146_profile&P146_SHORT))p146_applied|=P146_SHORT;
     if(done && dsu)p146_applied|=P146_DSU;
     return done;
+}
+/* Direct awake capture: a fresh terminal IRQ and the full response
+ * window, followed by an empty RX/TX FIFO, stopped data lanes and the
+ * same held DPU frame. BTA_TOUT alone is not data provenance. The real
+ * Rev1462 ID reply had BTA_TOUT without DONE or BUS_TURN. Do not require
+ * these latter flags for a complete candidate in this narrow window.
+ * No BTA at all during Deep OFF/ON; no PHY/FIFO reset or global bypass. */
+#define P1464_RX_FATAL (LPRX_TIMEOUT|RX_ECC_ERROR|(1u<<27)|(1u<<23)|(1u<<22)|(1u<<19))
+static bool p1464_continue(void){
+    return p1464_window && !p1464_transport_bad &&
+        p146_probe_continue() && !hakios_p1271463_thermal_stopped();
+}
+static bool p1464_boundary(void){
+    return p1464_window && hakios_p1278_dpu_held_idle(p1464_frame) &&
+        p1278_fifo_idle() && (rd(DSIM_FIFOCTRL)&EMPTY_RX) &&
+        p1278_phy_drained(rd(0x1c));
+}
+static void p1464_retain(uint8_t reg,unsigned len,const uint32_t *w,unsigned n,
+                         uint32_t pre,uint32_t first,uint32_t irq,unsigned reason,bool clean){
+    if(p1464_trace_count>=8)return;
+    struct p1464_rx_trace *t=&p1464_traces[p1464_trace_count++];
+    t->reg=reg;t->len=len;t->n=n;t->pre=pre;t->first=first;t->irq=irq;t->reason=reason;t->clean=clean;
+    for(unsigned i=0;i<n && i<RX_WORDS;i++)t->word[i]=w[i];
+}
+static bool p1464_rx_once(uint8_t reg,uint8_t *out,unsigned len){
+    uint32_t w[RX_WORDS],irq=0,first=0;unsigned n=0,why=0;
+    uint32_t pre=0;bool clean=false;
+    if(!p1464_continue() || !len || len>40)return false;
+    p1464_last_reg=reg;p146_rx_reads++;p1462_rx_sub=p1462_rx_n=0;
+    p1461_rx_pre=p1461_rx_first=p146_rx_irq=0;
+    if(!p146_rx_collect(w,&n,deadline_us(10000)) || n || !p1464_boundary()){
+        p146_rx_stale+=n;why=6;goto unsafe;
+    }
+    wr(DSIM_INTSRC,RX_IRQ_OWNED);pre=rd(DSIM_INTSRC);p1461_rx_pre=pre;
+    if(pre&(RX_IRQ_OWNED|P1464_RX_FATAL)){why=6;goto unsafe;}
+    if(!p1464_continue()){why=10;goto rejected;}
+    if(!dsim_packet(MAX_RETURN|len<<8,NULL,0) ||
+       !dsim_packet(DCS_READ|(uint32_t)reg<<8|PKTHDR_BTA,NULL,0)){
+        why=7;goto unsafe;
+    }
+    /* Wait the entire bounded response window, draining as data arrives.
+     * A late word after the window cannot turn a timeout into success. */
+    uint64_t until=deadline_us(20000);
+    while(mach_absolute_time()<until){
+        uint32_t observed=rd(DSIM_INTSRC);irq|=observed;
+        if(!first && (observed&RX_IRQ_OWNED))first=observed;
+        if(irq&P1464_RX_FATAL){why=9;goto unsafe;}
+        if(!(rd(DSIM_FIFOCTRL)&EMPTY_RX)){
+            if(n>=RX_WORDS){why=8;goto unsafe;}
+            w[n++]=rd(DSIM_RXFIFO);
+        }else IOSleep(1);
+    }
+    unsigned timely_n=n;
+    uint32_t timely_irq=irq;
+    clean=p146_rx_collect(w,&n,deadline_us(10000)) && p1464_boundary();
+    irq|=rd(DSIM_INTSRC);
+    if(!clean || (irq&P1464_RX_FATAL)){why=8;goto unsafe;}
+    /* Complete clean boundary even for an unsupported register. A read
+     * fence can prohibit further BTA without forbidding safe DCS writes. */
+    wr(DSIM_INTSRC,RX_IRQ_OWNED);
+    /* Keep another quiet interval after W1C. A late IRQ or word must
+     * not be mistaken for the next independently requested response. */
+    uint64_t quiet=deadline_us(3000);
+    do {
+        if((rd(DSIM_INTSRC)&(RX_IRQ_OWNED|P1464_RX_FATAL)) || !p1464_boundary()){
+            why=6;goto unsafe;
+        }
+        if(mach_absolute_time()>=quiet)break;
+        IOSleep(1);
+    }while(true);
+    if(!(timely_irq&(BTA_TIMEOUT|RX_DATA_DONE))){
+        /* A clean but unacknowledged transaction is never provenance.
+         * Stop BTA for this boot; the proven physical boundary permits
+         * only serialized key cleanup and the non-calibration fallback. */
+        why=12;p146_rx_fenced=true;goto rejected;
+    }
+    if(timely_n!=n){why=11;p146_rx_fenced=true;goto rejected;}
+    why=p1464_parse_dcs(w,n,out,len);
+    if(why){
+        if(why!=1)p146_rx_fenced=true;
+        goto rejected;
+    }
+    if(irq&BTA_TIMEOUT)p1464_candidates++;
+    p146_rx_ok++;p146_rx_reason=0;p1464_last_reason=0;
+    p1461_rx_first=first;p146_rx_irq=irq;p1464_last_irq=irq;
+    p1462_record_rx(w,n);p1464_retain(reg,len,w,n,pre,first,irq,0,clean);
+    return true;
+unsafe:
+    /* No more DCS/BTA on an unproved transport. Caller retains the
+     * guard/fault owner rather than silently reopening the trigger. */
+    p1464_transport_bad=true;p146_rx_fenced=true;
+rejected:
+    p146_rx_reason=why;p1464_last_reason=why;
+    p1461_rx_first=first;p146_rx_irq=irq;p1464_last_irq=irq;
+    p146_rx_discard+=n;p1462_record_rx(w,n);p1464_retain(reg,len,w,n,pre,first,irq,why,clean && !p1464_transport_bad);
+    say("p1271464-rx: reg=%02x reason=%u clean=%u unsafe=%u words=%u irq=%x\n",reg,why,clean,p1464_transport_bad,n,irq);
+    return false;
+}
+static bool p1464_match_id(uint8_t reg,const uint8_t *data,unsigned len){
+    if(reg!=REG_ID)return true;
+    if(len==3 && (((uint32_t)data[0]<<16)|((uint32_t)data[1]<<8)|data[2])==panel_id)return true;
+    p1464_id_conflict=true;return false;
+}
+static bool p1464_pair(uint8_t reg,uint8_t *out,unsigned len,bool vendor){
+    uint8_t a[40],b[40];
+    if(!p1464_continue() || !len || len>40)return false;
+    if(vendor && (!p1464_boundary() || (rd(DSIM_INTSRC)&P1464_RX_FATAL) ||
+        !dsim_packet(0x15u|(0xb0u<<8),NULL,0))){p1464_transport_bad=true;return false;}
+    if(!p1464_rx_once(reg,a,len) || !p1464_match_id(reg,a,len) || !p1464_continue())return false;
+    if(vendor && (!p1464_boundary() || (rd(DSIM_INTSRC)&P1464_RX_FATAL) ||
+        !dsim_packet(0x15u|(0xb0u<<8),NULL,0))){p1464_transport_bad=true;return false;}
+    if(!p1464_rx_once(reg,b,len) || !p1464_match_id(reg,b,len) || !p1464_continue())return false;
+    if(!p146_bytes_same(a,b,len)){
+        p1464_mismatches++;
+        if(reg==REG_ID)p1464_id_conflict=true;
+        return false;
+    }
+    for(unsigned i=0;i<len;i++)out[i]=a[i];
+    p1464_pairs++;return true;
 }
 /* Read twice with exact same bytes, and never continue a diagnostic
  * after display request changed. No BTA in the critical OFF/ON path. */
@@ -1177,6 +1322,19 @@ static bool p146_profile_valid(void){
        !p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true)))return false;
     return true;
 }
+/* Select only independently qualified optional fields. Do this under
+ * panel_lock immediately before OFF, and never use a stale CA/AOR pair
+ * after an awake brightness change or a changed PLL tuple. */
+static uint32_t p1464_choose_profile(void){
+    uint32_t profile=P146_DSU|P146_SHORT;
+    if(p146_rx_fenced || p1464_transport_bad || p1464_id_conflict)return profile;
+    if((p146_ready&P146_CA) && !gamma_ready && panel_level==p146_base_level)profile|=P146_CA;
+    if((p146_ready&P146_FFC) && p144_dphy){
+        (void)p144_clock_witness();
+        if(p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true))profile|=P146_FFC;
+    }
+    return profile;
+}
 static bool p1462_frame_same(const struct p1278_dpu_state *d){
     return p1278_off_mode==2?p1462_dpu_frame_same(&p1278_pre_dpu,d):
         p1278_dpu_same(&p1278_pre_dpu,d);
@@ -1203,6 +1361,13 @@ static void p144_post_finish(unsigned result){
     uint32_t gen=p144_post_gen;
     p144_post_result=result;p144_post_gen=0;
     __atomic_store_n(&fresh_ready,0,__ATOMIC_RELEASE);
+    /* Direct one-shot ends on a host witness, not an optical approval.
+     * No manual review needed and no owner leak on verified awake end. */
+    if(p1463_direct && result==1 && !p1277_panel_wake_uncertain &&
+       !p144_ddic_fenced && !panel_asleep){
+        p1464_host_done=1;p143_review_pending=false;
+        hakios_p12711_pilot_release(2);
+    }
     say("p127144-post29: gen=%u result=%u submit=%u done=%u at=%llu\n",gen,result,p144_post_submit,p144_post_done,(unsigned long long)mach_absolute_time());
 }
 static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __unused){
@@ -1273,6 +1438,17 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
      * command sequence. Keep the fence; never expose that stale image. */
     bool allow29=!rev8 || (p1278_wake_cmd_ok && (latched || p1278_off_mode==1));
     bool ok=false;
+    /* All ordinary brightness requests are deferred until the serialized
+     * 29 transaction and hold release finish. Flush the latest request
+     * here under the same proven mask, before exposing the frame. */
+    if(allow29 && p1463_direct && rev8 && p1278_off_mode==2){
+        if(!held || !latched || p146_applied!=p146_profile)allow29=false;
+        else if(panel_level!=p1464_brightness_sent){
+            int desired=panel_level;
+            if(panel_set_impl(desired,true) || !p1278_drain_held(p1278_done_frame))allow29=false;
+            else p1464_brightness_sent=desired;
+        }
+    }
     if(allow29){
         ok=dsim_send(key_on,sizeof(key_on)) && dsim_send(on,sizeof(on));
         ok=dsim_send(key_off,sizeof(key_off)) && ok;
@@ -1289,7 +1465,10 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
         }
     }
     if(held && !hakios_p1278_dpu_hold_end()){ok=false;p1278_wake_cmd_ok=false;p1278_refusal|=P78_RESTORE;}
-    if(rev8 && p1278_off_mode==2)p144_post_release_at=mach_absolute_time();
+    if(rev8 && p1278_off_mode==2){
+        p144_post_release_at=mach_absolute_time();
+        if(p1463_direct && ok)p1463_brightness_blocked=false;
+    }
     if(rev8)p146_note_refusal(p1278_refusal);
     if(rev8)say("p12713-panel-wake: phase=after29 at=%llu gen=%u latch=%u command_restore_ok=%u refusal=%x\n",
         (unsigned long long)mach_absolute_time(),gen,latched,ok,p1278_refusal);
@@ -1365,6 +1544,11 @@ static int p1278_power_locked(bool on){
         p1278_refusal=0;p1278_drain_samples=0;p1278_frame_irq_raw=0;
         p146_refusal_or=p146_refusal_first=p146_refusal_last=p146_refusal_count=0;
         p146_host_seq=p146_host_changed=p146_applied=0;
+        if(p1278_mode==2 && p1463_direct){
+            uint32_t old=p146_profile;
+            p146_profile=p1464_choose_profile();
+            p1464_dropped|=old&~p146_profile;
+        }
         if(p1278_mode==2 && !p146_profile_valid()){
             p1278_refusal=P78_COMMAND;p1278_reason=1;p1277_panel_retire();fresh_disarm();
             if(p1279_panel)hakios_p12711_pilot_release(2);
@@ -1527,12 +1711,23 @@ static int p1278_power_locked(bool on){
     if(!p1279_panel && held && !(p1278_diag_valid&12u) && (p1278_off_mode!=2 || (replay && sleepout)))p1278_read_diag(2);
     /* After an incomplete deep replay (especially GPARA), do not send
      * brightness or other target commands into uncertain DDIC state. */
+    int desired=panel_level;
     p146_restore_ca=p1278_off_mode==2 && (p146_profile&P146_CA) && (p146_ready&P146_CA) &&
-        !gamma_ready && panel_level==p146_base_level;
+        !gamma_ready && (p1463_direct || panel_level==p146_base_level);
+    /* Replay the captured CA at its proven AOR first. A request received
+     * during sleep then uses the ordinary AOR-only path, never a fabricated
+     * CA for a different level. Keep the latest desired level on error. */
+    int restore_level=(p1463_direct && p146_restore_ca)?p146_base_level:desired;
     int brightness_error=(p1278_off_mode==2 && (!replay || !sleepout))?EIO:
-        panel_level>=0?panel_set_impl(panel_level,true):EINVAL;
+        restore_level>=0?panel_set_impl(restore_level,true):EINVAL;
     if(p146_restore_ca && !brightness_error)p146_applied|=P146_CA;
     p146_restore_ca=false;
+    if(p1463_direct && p1278_off_mode==2){
+        if(!brightness_error && restore_level!=desired)
+            brightness_error=panel_set_impl(desired,true);
+        p1464_brightness_sent=brightness_error?-1:desired;
+        panel_level=desired;
+    }
     if(p1278_off_mode==2)IOSleep(5);
     bool drained=held && (p1278_off_mode==2?p1278_drain_held(d.frame):p1278_fifo_idle()) && hakios_display_requested_on()==1;
     /* Publish the new generation before releasing TE: a normal renderer
@@ -1557,7 +1752,7 @@ static int p1278_power_locked(bool on){
         say("p1271462: deep restore failed; admission closed, recovery required refusal=%x\n",p1278_refusal);
         return EIO;
     }
-    if(p1278_off_mode==2)p1463_brightness_blocked=false;
+    if(p1278_off_mode==2 && !p1463_direct)p1463_brightness_blocked=false;
     panel_asleep=false;
     p1278_wake_cmd_ok=sleepout && !brightness_error && held && released && drained &&
         (p1278_off_mode==1 || replay) && !hakios_p1278_dpu_hold_faulted();
@@ -1598,6 +1793,7 @@ hakios_s6e3ha8_power(bool on)
         unsigned why=0;
         if(!p1278_panel_id_ok(panel_id) || p1462_id_source!=1 || !panel_write || panel_level<0)why=1;
         else if(hakios_p1271463_thermal_stopped())why=2;
+        else if(p1464_transport_bad || p1464_id_conflict)why=7;
         else if(!hakios_p1271463_power_idle() || hakios_p1271462_present_phase()!=0 ||
                 !hakios_p1271463_present_available())why=3;
         else if(__atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
@@ -1607,7 +1803,10 @@ hakios_s6e3ha8_power(bool on)
             say("p1271463: direct OFF deferred reason=%u (no DCS)\n",why);
             lck_mtx_unlock(panel_lock);return ENODEV;
         }
-        p1278_mode=2;p146_profile=P146_DSU|P146_SHORT;
+        if(__atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0)
+            __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
+        p1278_mode=2;p146_profile=p1464_choose_profile();
+        p1464_selected=p146_profile;
         __atomic_store_n(&p1463_attempted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&p1277_panel_request,1,__ATOMIC_RELEASE);
         say("p1271463: direct combined repair admitted id=%06x profile=%u\n",panel_id,p146_profile);
@@ -1935,6 +2134,132 @@ static bool p146_awake_idle(void){
 #endif
         ;
 }
+/* One automatic awake capture, no manual probe/thermal benchmark.
+ * Admission retries are read-only and bounded; once any BTA starts
+ * there is never another automatic capture in this boot. */
+static void p1464_capture_locked(void){
+    struct p1278_dpu_state d={0};struct p1278_link_state l={0};
+    uint8_t id[3];unsigned reason=0;bool gate=false,held=false,keys=false;
+    p146_probe_seq++;p146_probe_scope=P146_FFC|P146_CA;
+    p146_baseline_attempt=true;p146_ready=0;p146_base_level=-1;
+    p146_base=(struct p146_ddic){0};
+    gate=hakios_p1271462_prepare_awake();
+    if(!gate || hakios_display_requested_on()!=1 ||
+       !(held=hakios_p1278_dpu_hold_begin())){reason=1;goto done;}
+    p1278_link_capture(&l);
+    if(!hakios_p1278_dpu_capture(&d) || p1278_admission(true,&l,&d) ||
+       !p1278_drain_held(d.frame)){reason=2;goto release;}
+    p1464_frame=d.frame;p1464_window=true;
+    p146_probe_until=deadline_us(500000);
+    (void)p144_clock_witness();
+    uint32_t pll[5];for(unsigned i=0;i<5;i++)pll[i]=p144_pll[i];
+    bool clk=p144_dphy && (p144_pll_stable&1u) && (p144_pll_enable&(1u<<23));
+    if(!p1464_pair(REG_ID,id,3,false)){reason=3;goto release;}
+    if((((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2])!=panel_id){
+        p1464_id_conflict=true;reason=3;goto release;
+    }
+    p146_base.valid|=1u<<8;
+    if(!p1464_continue()){reason=8;goto release;}
+    keys=panel_keys(true);
+    if(!keys){reason=4;goto close_keys;}
+    /* C5 first, then CA/B1. Unsupported clean ACK does not by itself
+     * poison other reads. No additional read after a transport fence. */
+    if(p1464_pair(0xc5,p146_base.ffc,5,true))p146_base.valid|=1u<<7;
+    if(!p1464_transport_bad && p1464_pair(REG_GAMMA,p146_base.ca,HA8_CA,true) &&
+       p146_ca_valid(p146_base.ca))p146_base.valid|=1u<<5;
+    if(!p1464_transport_bad && p1464_pair(REG_AOR,p146_base.aor,2,true))p146_base.valid|=1u<<6;
+close_keys:
+    /* Even a clean read fence requires closing the keys and resetting
+     * GPARA. No write if the transport/ownership is actually uncertain. */
+    if(p1464_transport_bad || !p1464_boundary() ||
+       !dsim_packet(0x15u|(0xb0u<<8),NULL,0) || !panel_keys(false) ||
+       !p1278_drain_held(d.frame)){
+        p1464_transport_bad=true;reason=4;goto release;
+    }
+    if(!keys)goto release;
+    (void)p144_clock_witness();
+    if(!p146_rx_fenced && clk && (p146_base.valid&(1u<<7)) &&
+       p146_ffc_bytes(p146_base.ffc) &&
+       p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,pll,true) &&
+       p146_live_ffc_ok(p146_boot_stable,p146_boot_enable,p146_boot_pll,pll,true)){
+        for(unsigned i=0;i<5;i++)p146_pre_pll[i]=pll[i];
+        p146_ready|=P146_FFC;
+    }
+    if(!p146_rx_fenced && !gamma_ready && panel_level>=0 &&
+       (p146_base.valid&0x60u)==0x60u &&
+       (((unsigned)p146_base.aor[0]<<8)|p146_base.aor[1])==p146_aor_for_level(panel_level)){
+        for(unsigned i=0;i<HA8_CA;i++)p146_restore_gamma[i]=p146_base.ca[i];
+        p146_base_level=panel_level;p146_ready|=P146_CA;
+    }
+    if(p146_rx_fenced)reason=5;
+    else if(!p1464_continue())reason=8;
+release:
+    if(p1464_window && !p1464_transport_bad &&
+       (!p1464_boundary() || !p1278_drain_held(d.frame)))p1464_transport_bad=true;
+    p1464_window=false;
+    if(held){
+        if(p1464_transport_bad){
+            /* A failed awake transport uses the existing fail-closed
+             * parked-owner path; it does NOT claim the panel is asleep. */
+            (void)hakios_p1271462_park(d.frame,false);
+            p144_ddic_fenced=true;
+            __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+            reason=7;
+        }else if(!hakios_p1278_dpu_hold_end()){
+            p1464_transport_bad=true;reason=7;
+            __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+        }
+    }
+done:
+    if(gate)hakios_p1271462_cancel();
+    if(hakios_p1278_dpu_hold_faulted()){
+        p1464_transport_bad=true;p144_ddic_fenced=true;reason=7;
+        __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+    }
+    if(reason || p1464_id_conflict || hakios_display_requested_on()!=1)p146_ready=0;
+    p146_probe_reason=p1464_reason=reason;
+    __atomic_store_n(&p1464_state,p1464_transport_bad?4u:2u,__ATOMIC_RELEASE);
+    say("p1271464-capture: reason=%u ready=%x valid=%x candidates=%u pairs=%u mismatch=%u conflict=%u unsafe=%u level=%d\n",
+        reason,p146_ready,p146_base.valid,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_id_conflict,p1464_transport_bad,p146_base_level);
+}
+static void p1464_capture_worker(thread_call_param_t a __unused,thread_call_param_t b __unused){
+    /* A failed DISP scope must not strand the queue bit. No MMIO work
+     * is attempted before acquiring the same stock scope as other panel code. */
+    __atomic_store_n(&p1464_queued,0,__ATOMIC_RELEASE);
+    P545_DISP_GUARD_VOID(true);
+    lck_mtx_lock(panel_lock);
+    if(!p1463_direct || p1463_attempted || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=0){
+        lck_mtx_unlock(panel_lock);return;
+    }
+    if(p146_awake_idle() && !p146_rx_fenced && !hakios_p1271463_thermal_stopped() &&
+       hakios_p1271463_present_available() && hakios_p1271463_power_idle() &&
+       hakios_p12711_pilot_claim(2)){
+        __atomic_store_n(&p1464_state,1,__ATOMIC_RELEASE);
+        p1464_capture_locked();
+        if(!p1464_transport_bad && !p1277_panel_wake_uncertain && !p144_ddic_fenced)
+            hakios_p12711_pilot_release(2);
+        lck_mtx_unlock(panel_lock);return;
+    }
+    /* A slow boot may not have a native presenter within this initial
+     * 30-second readiness window. Do not permanently skip; later normal
+     * brightness or the first native present event may kick once again.
+     * No continuous polling after the bounded readiness budget. */
+    bool again=++p1464_checks<60;
+    lck_mtx_unlock(panel_lock);
+    if(again)p1464_kick();
+}
+static void p1464_kick(void){
+    thread_call_t call=__atomic_load_n(&p1464_capture_call,__ATOMIC_ACQUIRE);
+    if(!call || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=0)return;
+    uint32_t empty=0;
+    if(!__atomic_compare_exchange_n(&p1464_queued,&empty,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    uint64_t t;clock_interval_to_deadline(500,NSEC_PER_MSEC,&t);
+    thread_call_enter_delayed(call,t);
+}
+/* The first completed native presenter can arrive well after boot.
+ * This hint only queues work; it performs no MMIO or panel locking. */
+void hakios_p1271464_present_hint(void);
+void hakios_p1271464_present_hint(void){p1464_kick();}
 static int p146_profile_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p146_profile,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
@@ -1942,7 +2267,7 @@ static int p146_profile_sysctl(__unused struct sysctl_oid *o,__unused void *a,__
     if(!panel_lock || !dsim || !p1279_panel)return ENODEV;
     P545_DISP_GUARD(true,EBUSY);
     lck_mtx_lock(panel_lock);
-    if(!p146_awake_idle() || p143_review_pending || p1278_reviewed!=1 || p1278_off_count!=1 ||
+    if(p1463_direct || !p146_awake_idle() || p143_review_pending || p1278_reviewed!=1 || p1278_off_count!=1 ||
        __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0){
         lck_mtx_unlock(panel_lock);return EPERM;
     }
@@ -1960,7 +2285,7 @@ static int p146_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a,__un
     lck_mtx_lock(panel_lock);
     bool post=v==4;
     unsigned owner=__atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE);
-    if(!p146_awake_idle() || p146_rx_fenced ||
+    if(p1463_direct || !p146_awake_idle() || p146_rx_fenced ||
        (!post && (p146_baseline_attempt || p143_review_pending || p1278_reviewed!=1 || p1278_off_count!=1 || owner!=0)) ||
        (post && (p146_after_attempt || !p146_baseline_attempt || !p143_review_pending ||
           p1278_off_mode!=2 || p144_post_result!=1 || owner!=2))){
@@ -2016,6 +2341,35 @@ static int p1463_repair_stats(__unused struct sysctl_oid *o,__unused void *a,__u
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271463_repair_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1463_repair_stats,"A","Rev14.6.3 one-shot direct repair retained result");
+static int p1464_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[512];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 state=%u checks=%u reason=%u candidates=%u pairs=%u mismatches=%u last_reg=%02x last_reason=%u last_irq=%x conflict=%u unsafe=%u ready=%u selected=%u dropped=%u profile=%u applied=%u brightness_sent=%d brightness_blocked=%u host_done=%u visual_pass=%u",
+        __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE),p1464_checks,p1464_reason,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_id_conflict,p1464_transport_bad,p146_ready,p1464_selected,p1464_dropped,p146_profile,p146_applied,p1464_brightness_sent,p1463_brightness_blocked,p1464_host_done,p144_visual_pass);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271464_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1464_stats,"A","Rev14.6.4 automatic awake qualification and guarded recovery");
+static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[864];lck_mtx_lock(panel_lock);
+    if(b<0 || (unsigned)b>=p1464_trace_count){lck_mtx_unlock(panel_lock);return ENOENT;}
+    const struct p1464_rx_trace *t=&p1464_traces[b];
+    size_t at=(size_t)snprintf(out,sizeof(out),"version=1 seq=%d reg=%02x len=%u reason=%u clean=%u words=%u pre=%x first=%x irq=%x",
+        b,t->reg,t->len,t->reason,t->clean,t->n,t->pre,t->first,t->irq);
+    for(unsigned i=0;i<t->n && i<RX_WORDS && at+10<sizeof(out);i++)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at," %08x",t->word[i]);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1464_RAW(name,slot) SYSCTL_PROC(_kern_hakios,OID_AUTO,name,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,slot,p1464_raw,"A","Rev14.6.4 retained awake RX transaction")
+P1464_RAW(p1271464_rx0,0);
+P1464_RAW(p1271464_rx1,1);
+P1464_RAW(p1271464_rx2,2);
+P1464_RAW(p1271464_rx3,3);
+P1464_RAW(p1271464_rx4,4);
+P1464_RAW(p1271464_rx5,5);
+P1464_RAW(p1271464_rx6,6);
+P1464_RAW(p1271464_rx7,7);
+#undef P1464_RAW
 static int p1462_id_words(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2093,7 +2447,12 @@ hakios_s6e3ha8_init(void)
 	uint32_t rev9_panel=0;
     p1279_panel=p1278_permission && PE_parse_boot_argn("p1279",&rev9_panel,sizeof(rev9_panel)) && rev9_panel==1;
     p1463_direct=p1279_panel && rev8_profile==2 && p1462_boot_calibration_skipped;
-    if(p1463_direct)say("p1271463: repair-only direct mode; one eligible real OFF, combined replay, no host review prerequisite\n");
+    if(p1463_direct){
+        say("p1271464: direct recovery, optional automatic awake qualification; no host review prerequisite\n");
+        thread_call_t call=thread_call_allocate(p1464_capture_worker,NULL);
+        __atomic_store_n(&p1464_capture_call,call,__ATOMIC_RELEASE);
+        if(call)p1464_kick();else __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
+    }
     if(p1278_permission)rev7_panel_boot=false;
 	__atomic_store_n(&p1277_panel_request,rev7_panel_boot && p1277_panel_permission,__ATOMIC_RELEASE);
 	if (panel_sleep) {

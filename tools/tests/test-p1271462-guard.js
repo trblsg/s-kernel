@@ -28,6 +28,8 @@ static uint32_t p1278_saved_trigger=0x1001,trig,shadow,frame;
 static uint64_t now;
 static uintptr_t me=1;
 static void (*sleep_hook)();
+static unsigned present_hints;
+void hakios_p1271464_present_hint(void){present_hints++;}
 static void *current_thread(){return (void*)me;}
 int hakios_display_requested_on(void){return requested;}
 static void lck_spin_lock(int *m){assert(!*m);*m=1;}
@@ -71,11 +73,11 @@ const post=String.raw`
 };
 static void reset(){
  p1462_gate=p1462_phase=p1462_epoch=p1462_refusal=p1462_parks=p1462_adopts=p1462_releases=p1462_samples=p1462_violations=p1462_deferred=p1462_cancelled=0;
- p1462_present_seen=false;p1462_present_owner=0;psr_lock=p1278_transition_lock=0;
+ p1462_present_seen=false;p1464_present_notified=false;present_hints=0;p1462_present_owner=0;psr_lock=p1278_transition_lock=0;
  p1278_hold=p1278_hold_fault=false;valid=idle=true;psr_owner=requested=writes=0;me=1;now=0;sleep_hook=nullptr;
  trig=p1278_saved_trigger;shadow=0;frame=4300;
 }
-static void seen(){ {P1462PresentLease l;assert(l.allowed()&&p1462_scan_allowed());}assert(p1462_gate==0);}
+static void seen(){ {P1462PresentLease l;assert(l.allowed()&&p1462_scan_allowed());}assert(p1462_gate==0&&present_hints==1);}
 static void held(){p1278_hold=true;p1278_transition_lock=1;trig=p1278_saved_trigger|HW_TRIG_MASKED;}
 static void parked(){seen();assert(hakios_p1271462_prepare());held();assert(hakios_p1271462_park(frame,true));assert(!p1278_transition_lock&&!p1278_hold&&p1462_phase==2&&p1462_gate==P1462_CLOSED);}
 int main(){

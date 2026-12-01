@@ -3,7 +3,7 @@ const root=path.join(__dirname,'../..');
 const s=fs.readFileSync(path.join(root,'drivers/display/panel/hakios.s6e3ha8.c'),'utf8');
 const a=s.indexOf('static bool p1463_dsc_reprime(void)'),b=s.indexOf('/* Exact S0/S1 init table.',a);
 assert(a>=0&&b>a&&process.argv.length===3);
-assert(s.includes('p1278_mode=2;p146_profile=P146_DSU|P146_SHORT;'));
+assert(s.includes('p1278_mode=2;p146_profile=p1464_choose_profile();'));
 assert(s.includes('p1463_direct && p1463_attempted'));
 assert(s.includes('if(p143_review_pending || (v && p1463_direct))'));
 assert(s.includes('if(!locked && p1463_brightness_blocked)'));

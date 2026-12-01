@@ -50,7 +50,7 @@ static unsigned p12752_idle_mode;
 static bool bad_table,wrong_rate;
 struct cluster{unsigned online,sum_now,cur,touch_khz,frame_khz,scion_touch,boost_floor;} clusters[2]={{4,0,1053000,1456000,0},{4,0,650000,1800000,1200000}};
 #include "../../drivers/power/exynos/hakios.p12781_active.h"
-static bool p12781_profile=true,p1279_profile=true;
+static bool p12781_profile=true,p1279_profile=true,p1463_repair_boot;
 static int p1277_admission_lock;
 static uint64_t p12781_tail_hits,p12781_tail_bypass,p12_tail_reason[2][7],p12_tail_decisions[2],hakios_p127543_stop_at;
 static uint32_t p12_big_touch,p12_big_frame,hakios_p12712_last_ufs_state,p13_big_off_cap;
