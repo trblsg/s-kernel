@@ -32,21 +32,55 @@ static uint64_t now;
 static struct p145_sample sample;
 static bool prepare_ok=true,hold_ok=true,abort_ok=true,display_on=true;
 static void (*sleep_hook)(void);
-static void say(const char *f,...){(void)f;}
-static void lck_spin_lock(int *m){assert(!*m);*m=1;}
-static void lck_spin_unlock(int *m){assert(*m);*m=0;}
-static uint64_t mach_absolute_time(void){return now;}
-static void absolutetime_to_nanoseconds(uint64_t v,uint64_t *n){*n=v*1000;}
-static void clock_interval_to_deadline(unsigned t,unsigned unit,uint64_t *d){*d=now+(uint64_t)t*unit;}
-static void IOSleep(unsigned ms){assert(!psr_lock);now+=(uint64_t)ms*1000;if(sleep_hook)sleep_hook();}
-static int hakios_display_requested_on(void){return display_on?1:0;}
-static struct p145_sample p145_sample_locked(void){assert(psr_lock);return sample;}
-static bool hakios_p1271462_prepare_awake(void){if(!prepare_ok)return false;p1462_phase=1;return true;}
+static void say(const char *f,...){
+ (void)f;
+}
+static void lck_spin_lock(int *m){
+ assert(!*m);
+ *m=1;
+}
+static void lck_spin_unlock(int *m){
+ assert(*m);
+ *m=0;
+}
+static uint64_t mach_absolute_time(void){
+ return now;
+}
+static void absolutetime_to_nanoseconds(uint64_t v,uint64_t *n){
+ *n=v*1000;
+}
+static void clock_interval_to_deadline(unsigned t,unsigned unit,uint64_t *d){
+ *d=now+(uint64_t)t*unit;
+}
+static void IOSleep(unsigned ms){
+ assert(!psr_lock);
+ now+=(uint64_t)ms*1000;
+ if(sleep_hook)sleep_hook();
+}
+static int hakios_display_requested_on(void){
+ return display_on?1:0;
+}
+static struct p145_sample p145_sample_locked(void){
+ assert(psr_lock);
+ return sample;
+}
+static bool hakios_p1271462_prepare_awake(void){
+ if(!prepare_ok)return false;
+ p1462_phase=1;
+ return true;
+}
 static bool hakios_p1278_dpu_hold_begin(void){
- if(!hold_ok)return false;p1278_hold=true;sample.valid=1;sample.trig=p1278_saved_trigger|HW_TRIG_MASKED;return true;
+ if(!hold_ok)return false;
+ p1278_hold=true;
+ sample.valid=1;
+ sample.trig=p1278_saved_trigger|HW_TRIG_MASKED;
+ return true;
 }
 static bool hakios_p1271465_awake_abort(void){
- p1278_hold=false;p1462_phase=0;sample.trig=p1278_saved_trigger;return abort_ok;
+ p1278_hold=false;
+ p1462_phase=0;
+ sample.trig=p1278_saved_trigger;
+ return abort_ok;
 }
 `;
 const post=String.raw`
