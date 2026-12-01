@@ -246,7 +246,7 @@ hakios_scanout_probe(uint64_t fb_phys, uint32_t width, uint32_t height, uint32_t
 	}
 	decon = ml_io_map(DECON_PA, 0x2000);
 	uint32_t rev8=0;
-	if(PE_parse_boot_argn("p1278",&rev8,sizeof(rev8)) && rev8==1)
+	if(PE_parse_boot_argn("p1278",&rev8,sizeof(rev8)) && (rev8==1 || rev8==2))
 		p1278_dsc=ml_io_map(DECON_PA+0x4000,0x2000);
 	dpp = ml_io_map(DPP_PA, BLOCK_SIZE);
 	dma = ml_io_map(DMA_PA, BLOCK_SIZE);
@@ -475,6 +475,12 @@ unsigned hakios_p1271462_present_phase(void){
     lck_spin_lock(&psr_lock);unsigned phase=p1462_phase;lck_spin_unlock(&psr_lock);return phase;
 }
 void hakios_p1271462_present_cancelled(void){__atomic_add_fetch(&p1462_cancelled,1,__ATOMIC_RELAXED);}
+bool hakios_p1271463_present_available(void){
+    lck_spin_lock(&psr_lock);
+    bool ok=__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE) &&
+        p1462_phase==0 && !p1278_hold && !p1278_hold_fault && probed>0 && mode==2;
+    lck_spin_unlock(&psr_lock);return ok;
+}
 static bool p1462_closed(void){return (__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)&P1462_CLOSED)!=0;}
 static bool p1462_scan_allowed(void){
     return !p1462_closed() || __atomic_load_n(&p1462_present_owner,__ATOMIC_ACQUIRE)==(uintptr_t)current_thread();

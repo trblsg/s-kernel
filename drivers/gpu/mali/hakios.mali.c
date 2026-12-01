@@ -4250,7 +4250,7 @@ hakios_mali_init(void)
     mali_irq = mali_irq != 0;
     uint32_t rev9=0,rev8=0,rev7=0;
     if(p122_enabled && PE_parse_boot_argn("p1279",&rev9,sizeof(rev9)) && rev9==1 &&
-        PE_parse_boot_argn("p1278",&rev8,sizeof(rev8)) && rev8==1 &&
+        PE_parse_boot_argn("p1278",&rev8,sizeof(rev8)) && (rev8==1 || rev8==2) &&
         PE_parse_boot_argn("p1277",&rev7,sizeof(rev7)) && rev7==1){
         p1279_hash_mode=2;
         p11_profile=true;p11_hash_policy=0;

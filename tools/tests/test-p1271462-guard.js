@@ -21,7 +21,7 @@ const pre=String.raw`
 #define FRAME_COUNT 3
 #define HW_TRIG_MASKED 16
 #define __builtin_arm_dsb(v) ((void)0)
-static int psr_lock,p1278_transition_lock,decon;
+static int psr_lock,p1278_transition_lock,decon,probed=1,mode=2;
 static bool p1278_hold,p1278_hold_fault,valid=true,idle=true;
 static unsigned psr_owner,requested,writes;
 static uint32_t p1278_saved_trigger=0x1001,trig,shadow,frame;

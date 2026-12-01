@@ -226,6 +226,23 @@ extern unsigned hakios_p12713_mfc_probe(void);
 static bool p1277_l2_restored(void){
     return hakios_p545_mfc_restored() && hakios_p545_cam_restored() && hakios_p545_disp_restored();
 }
+/* Called before direct display admission; never stop/retune another
+ * owner from panel_lock. Try the normal admission -> auto order. */
+bool hakios_p1271463_power_idle(void){
+    if(!p1463_repair_boot || !lck_mtx_try_lock(&p1277_admission_lock))return false;
+    if(!lck_mtx_try_lock(&p1277_auto_lock)){
+        lck_mtx_unlock(&p1277_admission_lock);return false;
+    }
+    bool ok=!p1279_auto_pending && !p1277_auto_fault &&
+        !__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE) &&
+        !p1277_l2_request && !p1277_l2_state &&
+        !p12_mfc_request && !p12_mfc_owned &&
+        !hakios_p127_mode() && hakios_p124_ufs_safe() &&
+        p1277_l2_restored() && p1277_auto_legacy_idle();
+    lck_mtx_unlock(&p1277_auto_lock);lck_mtx_unlock(&p1277_admission_lock);
+    return ok;
+}
 static bool p1277_l2_qualified(unsigned m){
     switch(m){
     case P77_L2_MFC:return hakios_p127545_mfc_qualified();

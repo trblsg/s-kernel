@@ -27,7 +27,7 @@ assert(p.includes('p146_applied!=p146_profile')&&p.includes('p144_post_result!=1
 assert(p.includes('p146_applied|=P146_FFC')&&p.includes('p146_applied|=P146_SHORT'));
 assert(p.includes('if((p146_profile&P146_SHORT) && n==2)'));
 const area=between(p,'static bool p1278_full_area(void)','static bool p146_read_pair');
-assert(area.includes('if(dsu)ok=p1278_dsc_decoder() && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset))'));
+assert(area.includes('if(dsu)ok=(p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()) && dsim_send(caset,sizeof(caset)) && dsim_send(paset,sizeof(paset))'));
 assert(area.indexOf('if(dsu)ok=')<area.indexOf('dsim_send(scaler,sizeof(scaler))'));
 assert(area.includes('if(done && dsu)p146_applied|=P146_DSU'));
 assert(power.includes('if(replay && sleepout && (p146_profile&P146_DSU) && !p1278_drain_held(d.frame))replay=false;'));

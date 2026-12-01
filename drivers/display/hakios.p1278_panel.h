@@ -214,5 +214,6 @@ bool hakios_p1271462_finish(bool commands_ok);
 int hakios_p1271462_present_enter(unsigned abi);
 void hakios_p1271462_present_exit(void);
 unsigned hakios_p1271462_present_phase(void);
+bool hakios_p1271463_present_available(void);
 void hakios_p1271462_present_cancelled(void);
 #endif

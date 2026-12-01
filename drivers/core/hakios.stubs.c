@@ -76,6 +76,7 @@ hakios_rtc_boot_time(uint64_t epoch)
 #endif
 
 #ifndef HAKIOS_EXYNOS_CPUFREQ
+bool hakios_p1271463_power_idle(void){return false;}
 bool hakios_p12713_ufs_enter(void);
 void hakios_p12713_ufs_leave(void);
 bool hakios_p12713_ufs_enter(void){return false;}
@@ -300,6 +301,7 @@ bool hakios_p1271462_finish(__unused bool commands_ok){return false;}
 int hakios_p1271462_present_enter(__unused unsigned abi){return 1;}
 void hakios_p1271462_present_exit(void){}
 unsigned hakios_p1271462_present_phase(void){return 0;}
+bool hakios_p1271463_present_available(void){return false;}
 void hakios_p1271462_present_cancelled(void){}
 bool hakios_p545_disp_dpu_quiesce(void){return false;}
 bool hakios_p545_disp_dpu_restore(void){return false;}

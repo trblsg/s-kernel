@@ -304,7 +304,7 @@ static void p1277_admission_exit(bool *held){if(*held)lck_mtx_unlock(&p1277_admi
         if((legacy) && p1277_auto_blocks())return EBUSY; \
     }
 static uint64_t p1277_short_boost,p1277_short_burst;
-static bool p12781_profile,p1279_profile;
+static bool p12781_profile,p1279_profile,p1463_repair_boot;
 static uint64_t p12781_tail_hits,p12781_tail_bypass;
 static uint64_t p12_tail_reason[2][7],p12_tail_decisions[2];
 static uint32_t p12_big_touch,p12_big_frame;
@@ -2177,9 +2177,10 @@ hakios_exynos_cpufreq_gov_start(void)
 	(void)PE_parse_boot_argn("p1277",&rev7_profile,sizeof(rev7_profile));
 	bool rev7_grant=rev7_profile==1 && p124_enabled && p12754_optin();
 	uint32_t rev8_profile=0;
-	p12781_profile=rev7_grant && PE_parse_boot_argn("p1278",&rev8_profile,sizeof(rev8_profile)) && rev8_profile==1;
+	p12781_profile=rev7_grant && PE_parse_boot_argn("p1278",&rev8_profile,sizeof(rev8_profile)) && (rev8_profile==1 || rev8_profile==2);
     uint32_t rev9=0;
     p1279_profile=p12781_profile && PE_parse_boot_argn("p1279",&rev9,sizeof(rev9)) && rev9==1;
+    p1463_repair_boot=p1279_profile && rev8_profile==2;
     __atomic_store_n(&hakios_p127142_burst_enabled,p1279_profile?1u:0u,__ATOMIC_RELEASE);
 	(void)PE_parse_boot_argn("p1277_active",&p1277_active_permission,sizeof(p1277_active_permission));
 	bool rev7_active_boot=p1277_active_permission==1;
@@ -2190,7 +2191,8 @@ hakios_exynos_cpufreq_gov_start(void)
 	p1277_g2_permission=(p1277_g2_permission==1 || rev7_grant) && p124_enabled && p12754_optin();
 	(void)PE_parse_boot_argn("p1277_auto_idle",&p1277_auto_permission,sizeof(p1277_auto_permission));
 	bool rev7_auto_boot=p1277_auto_permission==1;
-	p1277_auto_permission=(rev7_auto_boot || rev7_grant) && p12754_optin() && p1273_gate_enabled();
+	/* Direct display repair isolates experimental Auto Idle, not thermal protection. */
+	p1277_auto_permission=!p1463_repair_boot && (rev7_auto_boot || rev7_grant) && p12754_optin() && p1273_gate_enabled();
 	if (PE_parse_boot_argn("cpufreq_gov_ms", &value, sizeof(value)) && value >= 20 && value <= 200) {
 		window_ms = value;
 	}

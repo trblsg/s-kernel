@@ -91,6 +91,7 @@ static unsigned p141_metal_pacing;
 void hakios_p12714_enable(void){__atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);}
 unsigned hakios_p12714_enabled(void){return __atomic_load_n(&p14_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p12714_stop_claim(void){return __atomic_exchange_n(&p14_stop,1,__ATOMIC_ACQ_REL)==0;}
+unsigned hakios_p1271463_thermal_stopped(void){return __atomic_load_n(&p14_stop,__ATOMIC_ACQUIRE) || __atomic_load_n(&p14_stop_reason,__ATOMIC_ACQUIRE);}
 void hakios_p12714_denied_set(void){__atomic_fetch_add(&p14_refused,1,__ATOMIC_RELAXED);}
 void hakios_p12714_measure(unsigned mhz){__atomic_store_n(&p14_physical_mhz,mhz,__ATOMIC_RELAXED);}
 /* One MAX77705 writer. Packed sequence+temperature; invalid ADC must
@@ -223,3 +224,7 @@ static int p1271462_revision (__unused struct sysctl_oid *o,__unused void *a,__u
     int v=1462;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271462_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271462_revision,"I","Rev14.6.2 identity");
+static int p1271463_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=1463;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271463_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271463_revision,"I","Rev14.6.3 direct display repair identity");
