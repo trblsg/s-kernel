@@ -9,7 +9,7 @@ const collect=cut('static bool p146_rx_collect(','static void p1461_log_id_words
 const rx=cut('#define P1464_RX_FATAL','/* Read twice with exact same bytes');
 const select=cut('static uint32_t p1464_choose_profile(void)','static bool p1462_frame_same');
 const capture=cut('static void p1464_capture_locked(void)','static void p1464_capture_worker');
-const worker=cut('static void p1464_capture_worker','static int p146_profile_sysctl');
+const worker=cut('static void p1464_capture_worker','static int p1465_vendor_probe_sysctl');
 const trace=cut('struct p1464_rx_trace {','static uint32_t p1464_selected');
 const power=cut('static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
 const fresh=cut('static void fresh_worker','int\nhakios_p9_panel_auto_on');
@@ -22,7 +22,11 @@ assert(fresh.includes('p146_applied!=p146_profile'));
 assert(src.includes('if(p1463_direct && result==1')&&src.includes('p1464_host_done=1;p143_review_pending=false;'));
 assert(src.includes('bool clock=(!p1463_direct || (p146_profile&P146_FFC))'));
 assert(src.includes('p1278_mode=2;p146_profile=p1464_choose_profile();'));
-assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){p1464_kick();}'));
+assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){}'));
+assert(src.includes('if(!p1465_vendor_qualified || p146_rx_fenced'));
+assert(!capture.includes('hakios_p1271462_park(')&&!capture.includes('p144_ddic_fenced=true')&&!capture.includes('p1277_panel_wake_uncertain'));
+assert(capture.includes('hakios_p1271465_awake_abort()'));
+assert(src.includes('direct profile12 default; awake vendor BTA disabled unless explicitly requested'));
 const pre=String.raw`
 #include <assert.h>
 #include <stdbool.h>
@@ -55,8 +59,8 @@ typedef void *thread_call_t;
 typedef void *thread_call_param_t;
 enum {P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8};
 static uint32_t p146_rx_reads,p146_rx_ok,p146_rx_reason,p146_rx_stale,p146_rx_discard,p146_rx_irq,p1461_rx_pre,p1461_rx_first,p1462_rx_sub,p1462_rx_n;
-static bool p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p1464_window;
-static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_state,p1464_reason;
+static bool p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p1464_window,p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
+static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_state,p1464_reason,p1465_stage,p1465_probe_requests;
 static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason;
 static bool p146_baseline_attempt,p144_ddic_fenced,gamma_ready;
 static unsigned p1277_panel_wake_uncertain,p146_boot_stable,p146_boot_enable,p144_pll_stable,p144_pll_enable;
@@ -68,7 +72,7 @@ static uint8_t p146_restore_gamma[HA8_CA];
 struct p146_ddic {uint32_t valid;uint8_t status[5],ca[HA8_CA],aor[2],ffc[5];};
 static struct p146_ddic p146_base;
 static uint64_t now,p146_probe_until,irq_at,data_at;
-static bool gate,held,parked,keys_open,hold_fault,prepare_fail,phy_busy,tx_busy,thermal,awake=true,active,cleared,sticky;
+static bool gate,held,keys_open,hold_fault,prepare_fail,abort_ok=true,phy_busy,tx_busy,thermal,awake=true,active,cleared,sticky;
 static unsigned req_len,rn,pos,reads,origins,key_opens,key_closes,reg_reads[256],fail_reg,mode;
 static uint32_t reply[128],flags;
 enum {GOOD,ACK,EMPTY,TRUNCATED,LATE,ECC,MISMATCH,WRONG_ID,NO_IRQ,DUPLICATE,VC_OTHER,OVERRUN,CANCEL};
@@ -131,8 +135,8 @@ bool hakios_p1278_dpu_held_idle(uint32_t frame){return held&&gate&&!hold_fault&&
 bool hakios_p1271462_prepare_awake(void){if(prepare_fail)return false;assert(!gate);gate=true;return true;}
 bool hakios_p1278_dpu_hold_begin(void){assert(gate&&!held);held=true;return true;}
 bool hakios_p1278_dpu_hold_end(void){assert(held&&gate);held=false;return !hold_fault;}
-bool hakios_p1271462_park(uint32_t frame,bool ok){assert(frame==2335&&held&&gate&&!ok);held=false;parked=true;hold_fault=true;return false;}
-void hakios_p1271462_cancel(void){if(!parked){assert(!held);gate=false;}}
+bool hakios_p1271465_awake_abort(void){assert(gate);held=false;hold_fault=false;gate=false;return abort_ok;}
+void hakios_p1271462_cancel(void){assert(!held);gate=false;}
 bool hakios_p1278_dpu_hold_faulted(void){return hold_fault;}
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *d){
  memset(d,0,sizeof(*d));d->path=0xb1;d->end=(2959u<<16)|1439u;d->scaled_size=(2960u<<16)|1440u;d->frame=2335;
@@ -165,8 +169,8 @@ static void thread_call_enter_delayed(thread_call_t t,uint64_t at){assert(t&&at>
 const post=String.raw`
 static void reset(void){
  p146_rx_reads=p146_rx_ok=p146_rx_reason=p146_rx_stale=p146_rx_discard=p146_rx_irq=p1461_rx_pre=p1461_rx_first=p1462_rx_sub=p1462_rx_n=0;
- p146_rx_fenced=p1464_transport_bad=p1464_id_conflict=p1464_window=false;
- p1464_frame=p1464_candidates=p1464_pairs=p1464_mismatches=p1464_last_reg=p1464_last_reason=p1464_last_irq=p1464_state=p1464_reason=p1464_trace_count=0;
+ p146_rx_fenced=p1464_transport_bad=p1464_id_conflict=p1464_window=p1465_vendor_qualified=p1465_direct_disabled=p1465_cleanup_ok=false;
+ p1464_frame=p1464_candidates=p1464_pairs=p1464_mismatches=p1464_last_reg=p1464_last_reason=p1464_last_irq=p1464_reason=p1464_trace_count=p1465_stage=p1465_probe_requests=0;p1464_state=3;
  p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1277_panel_wake_uncertain=0;
  p146_baseline_attempt=p144_ddic_fenced=gamma_ready=false;
  p146_boot_stable=p144_pll_stable=1;p146_boot_enable=p144_pll_enable=0x800000;
@@ -174,40 +178,42 @@ static void reset(void){
  memcpy(live,stock,sizeof(live));memcpy(p146_boot_pll,stock,sizeof(live));
  memset(p146_pre_pll,0,sizeof(live));memset(p146_restore_gamma,0,sizeof(p146_restore_gamma));
  p144_dphy=1;panel_level=70;p146_base_level=-1;panel_id=0x910443;
- gate=held=parked=keys_open=hold_fault=prepare_fail=phy_busy=tx_busy=thermal=active=cleared=sticky=false;awake=true;
+ gate=held=keys_open=hold_fault=prepare_fail=phy_busy=tx_busy=thermal=active=cleared=sticky=false;abort_ok=true;awake=true;
  now=irq_at=data_at=0;p146_probe_until=500000;req_len=rn=pos=reads=origins=key_opens=key_closes=fail_reg=mode=flags=0;
  memset(reg_reads,0,sizeof(reg_reads));memset(p1464_traces,0,sizeof(p1464_traces));
  p1463_direct=true;p1463_attempted=false;p1464_queued=p1464_checks=owner=scheduled=0;plock=0;
 }
-static void auto_run(void){p1464_capture_worker(NULL,NULL);}
+static void manual_run(void){assert(p1464_state==3);p1464_state=0;p1465_probe_requests++;p1464_kick();assert(scheduled==1);p1464_capture_worker(NULL,NULL);}
 int main(void){
- reset();p1464_kick();p1464_kick();assert(scheduled==1);auto_run();
- assert(p1464_state==2&&p146_ready==3&&p1464_choose_profile()==15&&p1464_candidates==8&&p1464_pairs==4&&reads==8&&p1464_trace_count==8);
+ reset();p1464_kick();p1464_kick();assert(scheduled==0&&reads==0&&p1464_choose_profile()==12);
+ manual_run();
+ assert(p1464_state==2&&p1465_cleanup_ok&&p1465_vendor_qualified&&!p1465_direct_disabled&&p146_ready==3&&p1464_choose_profile()==15&&p1464_candidates==8&&p1464_pairs==4&&reads==8&&p1464_trace_count==8);
  assert(p1464_traces[0].reg==4&&p1464_traces[0].n==2&&p1464_traces[0].word[0]==0x1600031c&&p1464_traces[0].word[1]==0x00430491&&p1464_traces[0].irq==0x01100000);
  assert(p1464_traces[4].reg==0xca&&p1464_traces[4].n==10&&p146_restore_gamma[0]==1);
  assert(!gate&&!held&&!keys_open&&!owner&&key_opens==1&&key_closes==1&&origins==7);
- auto_run();assert(reads==8);panel_level=71;assert(p1464_choose_profile()==13);live[3]++;assert(p1464_choose_profile()==12);panel_level=70;assert(p1464_choose_profile()==14);
- reset();fail_reg=0xc5;mode=ACK;auto_run();assert(p146_ready==2&&p1464_choose_profile()==14&&!p146_rx_fenced&&!gate&&!owner);
- reset();fail_reg=REG_GAMMA;mode=ACK;auto_run();assert(p146_ready==1&&p1464_choose_profile()==13&&!p146_rx_fenced&&!gate&&!owner);
- reset();fail_reg=REG_GAMMA;mode=MISMATCH;auto_run();assert(p146_ready==1&&p1464_mismatches==1&&p1464_choose_profile()==13);
- reset();fail_reg=0xc5;mode=EMPTY;auto_run();assert(p146_rx_fenced&&!p1464_transport_bad&&p146_ready==0&&p1464_choose_profile()==12&&reads==3&&key_closes==1&&!owner);
- reset();fail_reg=REG_ID;mode=NO_IRQ;auto_run();assert(p146_rx_fenced&&!p1464_transport_bad&&p1464_last_reason==12&&reads==1&&!key_opens&&!owner);
- reset();fail_reg=REG_ID;mode=WRONG_ID;auto_run();assert(p1464_id_conflict&&reads==1&&!key_opens&&!owner&&!gate);
- reset();fail_reg=0xc5;mode=ECC;auto_run();assert(p1464_state==4&&p1464_transport_bad&&p144_ddic_fenced&&parked&&owner==2&&!key_closes&&reads==3);
- reset();fail_reg=REG_ID;mode=LATE;auto_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1);
- reset();fail_reg=REG_ID;mode=VC_OTHER;auto_run();assert(!p1464_pairs&&p146_rx_fenced&&!p1464_transport_bad&&reads==1&&!owner);
- reset();fail_reg=REG_ID;mode=DUPLICATE;auto_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1);
- reset();fail_reg=REG_ID;mode=TRUNCATED;auto_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1);
- reset();fail_reg=REG_ID;mode=OVERRUN;auto_run();assert(p1464_state==4&&p1464_transport_bad&&parked&&owner==2);
- reset();fail_reg=REG_ID;mode=CANCEL;auto_run();assert(reads==1&&!p1464_pairs&&!keys_open&&!gate&&!owner);
- reset();prepare_fail=true;auto_run();assert(reads==0&&p1464_state==0&&scheduled==1);p1463_attempted=true;auto_run();assert(reads==0);
- reset();sticky=true;auto_run();assert(p1464_transport_bad&&parked&&reads==0);
- reset();active=true;rn=1;reply[0]=0x80808080;auto_run();assert(p1464_transport_bad&&parked&&reads==0&&p146_rx_stale==1);
+ panel_level=71;assert(p1464_choose_profile()==13);live[3]++;assert(p1464_choose_profile()==12);panel_level=70;assert(p1464_choose_profile()==14);
+ reset();fail_reg=0xc5;mode=ACK;manual_run();assert(p146_ready==2&&p1465_vendor_qualified&&p1464_choose_profile()==14&&!p146_rx_fenced&&!gate&&!owner);
+ reset();fail_reg=REG_GAMMA;mode=ACK;manual_run();assert(p146_ready==1&&p1465_vendor_qualified&&p1464_choose_profile()==13&&!p146_rx_fenced&&!gate&&!owner);
+ reset();fail_reg=REG_GAMMA;mode=MISMATCH;manual_run();assert(p146_ready==1&&p1464_mismatches==1&&p1465_vendor_qualified&&p1464_choose_profile()==13);
+ reset();fail_reg=0xc5;mode=EMPTY;manual_run();assert(p146_rx_fenced&&!p1464_transport_bad&&!p1465_direct_disabled&&p146_ready==0&&!p1465_vendor_qualified&&p1464_choose_profile()==12&&reads==3&&key_closes==1&&!owner&&!gate);
+ reset();fail_reg=REG_ID;mode=NO_IRQ;manual_run();assert(p146_rx_fenced&&!p1464_transport_bad&&!p1465_direct_disabled&&p1464_last_reason==12&&reads==1&&!key_opens&&!owner&&!gate);
+ reset();fail_reg=REG_ID;mode=WRONG_ID;manual_run();assert(p1464_id_conflict&&reads==1&&!key_opens&&!owner&&!gate&&!p1465_direct_disabled&&p1464_choose_profile()==12);
+ reset();fail_reg=0xc5;mode=ECC;manual_run();assert(p1464_state==4&&p1464_transport_bad&&p1465_direct_disabled&&!p144_ddic_fenced&&!p1277_panel_wake_uncertain&&!gate&&!held&&!owner&&!key_closes&&reads==3);
+ reset();fail_reg=REG_ID;mode=LATE;manual_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1&&!gate&&!owner);
+ reset();fail_reg=REG_ID;mode=VC_OTHER;manual_run();assert(!p1464_pairs&&p146_rx_fenced&&!p1464_transport_bad&&reads==1&&!owner&&!gate);
+ reset();fail_reg=REG_ID;mode=DUPLICATE;manual_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1&&!gate);
+ reset();fail_reg=REG_ID;mode=TRUNCATED;manual_run();assert(!p1464_pairs&&p146_rx_fenced&&reads==1&&!gate);
+ reset();fail_reg=REG_ID;mode=OVERRUN;manual_run();assert(p1464_state==4&&p1464_transport_bad&&p1465_direct_disabled&&!gate&&!held&&!owner);
+ reset();fail_reg=REG_ID;mode=CANCEL;manual_run();assert(reads==1&&!p1464_pairs&&!keys_open&&!gate&&!owner);
+ reset();prepare_fail=true;p1464_state=0;p1464_capture_worker(NULL,NULL);assert(reads==0&&p1464_state==3&&!gate&&!owner);
+ reset();sticky=true;manual_run();assert(p1464_transport_bad&&p1465_direct_disabled&&!gate&&!held&&!owner&&reads==0);
+ reset();active=true;rn=1;reply[0]=0x80808080;manual_run();assert(p1464_transport_bad&&p1465_direct_disabled&&!gate&&!owner&&reads==0&&p146_rx_stale==1);
+ reset();abort_ok=false;manual_run();assert(p1465_direct_disabled&&p1464_transport_bad&&!gate&&!held&&!owner&&!p144_ddic_fenced&&!p1277_panel_wake_uncertain);
  uint8_t out[3]={0xa5,0xa5,0xa5};uint32_t w[]={0x1600031c,0x00430491,0x00c0c002,8};
  assert(!p1464_parse_dcs(w,4,out,3)&&out[0]==0x91&&out[2]==0x43);
  w[2]=0x04840002;out[0]=0xa5;assert(p1464_parse_dcs(w,4,out,3)==1&&out[0]==0xa5);
  w[2]=8;w[3]=8;assert(p1464_parse_dcs(w,4,out,3)==4);
- puts("Rev1464 actual automatic capture/RX/profile mock: real BTA-only ID, synthetic vendor pairs, 12-15 selection, ACK/late/stale/ECC/overflow/cancellation and no-repeat owner gates PASS");
+ puts("Rev1465 explicit-only vendor RX: default profile12/no auto BTA, safe awake cleanup, optional 13-15 qualification and unsafe diagnostic isolation PASS");
  return 0;
 }
 `;

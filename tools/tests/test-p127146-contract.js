@@ -17,8 +17,8 @@ const probe=between(p,'static unsigned p146_probe_locked','static bool p146_prof
 assert(probe.includes('p146_read_pair(0x04,id,3)')&&probe.includes('p146_vendor_pair(0xc5,v->ffc,5)'));
 assert(probe.includes('p146_ffc_bytes(v->ffc)')&&probe.includes('p146_live_ffc_ok(p146_boot_stable,p146_boot_enable,p146_boot_pll,pll,true)'));
 assert(probe.includes('p146_aor_for_level(panel_level)')&&probe.includes('!gamma_ready'));
-assert(probe.includes('hakios_p1278_dpu_hold_end()')&&probe.includes('p1278_drain_held(d.frame)'));
-assert(probe.includes('p146_probe_until=deadline_us(500000)')&&probe.includes('p144_ddic_fenced=true'));
+assert(probe.includes('hakios_p1271465_awake_abort()')&&probe.includes('p1278_drain_held(d.frame)'));
+assert(probe.includes('p146_probe_until=deadline_us(500000)')&&probe.includes('p146_rx_fenced=true')&&!probe.includes('p144_ddic_fenced=true'));
 const power=between(p,'static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
 assert(!power.includes('p146_probe_locked')&&!power.includes('p146_vendor_pair'));
 assert(power.indexOf('!p146_profile_valid()')<power.indexOf('bool first=dsim_send(key'));
@@ -37,4 +37,4 @@ assert(p.includes('p146_host_snapshot(1)')&&p.includes('p146_host_snapshot(5)')&
 assert(p.includes('gamma_ready = mode >= 2 && have_id && p1278_panel_id_ok(panel_id) && match>=0'));
 assert(h.includes('if(ended || got)return 4')&&h.includes('if(size!=len || (size+3)/4>n-i)return 3'));
 assert(r('drivers/power/hakios.thermal_provider.c').includes('p127146_revision'));
-console.log('Rev14.6 RX boundaries, qualified CA/FFC, isolated short packets, one-shot probe/review and read-only host trace source contracts PASS');
+console.log('Rev14.6/14.6.5 RX boundaries, qualified CA/FFC, safe awake cleanup, isolated short packets and host trace source contracts PASS');

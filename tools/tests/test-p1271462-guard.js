@@ -19,10 +19,12 @@ const pre=String.raw`
 #define TRIG_CONTROL 1
 #define SHADOW_REQ 2
 #define FRAME_COUNT 3
+#define HW_TRIG_EN 1
 #define HW_TRIG_MASKED 16
+#define SW_TRIG_EN 256
 #define __builtin_arm_dsb(v) ((void)0)
 static int psr_lock,p1278_transition_lock,decon,probed=1,mode=2;
-static bool p1278_hold,p1278_hold_fault,valid=true,idle=true;
+static bool p1278_hold,p1278_hold_fault,p145_quiet_wait,valid=true,idle=true;
 static unsigned psr_owner,requested,writes;
 static uint32_t p1278_saved_trigger=0x1001,trig,shadow,frame;
 static uint64_t now;
@@ -74,7 +76,8 @@ const post=String.raw`
 static void reset(){
  p1462_gate=p1462_phase=p1462_epoch=p1462_refusal=p1462_parks=p1462_adopts=p1462_releases=p1462_samples=p1462_violations=p1462_deferred=p1462_cancelled=0;
  p1462_present_seen=false;p1464_present_notified=false;present_hints=0;p1462_present_owner=0;psr_lock=p1278_transition_lock=0;
- p1278_hold=p1278_hold_fault=false;valid=idle=true;psr_owner=requested=writes=0;me=1;now=0;sleep_hook=nullptr;
+ p1278_hold=p1278_hold_fault=p145_quiet_wait=false;valid=idle=true;psr_owner=requested=writes=0;me=1;now=0;sleep_hook=nullptr;
+ p1465_awake_aborts=p1465_awake_abort_faults=0;
  trig=p1278_saved_trigger;shadow=0;frame=4300;
 }
 static void seen(){ {P1462PresentLease l;assert(l.allowed()&&p1462_scan_allowed());}assert(p1462_gate==0&&present_hints==1);}
@@ -88,6 +91,13 @@ int main(){
  reset();seen();assert(hakios_p1271462_present_enter(1462));assert(!hakios_p1271462_prepare()&&p1462_gate==1&&p1462_refusal==1);hakios_p1271462_present_exit();
  reset();seen();assert(hakios_p1271462_present_enter(1462));sleep_hook=[](){requested=1;sleep_hook=nullptr;};assert(!hakios_p1271462_prepare()&&p1462_gate==1);hakios_p1271462_present_exit();
  reset();seen();requested=1;assert(hakios_p1271462_prepare_awake()&&p1462_phase==1&&p1462_epoch==0);hakios_p1271462_cancel();assert(p1462_gate==0&&p1462_phase==0);
+ reset();seen();requested=1;assert(hakios_p1271462_prepare_awake());held();p1278_hold_fault=true;p145_quiet_wait=true;
+ assert(hakios_p1271465_awake_abort()&&p1462_gate==0&&p1462_phase==0&&!p1278_hold&&!p1278_hold_fault&&!p1278_transition_lock&&trig==p1278_saved_trigger&&writes==1&&p1465_awake_aborts==1&&!p1465_awake_abort_faults);
+ reset();seen();requested=1;assert(hakios_p1271462_prepare_awake());p1278_hold_fault=true;
+ assert(hakios_p1271465_awake_abort()&&p1462_gate==0&&p1462_phase==0&&!p1278_hold_fault&&!p1278_transition_lock&&writes==0&&p1465_awake_aborts==1);
+ reset();seen();requested=1;assert(hakios_p1271462_prepare_awake());trig=p1278_saved_trigger|SW_TRIG_EN;
+ assert(!hakios_p1271465_awake_abort()&&p1462_gate==0&&p1462_phase==0&&!p1278_hold_fault&&!p1278_transition_lock&&p1465_awake_abort_faults==1);
+
  reset();parked();for(unsigned i=0;i<60;i++){IOSleep(1000);lck_spin_lock(&psr_lock);assert(p1462_witness_locked());lck_spin_unlock(&psr_lock);P1462PresentLease l;assert(!l.allowed());}
  assert(now==60000&&writes==0&&!p1278_transition_lock&&frame==4300&&trig==0x1011);
  MiniIOSurface surface={2,2};Queue q;q.fSwapSurfaces[0][0]=&surface;q.once();assert(q.marked==17&&q.fSwapsWaiting==0&&q.fStatLost==1&&surface.refs==1&&surface.use==1&&p1462_cancelled==1);
@@ -100,7 +110,7 @@ int main(){
  reset();parked();assert(hakios_p1271462_adopt());assert(!hakios_p1271462_finish(false)&&p1462_phase==4&&p1462_gate==P1462_CLOSED&&!p1278_transition_lock&&writes==0);
  reset();seen();assert(hakios_p1271462_prepare());held();assert(!hakios_p1271462_park(frame,false)&&p1462_phase==4&&!p1278_transition_lock&&writes==0);
  reset();parked();p1278_transition_lock=1;assert(!hakios_p1271462_adopt()&&p1462_phase==4&&p1462_refusal==6&&writes==0);
- puts("Rev1462 actual gate/guard + native lease/cancel: admission race, 60s OFF, 125ms restore, retained refs, cancellations, shadow/frame/trigger/busy faults PASS (mock)");
+ puts("Rev1462/1465 actual gate/guard + safe awake abort: admission race, awake failure reopens scanout, deep faults stay fail-closed PASS (mock)");
  return 0;
 }
 `;

@@ -243,6 +243,7 @@ bool hakios_p1278_dpu_held_idle(uint32_t frame);
 bool hakios_p1278_dpu_hold_faulted(void);
 bool hakios_p1271462_prepare(void);
 bool hakios_p1271462_prepare_awake(void);
+bool hakios_p1271465_awake_abort(void);
 void hakios_p1271462_cancel(void);
 bool hakios_p1271462_park(uint32_t frame,bool commands_ok);
 bool hakios_p1271462_adopt(void);

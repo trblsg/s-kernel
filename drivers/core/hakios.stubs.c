@@ -295,6 +295,7 @@ bool hakios_p1278_dpu_held_idle(__unused uint32_t frame){return false;}
 bool hakios_p1278_dpu_hold_faulted(void){return false;}
 bool hakios_p1271462_prepare(void){return false;}
 bool hakios_p1271462_prepare_awake(void){return false;}
+bool hakios_p1271465_awake_abort(void){return false;}
 void hakios_p1271462_cancel(void){}
 bool hakios_p1271462_park(__unused uint32_t frame,__unused bool commands_ok){return false;}
 bool hakios_p1271462_adopt(void){return false;}

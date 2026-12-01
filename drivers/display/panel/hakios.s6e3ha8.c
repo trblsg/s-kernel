@@ -197,6 +197,8 @@ static struct p1464_rx_trace p1464_traces[8];
 static uint32_t p1464_trace_count;
 static uint32_t p1464_selected,p1464_dropped,p1464_host_done;
 static bool p1464_transport_bad,p1464_id_conflict,p1464_window;
+static bool p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
+static uint32_t p1465_stage,p1465_probe_requests;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
@@ -766,11 +768,7 @@ panel_set_impl(int level,bool locked)
 	return ok ? 0 : EIO;
 }
 
-static int panel_set(int level){
-    int error=panel_set_impl(level,false);
-    if(!error)p1464_kick();
-    return error;
-}
+static int panel_set(int level){return panel_set_impl(level,false);}
 
 static int
 panel_sysctl_brightness(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
@@ -1284,7 +1282,7 @@ static unsigned p146_probe_locked(unsigned phase,unsigned scope){
         /* If link ownership is uncertain, do not issue more packets.
          * A key-close failure is fenced, never retried blindly. */
         bool closed=p1278_fifo_idle() && p1278_phy_drained(rd(0x1c)) && panel_keys(false);
-        if(!keys || !closed || !origin_ok){reason=4;if(!closed || !origin_ok)p144_ddic_fenced=true;goto release;}
+        if(!keys || !closed || !origin_ok){reason=4;if(!closed || !origin_ok)p146_rx_fenced=true;goto release;}
     }
     (void)p144_clock_witness();
     if(phase==1 && !p146_rx_fenced && clk &&
@@ -1300,11 +1298,9 @@ static unsigned p146_probe_locked(unsigned phase,unsigned scope){
     }
     if(p146_rx_fenced)reason=5;
 release:
-    if(captured && !p1278_drain_held(d.frame) && !reason)reason=6;
-    if(!hakios_p1278_dpu_hold_end()){reason=7;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
+    if(captured && !p1278_drain_held(d.frame) && !reason){reason=6;p146_rx_fenced=true;}
 done:
-    if(admission_closed)hakios_p1271462_cancel();
-    if(hakios_p1278_dpu_hold_faulted()){reason=7;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
+    if(admission_closed && !hakios_p1271465_awake_abort()){reason=7;p146_rx_fenced=true;}
     if(hakios_display_requested_on()!=1 && !reason)reason=8;
     if(mach_absolute_time()>=p146_probe_until && !reason)reason=9;
     if(reason && phase==1)p146_ready=0;
@@ -1327,7 +1323,10 @@ static bool p146_profile_valid(void){
  * after an awake brightness change or a changed PLL tuple. */
 static uint32_t p1464_choose_profile(void){
     uint32_t profile=P146_DSU|P146_SHORT;
-    if(p146_rx_fenced || p1464_transport_bad || p1464_id_conflict)return profile;
+    /* Rev14.6.5 default direct repair is deliberately profile12.
+     * Optional vendor state can extend it only after an explicit awake
+     * probe completed with a restored presenter/DPU lifecycle. */
+    if(!p1465_vendor_qualified || p146_rx_fenced || p1464_transport_bad || p1464_id_conflict)return profile;
     if((p146_ready&P146_CA) && !gamma_ready && panel_level==p146_base_level)profile|=P146_CA;
     if((p146_ready&P146_FFC) && p144_dphy){
         (void)p144_clock_witness();
@@ -1793,7 +1792,9 @@ hakios_s6e3ha8_power(bool on)
         unsigned why=0;
         if(!p1278_panel_id_ok(panel_id) || p1462_id_source!=1 || !panel_write || panel_level<0)why=1;
         else if(hakios_p1271463_thermal_stopped())why=2;
-        else if(p1464_transport_bad || p1464_id_conflict)why=7;
+        else if(p1465_direct_disabled)why=7;
+        else if(__atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
+                __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==1)why=8;
         else if(!hakios_p1271463_power_idle() || hakios_p1271462_present_phase()!=0 ||
                 !hakios_p1271463_present_available())why=3;
         else if(__atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
@@ -1803,13 +1804,11 @@ hakios_s6e3ha8_power(bool on)
             say("p1271463: direct OFF deferred reason=%u (no DCS)\n",why);
             lck_mtx_unlock(panel_lock);return ENODEV;
         }
-        if(__atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0)
-            __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
         p1278_mode=2;p146_profile=p1464_choose_profile();
         p1464_selected=p146_profile;
         __atomic_store_n(&p1463_attempted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&p1277_panel_request,1,__ATOMIC_RELEASE);
-        say("p1271463: direct combined repair admitted id=%06x profile=%u\n",panel_id,p146_profile);
+        say("p1271465: direct repair admitted id=%06x profile=%u vendor_qualified=%u\n",panel_id,p146_profile,p1465_vendor_qualified);
     }
 	/* Delay activation until an actual OFF request after panel init.
 	 * No early-boot DCS writes, no fake display event. */
@@ -2139,22 +2138,26 @@ static bool p146_awake_idle(void){
  * there is never another automatic capture in this boot. */
 static void p1464_capture_locked(void){
     struct p1278_dpu_state d={0};struct p1278_link_state l={0};
-    uint8_t id[3];unsigned reason=0;bool gate=false,held=false,keys=false;
+    uint8_t id[3];unsigned reason=0;bool gate=false,keys=false;
     p146_probe_seq++;p146_probe_scope=P146_FFC|P146_CA;
     p146_baseline_attempt=true;p146_ready=0;p146_base_level=-1;
+    p1465_vendor_qualified=false;p1465_cleanup_ok=false;p1465_stage=1;
     p146_base=(struct p146_ddic){0};
     gate=hakios_p1271462_prepare_awake();
-    if(!gate || hakios_display_requested_on()!=1 ||
-       !(held=hakios_p1278_dpu_hold_begin())){reason=1;goto done;}
+    if(!gate || hakios_display_requested_on()!=1){reason=1;goto done;}
+    p1465_stage=2;
+    if(!hakios_p1278_dpu_hold_begin()){reason=1;goto done;}
+    p1465_stage=3;
     p1278_link_capture(&l);
     if(!hakios_p1278_dpu_capture(&d) || p1278_admission(true,&l,&d) ||
        !p1278_drain_held(d.frame)){reason=2;goto release;}
-    p1464_frame=d.frame;p1464_window=true;
+    p1464_frame=d.frame;p1464_window=true;p1465_stage=4;
     p146_probe_until=deadline_us(500000);
     (void)p144_clock_witness();
     uint32_t pll[5];for(unsigned i=0;i<5;i++)pll[i]=p144_pll[i];
     bool clk=p144_dphy && (p144_pll_stable&1u) && (p144_pll_enable&(1u<<23));
     if(!p1464_pair(REG_ID,id,3,false)){reason=3;goto release;}
+    p1465_stage=5;
     if((((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2])!=panel_id){
         p1464_id_conflict=true;reason=3;goto release;
     }
@@ -2162,6 +2165,7 @@ static void p1464_capture_locked(void){
     if(!p1464_continue()){reason=8;goto release;}
     keys=panel_keys(true);
     if(!keys){reason=4;goto close_keys;}
+    p1465_stage=6;
     /* C5 first, then CA/B1. Unsupported clean ACK does not by itself
      * poison other reads. No additional read after a transport fence. */
     if(p1464_pair(0xc5,p146_base.ffc,5,true))p146_base.valid|=1u<<7;
@@ -2197,69 +2201,86 @@ release:
     if(p1464_window && !p1464_transport_bad &&
        (!p1464_boundary() || !p1278_drain_held(d.frame)))p1464_transport_bad=true;
     p1464_window=false;
-    if(held){
-        if(p1464_transport_bad){
-            /* A failed awake transport uses the existing fail-closed
-             * parked-owner path; it does NOT claim the panel is asleep. */
-            (void)hakios_p1271462_park(d.frame,false);
-            p144_ddic_fenced=true;
-            __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
-            reason=7;
-        }else if(!hakios_p1278_dpu_hold_end()){
-            p1464_transport_bad=true;reason=7;
-            __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
-        }
-    }
 done:
-    if(gate)hakios_p1271462_cancel();
-    if(hakios_p1278_dpu_hold_faulted()){
-        p1464_transport_bad=true;p144_ddic_fenced=true;reason=7;
-        __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
+    /* This was an awake optional read: regardless of RX outcome, unwind
+     * its temporary DPU/presenter ownership instead of parking the Deep
+     * Sleep guard. RX fencing may reject future BTA but must not freeze
+     * scanout, brightness, or normal power requests. */
+    p1465_stage=7;
+    p1465_cleanup_ok=!gate || hakios_p1271465_awake_abort();
+    if(!p1465_cleanup_ok){p1464_transport_bad=true;if(!reason)reason=7;}
+    if(p1464_transport_bad){
+        p146_rx_fenced=true;p146_ready=0;p1465_direct_disabled=true;
     }
     if(reason || p1464_id_conflict || hakios_display_requested_on()!=1)p146_ready=0;
-    p146_probe_reason=p1464_reason=reason;
+    p1465_vendor_qualified=p1465_cleanup_ok && !p1464_transport_bad &&
+        !p1464_id_conflict && !p146_rx_fenced;
+    p146_probe_reason=p1464_reason=reason;p1465_stage=8;
     __atomic_store_n(&p1464_state,p1464_transport_bad?4u:2u,__ATOMIC_RELEASE);
-    say("p1271464-capture: reason=%u ready=%x valid=%x candidates=%u pairs=%u mismatch=%u conflict=%u unsafe=%u level=%d\n",
-        reason,p146_ready,p146_base.valid,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_id_conflict,p1464_transport_bad,p146_base_level);
+    say("p1271465-probe: reason=%u ready=%x valid=%x candidates=%u pairs=%u mismatch=%u conflict=%u unsafe=%u cleanup=%u qualified=%u disabled=%u level=%d\n",
+        reason,p146_ready,p146_base.valid,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_id_conflict,p1464_transport_bad,p1465_cleanup_ok,p1465_vendor_qualified,p1465_direct_disabled,p146_base_level);
 }
 static void p1464_capture_worker(thread_call_param_t a __unused,thread_call_param_t b __unused){
-    /* A failed DISP scope must not strand the queue bit. No MMIO work
-     * is attempted before acquiring the same stock scope as other panel code. */
+    /* Rev14.6.5: explicit one-shot only. Never poll the Home Screen in
+     * the background and never let optional BTA block the main profile12
+     * repair path. */
     __atomic_store_n(&p1464_queued,0,__ATOMIC_RELEASE);
     P545_DISP_GUARD_VOID(true);
     lck_mtx_lock(panel_lock);
-    if(!p1463_direct || p1463_attempted || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=0){
+    if(!p1463_direct || p1463_attempted || p1465_direct_disabled ||
+       __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=0){
         lck_mtx_unlock(panel_lock);return;
     }
+    bool claimed=false;
     if(p146_awake_idle() && !p146_rx_fenced && !hakios_p1271463_thermal_stopped() &&
        hakios_p1271463_present_available() && hakios_p1271463_power_idle() &&
-       hakios_p12711_pilot_claim(2)){
+       (claimed=hakios_p12711_pilot_claim(2))){
         __atomic_store_n(&p1464_state,1,__ATOMIC_RELEASE);
         p1464_capture_locked();
-        if(!p1464_transport_bad && !p1277_panel_wake_uncertain && !p144_ddic_fenced)
-            hakios_p12711_pilot_release(2);
+        if(claimed)hakios_p12711_pilot_release(2);
         lck_mtx_unlock(panel_lock);return;
     }
-    /* A slow boot may not have a native presenter within this initial
-     * 30-second readiness window. Do not permanently skip; later normal
-     * brightness or the first native present event may kick once again.
-     * No continuous polling after the bounded readiness budget. */
-    bool again=++p1464_checks<60;
+    p1464_reason=13;p1465_stage=0;
+    __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
     lck_mtx_unlock(panel_lock);
-    if(again)p1464_kick();
 }
 static void p1464_kick(void){
     thread_call_t call=__atomic_load_n(&p1464_capture_call,__ATOMIC_ACQUIRE);
     if(!call || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=0)return;
     uint32_t empty=0;
     if(!__atomic_compare_exchange_n(&p1464_queued,&empty,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
-    uint64_t t;clock_interval_to_deadline(500,NSEC_PER_MSEC,&t);
+    uint64_t t;clock_interval_to_deadline(10,NSEC_PER_MSEC,&t);
     thread_call_enter_delayed(call,t);
 }
-/* The first completed native presenter can arrive well after boot.
- * This hint only queues work; it performs no MMIO or panel locking. */
+/* Retained ABI for the XNU/DPU hint. Rev14.6.5 deliberately does not
+ * start vendor BTA from presentation or brightness activity. */
 void hakios_p1271464_present_hint(void);
-void hakios_p1271464_present_hint(void){p1464_kick();}
+void hakios_p1271464_present_hint(void){}
+
+/* Explicit optional vendor qualification. This never participates in
+ * the default p1278=2 path. One request per boot, before direct OFF. */
+static int p1465_vendor_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=1)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct || !p1464_capture_call)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(p1463_attempted || p1465_direct_disabled || p146_rx_fenced ||
+       p146_probe_seq || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=3 ||
+       !p146_awake_idle() || hakios_p1271463_thermal_stopped() ||
+       !hakios_p1271463_present_available() || !hakios_p1271463_power_idle() ||
+       __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0){
+        lck_mtx_unlock(panel_lock);return EBUSY;
+    }
+    p1465_probe_requests++;p1464_reason=0;p1465_stage=0;
+    __atomic_store_n(&p1464_state,0,__ATOMIC_RELEASE);
+    lck_mtx_unlock(panel_lock);
+    p1464_kick();
+    return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_vendor_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_vendor_probe_sysctl,"I","Rev14.6.5 explicit optional awake C5/CA/B1 qualification");
+
 static int p146_profile_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p146_profile,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
@@ -2349,6 +2370,15 @@ static int p1464_stats(__unused struct sysctl_oid *o,__unused void *a,__unused i
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271464_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1464_stats,"A","Rev14.6.4 automatic awake qualification and guarded recovery");
+static int p1465_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[448];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 direct=%u attempted=%u disabled=%u vendor_qualified=%u probe_requests=%u stage=%u cleanup=%u state=%u rx_fenced=%u unsafe=%u conflict=%u ready=%u selected=%u dropped=%u profile=%u applied=%u brightness_blocked=%u host_done=%u",
+        p1463_direct,p1463_attempted,p1465_direct_disabled,p1465_vendor_qualified,p1465_probe_requests,p1465_stage,p1465_cleanup_ok,
+        __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE),p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p146_ready,p1464_selected,p1464_dropped,p146_profile,p146_applied,p1463_brightness_blocked,p1464_host_done);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_stats,"A","Rev14.6.5 profile12 default and explicit awake vendor probe lifecycle");
 static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2448,10 +2478,12 @@ hakios_s6e3ha8_init(void)
     p1279_panel=p1278_permission && PE_parse_boot_argn("p1279",&rev9_panel,sizeof(rev9_panel)) && rev9_panel==1;
     p1463_direct=p1279_panel && rev8_profile==2 && p1462_boot_calibration_skipped;
     if(p1463_direct){
-        say("p1271464: direct recovery, optional automatic awake qualification; no host review prerequisite\n");
+        /* Default direct path is profile12 and performs no awake BTA.
+         * Allocate the optional worker only for an explicit sysctl request. */
+        say("p1271465: direct profile12 default; awake vendor BTA disabled unless explicitly requested\n");
         thread_call_t call=thread_call_allocate(p1464_capture_worker,NULL);
         __atomic_store_n(&p1464_capture_call,call,__ATOMIC_RELEASE);
-        if(call)p1464_kick();else __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);
     }
     if(p1278_permission)rev7_panel_boot=false;
 	__atomic_store_n(&p1277_panel_request,rev7_panel_boot && p1277_panel_permission,__ATOMIC_RELEASE);

@@ -525,6 +525,59 @@ void hakios_p1271462_cancel(void){
     else if(p1462_phase==1){p1462_phase=4;p1462_refusal=7;}
     lck_spin_unlock(&psr_lock);
 }
+/* Rev14.6.5: an awake vendor diagnostic is not a sleeping panel.
+ * It may close presenter admission and temporarily mask HW trigger, but
+ * every failure before DCS28/10 must return normal scanout.  Never turn
+ * an optional awake read failure into the persistent Deep-Sleep phase4.
+ *
+ * The caller entered with phase1 while the display request is ON and no
+ * prior hold fault (present_available checked that).  If hold_begin got
+ * far enough to own the transition mutex, restore the exact saved trigger.
+ * If it failed before ownership, briefly serialize and accept an already
+ * normal unmasked HW trigger.  Unknown trigger state is reported but the
+ * presenter gate is still reopened: the diagnostic must not deadlock iOS.
+ */
+static unsigned p1465_awake_aborts,p1465_awake_abort_faults;
+bool hakios_p1271465_awake_abort(void){
+    bool owned=false,lock=false,ok=true;
+    uint64_t until=0;
+    lck_spin_lock(&psr_lock);
+    if(p1462_phase!=1){lck_spin_unlock(&psr_lock);return false;}
+    owned=p1278_hold;
+    lck_spin_unlock(&psr_lock);
+
+    if(!owned){
+        clock_interval_to_deadline(40,NSEC_PER_MSEC,&until);
+        while(!(lock=lck_mtx_try_lock(&p1278_transition_lock))){
+            if(mach_absolute_time()>=until){ok=false;break;}
+            IOSleep(1);
+        }
+    }
+
+    lck_spin_lock(&psr_lock);
+    if(p1462_phase!=1)ok=false;
+    uint32_t trig=rd(decon,TRIG_CONTROL);
+    if(ok && trig==(p1278_saved_trigger|HW_TRIG_MASKED)){
+        wr(decon,TRIG_CONTROL,p1278_saved_trigger);__builtin_arm_dsb(15);
+        trig=rd(decon,TRIG_CONTROL);
+    }
+    bool normal=(trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))==HW_TRIG_EN;
+    ok=ok && normal;
+    p1278_hold=false;
+    /* Any hold_fault observed here belongs to this awake phase1 attempt:
+     * no Sleep-In command has been admitted yet. Keep RX/DDIC diagnostic
+     * fencing separate from the DPU trigger lifecycle. */
+    __atomic_store_n(&p1278_hold_fault,false,__ATOMIC_RELEASE);
+    p145_quiet_wait=false;
+    p1462_refusal=ok?0:8;
+    p1462_open_locked();
+    p1465_awake_aborts++;
+    if(!ok)p1465_awake_abort_faults++;
+    lck_spin_unlock(&psr_lock);
+
+    if(owned || lock)lck_mtx_unlock(&p1278_transition_lock);
+    return ok;
+}
 static void p1278_transition_exit(bool *held){if(*held)lck_mtx_unlock(&p1278_transition_lock);}
 static void plane_off(void);
 static void psr_tick(thread_call_param_t,thread_call_param_t);
@@ -820,8 +873,8 @@ bool hakios_p1271462_finish(bool commands_ok){
 SYSCTL_DECL(_kern_hakios);
 static int p1462_guard_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[480];lck_spin_lock(&psr_lock);
-    snprintf(out,sizeof(out),"version=1 phase=%u gate=%x epoch=%u parks=%u adopts=%u releases=%u samples=%u violations=%u reason=%u start_frame=%u end_frame=%u start_shadow=%x end_shadow=%x start_trig=%x end_trig=%x deferred=%u cancelled=%u seen=%u sleep_ms=%llu",
-      p1462_phase,__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE),p1462_epoch,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_refusal,p1462_start_frame,p1462_end_frame,p1462_start_shadow,p1462_end_shadow,p1462_start_trig,p1462_end_trig,__atomic_load_n(&p1462_deferred,__ATOMIC_RELAXED),__atomic_load_n(&p1462_cancelled,__ATOMIC_RELAXED),__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE),(unsigned long long)p1462_sleep_ms);
+    snprintf(out,sizeof(out),"version=1 phase=%u gate=%x epoch=%u parks=%u adopts=%u releases=%u samples=%u violations=%u reason=%u start_frame=%u end_frame=%u start_shadow=%x end_shadow=%x start_trig=%x end_trig=%x deferred=%u cancelled=%u seen=%u sleep_ms=%llu awake_aborts=%u awake_abort_faults=%u",
+      p1462_phase,__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE),p1462_epoch,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_refusal,p1462_start_frame,p1462_end_frame,p1462_start_shadow,p1462_end_shadow,p1462_start_trig,p1462_end_trig,__atomic_load_n(&p1462_deferred,__ATOMIC_RELAXED),__atomic_load_n(&p1462_cancelled,__ATOMIC_RELAXED),__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE),(unsigned long long)p1462_sleep_ms,p1465_awake_aborts,p1465_awake_abort_faults);
     lck_spin_unlock(&psr_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271462_guard_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1462_guard_stats,"A","Rev14.6.2 retained sleep trigger ownership");
