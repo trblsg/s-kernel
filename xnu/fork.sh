@@ -36,6 +36,10 @@ fork_checkout() {
 		python3 "$HERE/p124-gic-observer.py" osfmk/arm64/gic_v3_irq.c || return 1
 		python3 "$HERE/p1241-timer-observer.py" osfmk/arm/arm_timer.c osfmk/arm/rtclock.c || return 1
 		python3 "$HERE/p125-timer-observer.py" . || return 1
+		if [ "$branch" = s9/p1271462-sleep-guard ]; then
+			grep -Fq 'hakios_p1271462_xnu_api(void){return 1462;}' iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
+			grep -Fq 'P1462PresentLease lease;' iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
+		fi
 		node "$HERE/p12714-vsync.mjs" iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

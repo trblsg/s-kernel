@@ -86,6 +86,7 @@ static inline unsigned hakios_p127_mode(void){return 0;}
 static inline void hakios_p127_metric(unsigned group,unsigned index,uint64_t value){(void)group;(void)index;(void)value;}
 #endif
 #include <kern/thread_call.h>
+#include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
@@ -443,6 +444,75 @@ static LCK_MTX_DECLARE(p1278_transition_lock,&psr_group);
 static bool p1278_hold,p1278_hold_fault;
 static uint32_t p1278_saved_trigger;
 static bool p145_quiet_wait; /* psr_lock; do not remask while awaiting real TE */
+/* Bit31 closes admission; low bit is a whole presenter transaction lease.
+ * CAS makes closure vs entry atomic. No sleep-held transition mutex. */
+#define P1462_CLOSED (1u<<31)
+#if __has_include(<kern/hakios_p125.h>)
+extern int hakios_display_requested_on(void);
+#endif
+static uint32_t p1462_gate,p1462_phase,p1462_epoch,p1462_start_frame,p1462_end_frame,p1462_start_shadow,p1462_end_shadow,p1462_start_trig,p1462_end_trig;
+static bool p1462_present_seen;
+static uint64_t p1462_park_at,p1462_sleep_ms;
+static uint32_t p1462_refusal,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_deferred,p1462_cancelled;
+static uintptr_t p1462_present_owner;
+int hakios_p1271462_present_enter(unsigned abi);
+void hakios_p1271462_present_exit(void);
+int hakios_p1271462_present_enter(unsigned abi){
+    if(abi!=1462)return 0;
+    uint32_t v=0;
+    if(!__atomic_compare_exchange_n(&p1462_gate,&v,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+        __atomic_add_fetch(&p1462_deferred,1,__ATOMIC_RELAXED);return 0;
+    }
+    __atomic_store_n(&p1462_present_owner,(uintptr_t)current_thread(),__ATOMIC_RELEASE);
+    __atomic_store_n(&p1462_present_seen,true,__ATOMIC_RELEASE);
+    return 1;
+}
+void hakios_p1271462_present_exit(void){
+    __atomic_store_n(&p1462_present_owner,0,__ATOMIC_RELEASE);
+    __atomic_fetch_sub(&p1462_gate,1,__ATOMIC_RELEASE);
+}
+unsigned hakios_p1271462_present_phase(void){
+    lck_spin_lock(&psr_lock);unsigned phase=p1462_phase;lck_spin_unlock(&psr_lock);return phase;
+}
+void hakios_p1271462_present_cancelled(void){__atomic_add_fetch(&p1462_cancelled,1,__ATOMIC_RELAXED);}
+static bool p1462_closed(void){return (__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)&P1462_CLOSED)!=0;}
+static bool p1462_scan_allowed(void){
+    return !p1462_closed() || __atomic_load_n(&p1462_present_owner,__ATOMIC_ACQUIRE)==(uintptr_t)current_thread();
+}
+static void p1462_open_locked(void){
+    p1462_phase=0;
+    __atomic_fetch_and(&p1462_gate,~P1462_CLOSED,__ATOMIC_RELEASE);
+}
+static bool p1462_prepare_for(bool off){
+    if(!__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE))return false;
+    if(__atomic_fetch_or(&p1462_gate,P1462_CLOSED,__ATOMIC_ACQ_REL)&P1462_CLOSED)return false;
+    lck_spin_lock(&psr_lock);
+    p1462_phase=1;
+    if(off){p1462_epoch++;p1462_refusal=0;p1462_samples=0;p1462_violations=0;p1462_park_at=p1462_sleep_ms=0;}
+    lck_spin_unlock(&psr_lock);
+    uint64_t until;clock_interval_to_deadline(400,NSEC_PER_MSEC,&until);
+    while(__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)!=P1462_CLOSED){
+        if(mach_absolute_time()>=until
+#if __has_include(<kern/hakios_p125.h>)
+           || hakios_display_requested_on()!=(off?0:1)
+#endif
+           ){
+            lck_spin_lock(&psr_lock);p1462_refusal=1;p1462_open_locked();lck_spin_unlock(&psr_lock);return false;
+        }
+        IOSleep(1);
+    }
+    return true;
+}
+bool hakios_p1271462_prepare(void){return p1462_prepare_for(true);}
+bool hakios_p1271462_prepare_awake(void){return p1462_prepare_for(false);}
+/* Before DCS28, or after an awake diagnostic whose short hold was
+ * restored. Never clear a persistent sleeping/fault owner. */
+void hakios_p1271462_cancel(void){
+    lck_spin_lock(&psr_lock);
+    if(p1462_phase==1 && !p1278_hold && !p1278_hold_fault)p1462_open_locked();
+    else if(p1462_phase==1){p1462_phase=4;p1462_refusal=7;}
+    lck_spin_unlock(&psr_lock);
+}
 static void p1278_transition_exit(bool *held){if(*held)lck_mtx_unlock(&p1278_transition_lock);}
 static void plane_off(void);
 static void psr_tick(thread_call_param_t,thread_call_param_t);
@@ -477,7 +547,7 @@ static bool p1278_dpu_transfer_idle(void){
 }
 static bool p545_dpu_idle(void){return rd(decon,SHADOW_REQ)==0 && p1278_dpu_transfer_idle();}
 bool hakios_p545_disp_dpu_quiesce(void){
-    if(probed<=0 || mode!=2 || !decon || !dpp || !dma || psr_owner || psr_b || psr_ms || p545_dpu_masked)return false;
+    if(probed<=0 || mode!=2 || !decon || !dpp || !dma || psr_owner || psr_b || psr_ms || p545_dpu_masked || p1278_hold || p1462_closed())return false;
     if((rd(decon,GLOBAL_CONTROL)&(GC_CMD_MODE|GC_RUN))!=(GC_CMD_MODE|GC_RUN) || rd(decon,SHADOW_REQ)!=0)return false;
     uint32_t trig=rd(decon,TRIG_CONTROL);
     if((trig&(HW_TRIG_EN|HW_TRIG_MASKED|SW_TRIG_EN))!=HW_TRIG_EN)return false;
@@ -499,6 +569,7 @@ bool hakios_p545_disp_dpu_quiesce(void){
 }
 bool hakios_p545_disp_dpu_restore(void){
     if(!p545_dpu_masked)return true;
+    if(p1278_hold || p1462_closed())return false;
     wr(decon,TRIG_CONTROL,p545_dpu_trigger);
     __builtin_arm_dsb(15);
     if(rd(decon,TRIG_CONTROL)!=p545_dpu_trigger)return false;
@@ -513,6 +584,7 @@ psr_release_locked(void)
 {
     unsigned owner=psr_owner;
     if(!owner)return true;
+    if(p1462_phase>=2 || p1278_hold)return false;
     wr(decon,TRIG_CONTROL,rd(decon,TRIG_CONTROL)&~HW_TRIG_MASKED);
     __asm__ volatile ("dsb sy" ::: "memory");
     if(rd(decon,TRIG_CONTROL)&HW_TRIG_MASKED){
@@ -530,7 +602,7 @@ psr_release_locked(void)
  * Callers already hold the stock DISP access scope. */
 bool hakios_p1278_dpu_hold_end(void){
     lck_spin_lock(&psr_lock);
-    if(!p1278_hold){lck_spin_unlock(&psr_lock);return false;}
+    if(!p1278_hold || p1462_phase>=2){lck_spin_unlock(&psr_lock);return false;}
     bool owned=rd(decon,TRIG_CONTROL)==(p1278_saved_trigger|HW_TRIG_MASKED);
     if(owned){wr(decon,TRIG_CONTROL,p1278_saved_trigger);__builtin_arm_dsb(15);}
     bool ok=owned && rd(decon,TRIG_CONTROL)==p1278_saved_trigger;
@@ -618,7 +690,7 @@ static bool p144_hold_begin(bool quiet){
         t.lock_polls++;IOSleep(1);
     }
     lck_spin_lock(&psr_lock);
-    if(!p145_valid_locked() || p1278_hold){reason=P145_ELIG;goto pre_fail;}
+    if(!p145_valid_locked() || p1278_hold || p1462_phase>=2){reason=P145_ELIG;goto pre_fail;}
     if(quiet){t.first=p145_sample_locked();t.last=t.first;p145_quiet_wait=true;}
     if(!psr_release_locked()){
         __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
@@ -673,6 +745,74 @@ pre_fail:
     if(quiet)p145_publish(&t,reason);
     return false;
 }
+/* The closed gate, not a held mutex, spans Sleep-In. */
+static bool p1462_witness_locked(void){
+    if(!p145_valid_locked()){p1462_violations++;return false;}
+    p1462_end_frame=rd(decon,FRAME_COUNT);p1462_end_shadow=rd(decon,SHADOW_REQ);
+    p1462_end_trig=rd(decon,TRIG_CONTROL);p1462_samples++;
+    bool ok=__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)==P1462_CLOSED &&
+        !psr_owner && p1462_end_trig==(p1278_saved_trigger|HW_TRIG_MASKED) &&
+        p1462_end_frame==p1462_start_frame && !p1462_end_shadow && p1278_dpu_transfer_idle();
+    if(!ok)p1462_violations++;
+    return ok;
+}
+bool hakios_p1271462_park(uint32_t frame,bool commands_ok){
+    lck_spin_lock(&psr_lock);
+    if(!p1278_hold){lck_spin_unlock(&psr_lock);return false;}
+    commands_ok=commands_ok && p1462_phase==1;
+    p1462_start_frame=frame;p1462_start_shadow=rd(decon,SHADOW_REQ);p1462_start_trig=rd(decon,TRIG_CONTROL);
+    bool ok=p1462_witness_locked() && commands_ok;
+    p1462_phase=ok?2:4;p1462_refusal=ok?0:2;p1462_parks+=ok;
+    if(ok)p1462_park_at=mach_absolute_time();
+    if(!ok)__atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
+    p1278_hold=false;
+    lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);
+    return ok;
+}
+bool hakios_p1271462_adopt(void){
+    uint64_t until;clock_interval_to_deadline(40,NSEC_PER_MSEC,&until);
+    while(!lck_mtx_try_lock(&p1278_transition_lock)){
+        if(mach_absolute_time()>=until){
+            lck_spin_lock(&psr_lock);p1462_phase=4;p1462_refusal=6;
+            __atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);lck_spin_unlock(&psr_lock);return false;
+        }
+        IOSleep(1);
+    }
+    lck_spin_lock(&psr_lock);
+    bool ok=p1462_phase==2 && !p1278_hold && !p1462_violations && p1462_witness_locked();
+    if(ok){
+        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-p1462_park_at,&ns);
+        p1462_sleep_ms=ns/NSEC_PER_MSEC;
+        p1278_hold=true;p1462_phase=3;p1462_adopts++;
+    }
+    else{p1462_phase=4;if(!p1462_refusal)p1462_refusal=3;__atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);}
+    lck_spin_unlock(&psr_lock);
+    if(!ok)lck_mtx_unlock(&p1278_transition_lock);
+    return ok;
+}
+/* Fail closed after DCS attempted. Never unmask on partial restore. */
+bool hakios_p1271462_finish(bool commands_ok){
+    lck_spin_lock(&psr_lock);
+    if(!p1278_hold){lck_spin_unlock(&psr_lock);return false;}
+    bool ok=p1462_phase==3 && commands_ok && !p1462_violations && p1462_witness_locked();
+    if(ok){
+        wr(decon,TRIG_CONTROL,p1278_saved_trigger);__builtin_arm_dsb(15);
+        ok=rd(decon,TRIG_CONTROL)==p1278_saved_trigger;
+    }
+    p1278_hold=false;
+    if(ok){p1462_releases++;p1462_open_locked();}
+    else{p1462_phase=4;p1462_refusal=4;__atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);}
+    lck_spin_unlock(&psr_lock);lck_mtx_unlock(&p1278_transition_lock);
+    return ok;
+}
+SYSCTL_DECL(_kern_hakios);
+static int p1462_guard_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[480];lck_spin_lock(&psr_lock);
+    snprintf(out,sizeof(out),"version=1 phase=%u gate=%x epoch=%u parks=%u adopts=%u releases=%u samples=%u violations=%u reason=%u start_frame=%u end_frame=%u start_shadow=%x end_shadow=%x start_trig=%x end_trig=%x deferred=%u cancelled=%u seen=%u sleep_ms=%llu",
+      p1462_phase,__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE),p1462_epoch,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_refusal,p1462_start_frame,p1462_end_frame,p1462_start_shadow,p1462_end_shadow,p1462_start_trig,p1462_end_trig,__atomic_load_n(&p1462_deferred,__ATOMIC_RELAXED),__atomic_load_n(&p1462_cancelled,__ATOMIC_RELAXED),__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE),(unsigned long long)p1462_sleep_ms);
+    lck_spin_unlock(&psr_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271462_guard_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1462_guard_stats,"A","Rev14.6.2 retained sleep trigger ownership");
 bool hakios_p1278_dpu_hold_begin(void){return p144_hold_begin(false);}
 bool hakios_p127144_dpu_hold_quiet(void){return p144_hold_begin(true);}
 bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s){
@@ -692,6 +832,28 @@ bool hakios_p1278_dpu_capture(struct p1278_dpu_state *s){
     s->path0=rd(decon,DATA_PATH_0);s->path1=rd(decon,DATA_PATH_1);s->bg0=rd(decon,0x208);s->bg1=rd(decon,0x20c);
     s->err_i=(rd(i,IDMA_CFG_ERR)&0x7ff)|(rd(i,IDMA_IRQ)&IDMA_IRQ_ERRORS);
     s->err_d=(rd(d,DPP_CFG_ERR)&0x1f)|(rd(d,DPP_IRQ)&DPP_IRQ_ERRORS);
+    s->main_win=win;s->main_channel=(s->path1>>(4*win))&7u;
+    /* Window4 is the only auxiliary path this driver's plane_place
+     * configures. Validate its live geometry, route, format and errors.
+     * Do not relax the exact comparison for other windows. */
+    unsigned aux_on=(s->path0>>16)&15u,aux_ch=(s->path1>>16)&15u;
+    s->aux_valid=aux_on==0;
+    if(aux_on==1 && aux_ch==2 && win==5 && channel_type==IDMA_VGF0){
+        vm_offset_t ai=idma(5),ad=dppc(5);
+        uint32_t ws=rd(decon,WIN_START(4)),we=rd(decon,WIN_END(4));
+        uint32_t as=rd(ai,IDMA_SRC_SIZE),ao=rd(ai,IDMA_SRC_OFFSET),im=rd(ai,IDMA_IMG_SIZE),sc=rd(ad,DPP_SCALED_SIZE);
+        unsigned x=ws&0x3fffu,y=(ws>>16)&0x3fffu,ex=we&0x3fffu,ey=(we>>16)&0x3fffu;
+        unsigned iw=im&0x3fffu,ih=(im>>16)&0x3fffu;
+        s->err_i|=(rd(ai,IDMA_CFG_ERR)&0x7ff)|(rd(ai,IDMA_IRQ)&IDMA_IRQ_ERRORS);
+        s->err_d|=(rd(ad,DPP_CFG_ERR)&0x1f)|(rd(ad,DPP_IRQ)&DPP_IRQ_ERRORS);
+        s->aux_valid=ex>=x && ey>=y && ex<1440 && ey<2960 &&
+            iw>=16 && ih>=16 && ((ao&0x3fffu)+iw)<=(as&0xffffu) &&
+            (((ao>>16)&0x3fffu)+ih)<=(as>>16) &&
+            (sc&0x3fffu)==ex-x+1 && ((sc>>16)&0x3fffu)==ey-y+1 &&
+            (rd(ai,IDMA_IN_CON)&0x7f000000u)==(s->in_con&0x7f000000u) &&
+            (rd(ad,DPP_IN_CON)&7u)==(s->dpp_in&7u);
+    }
+    if(aux_on && !s->aux_valid)s->err_i|=1u<<31;
     for(unsigned k=0;k<2;k++)if(s->path&(1u<<(4+k))){
         vm_offset_t c=p1278_dsc+0x1000*k;
         s->enc[k][0]=rd(c,0);s->enc[k][1]=rd(c,0xc);
@@ -809,7 +971,7 @@ bool hakios_p127144_dpu_held_quiet(uint32_t frame){
 static void
 psr_mask_locked(unsigned owner,uint32_t threshold)
 {
-    if(probed<=0 || mode!=2 || !threshold || psr_owner || p1278_hold || p145_quiet_wait)return;
+    if(probed<=0 || mode!=2 || !threshold || psr_owner || p1278_hold || p145_quiet_wait || p1462_closed())return;
     uint64_t now=mach_absolute_time(),ns=0;
     if(!psr_last_frame || now<psr_last_frame)return;
     absolutetime_to_nanoseconds(now-psr_last_frame,&ns);
@@ -846,6 +1008,12 @@ hakios_p127_psr_poll(void)
     uint32_t ms=0;
     lck_spin_lock(&psr_lock);
     if(probed<=0 || mode!=2){lck_spin_unlock(&psr_lock);return;}
+    if(p1462_closed()){
+        if(p1462_phase==2 && !p1462_witness_locked()){
+            p1462_phase=4;p1462_refusal=5;__atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
+        }
+        lck_spin_unlock(&psr_lock);return;
+    }
     if(want && !psr_b){
         if(!psr_release_locked()){lck_spin_unlock(&psr_lock);return;}
         psr_b=true;
@@ -941,6 +1109,7 @@ hakios_scanout_show(uint64_t phys, uint32_t rowbytes)
 	P545_DISP_GUARD(true,-1);
 	p145_normal_enter();
 	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
+    if(!p1462_scan_allowed())return -1;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t i;
 
@@ -983,6 +1152,7 @@ hakios_scanout_flip(unsigned index)
 	P545_DISP_GUARD(true,-1);
 	p145_normal_enter();
 	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
+    if(!p1462_scan_allowed())return -1;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t i;
 
@@ -1290,6 +1460,7 @@ hakios_scanout_planes(uint64_t upper, uint32_t upper_rowbytes, uint64_t lower, u
 	P545_DISP_GUARD(true,-1);
 	p145_normal_enter();
 	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
+    if(!p1462_scan_allowed())return -1;
 	uint32_t gen=p127545_candidate();
 	vm_offset_t ui;
 	uint32_t img, sw, sh, pw, ph, px0, py0, px1, py1, dw, dh;
@@ -1374,7 +1545,7 @@ hakios_scanout_detach(const char *why)
 {
     P545_DISP_GUARD_VOID(true);
     lck_mtx_lock(&p1278_transition_lock);
-    p1278_scanout_detach_locked(why);
+    if(p1462_scan_allowed())p1278_scanout_detach_locked(why);
     lck_mtx_unlock(&p1278_transition_lock);
 }
 
@@ -1476,6 +1647,7 @@ hakios_scanout_attach(int want, const uint64_t *phys, unsigned count, uint32_t w
 	P545_DISP_GUARD(true,-1);
 	lck_mtx_lock(&p1278_transition_lock);
 	bool transition __attribute__((cleanup(p1278_transition_exit)))=true;
+    if(!p1462_scan_allowed())return -1;
 	say("exynos_dpu: attach: %s asked for, %u buffers of %ux%u (%u bytes a row), the first at %#llx, %u drawn\n",
 	    want == 2 ? "VGF0's scaler (fb_dpp)" : want == 1 ? "flips (fb_flip)" : "nothing", count, width, height, rowbytes,
 	    count ? phys[0] : 0, shown);

@@ -71,6 +71,17 @@ static void active_test(void){
 }
 int main(void){
     actual_test();active_test();
+    struct p1278_dpu_state a=actual(),b;
+    a.main_win=5;a.main_channel=1;a.aux_valid=1;
+    b=a;b.src_size+=16;assert(p1462_dpu_frame_same(&a,&b)&&!p1278_dpu_same(&a,&b));
+    b.path0|=1u<<16;b.path1|=2u<<16;b.dpp_in|=8;
+    assert(p1462_dpu_frame_same(&a,&b));
+    b.aux_valid=0;assert(!p1462_dpu_frame_same(&a,&b));
+    b=a;b.path0^=1u<<12;assert(!p1462_dpu_frame_same(&a,&b));
+    b=a;b.src_size=0x9090001;assert(!p1462_dpu_frame_same(&a,&b));
+    b=a;b.enc[1][6]^=1;assert(!p1462_dpu_frame_same(&a,&b));
+    b=a;b.in_con^=1;assert(!p1462_dpu_frame_same(&a,&b));
+    puts("Rev14.6.2 guarded dynamic frame comparison PASS");
     assert(p145_masked_reason(true,true,true,true,0,true)==P145_OK);
     assert(p145_masked_reason(false,true,true,true,0,true)==P145_ELIG);
     assert(p145_masked_reason(true,true,false,true,0,true)==P145_CANCEL);

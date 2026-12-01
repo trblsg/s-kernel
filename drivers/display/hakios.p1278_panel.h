@@ -22,6 +22,7 @@ static const uint8_t p1278_wqhd_pps[128]={
 struct p1278_dpu_state {
     uint32_t path,connection,start,end,src_size,src_offset,img_size,scaled_size,in_con,dpp_in,base,frame,trigger,shadow;
     uint32_t path0,path1,bg0,bg1,err_i,err_d;
+    uint32_t main_win,main_channel,aux_valid;
     uint32_t enc[2][17]; /* ctrl0, ctrl3, PPS04..59 (14 words), PPS00 */
 };
 struct p1278_link_state {uint32_t config,resol,cprs,slice01,slice23,mask,irq,fifo,phy;};
@@ -60,6 +61,31 @@ static inline bool p1278_dpu_same(const struct p1278_dpu_state *a,const struct p
        a->in_con!=b->in_con || a->dpp_in!=b->dpp_in)return false;
     for(unsigned i=0;i<2;i++)for(unsigned j=0;j<17;j++)if(a->enc[i][j]!=b->enc[i][j])return false;
     return true;
+}
+/* Only for the full frame AFTER a successful guarded restore.
+ * During Sleep-In / pre11 the old exact invariant remains mandatory.
+ * Main window5 VGF0, auxiliary window4 VGF1. Ignore neither another
+ * active window nor main format/encoder/DSC geometry changes. */
+static inline bool p1462_dpu_frame_same(const struct p1278_dpu_state *a,const struct p1278_dpu_state *b){
+    if(!p1278_dpu_wqhd(a)||!p1278_dpu_wqhd(b))return false;
+    if(p1278_dpu_same(a,b))return true;
+    const uint32_t aux=0xfu<<16;
+    if(a->main_win!=5 || b->main_win!=5 || a->main_channel!=1 || b->main_channel!=1 ||
+       !a->aux_valid || !b->aux_valid ||
+       ((a->path0^b->path0)&~aux) || ((a->path1^b->path1)&~aux) ||
+       ((a->src_size^b->src_size)&0xffff0000u) ||
+       (a->src_size&0xffffu)<(a->img_size&0x3fffu) ||
+       (b->src_size&0xffffu)<(b->img_size&0x3fffu) ||
+       ((a->dpp_in^b->dpp_in)&~8u))return false;
+    /* The auxiliary channel may change only to/from VGF1, not between
+     * arbitrary unused routes. Active window4 must already be validated. */
+    if(((a->path1^b->path1)&aux) && (((a->path1>>16)&15u)!=2u && ((b->path1>>16)&15u)!=2u))return false;
+    /* DPP alpha mode may change only when VGF1 is configured. */
+    if((a->dpp_in^b->dpp_in) && (((a->path1>>16)&7u)!=2u && ((b->path1>>16)&7u)!=2u))return false;
+    struct p1278_dpu_state normalized=*b;
+    normalized.path0=a->path0;normalized.path1=a->path1;
+    normalized.src_size=a->src_size;normalized.dpp_in=a->dpp_in;
+    return p1278_dpu_same(a,&normalized);
 }
 /* Samsung starlte EUR rev26 DTS s6e3ha8_star_ddi: HS 898 MHz,
  * PMSK 2,276,2,20165. regs-dsim.h + dsim_reg_set_pll_freq:
@@ -179,4 +205,14 @@ static inline uint32_t p1278_admission(bool captured,const struct p1278_link_sta
 bool hakios_p1278_dpu_full_latched(uint32_t gen,uint32_t *frame,uint32_t *submitted);
 bool hakios_p1278_dpu_held_idle(uint32_t frame);
 bool hakios_p1278_dpu_hold_faulted(void);
+bool hakios_p1271462_prepare(void);
+bool hakios_p1271462_prepare_awake(void);
+void hakios_p1271462_cancel(void);
+bool hakios_p1271462_park(uint32_t frame,bool commands_ok);
+bool hakios_p1271462_adopt(void);
+bool hakios_p1271462_finish(bool commands_ok);
+int hakios_p1271462_present_enter(unsigned abi);
+void hakios_p1271462_present_exit(void);
+unsigned hakios_p1271462_present_phase(void);
+void hakios_p1271462_present_cancelled(void);
 #endif

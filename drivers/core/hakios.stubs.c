@@ -291,6 +291,16 @@ bool hakios_p1278_dpu_hold_end(void){return false;}
 bool hakios_p1278_dpu_full_latched(__unused uint32_t gen,__unused uint32_t *frame,__unused uint32_t *submitted){return false;}
 bool hakios_p1278_dpu_held_idle(__unused uint32_t frame){return false;}
 bool hakios_p1278_dpu_hold_faulted(void){return false;}
+bool hakios_p1271462_prepare(void){return false;}
+bool hakios_p1271462_prepare_awake(void){return false;}
+void hakios_p1271462_cancel(void){}
+bool hakios_p1271462_park(__unused uint32_t frame,__unused bool commands_ok){return false;}
+bool hakios_p1271462_adopt(void){return false;}
+bool hakios_p1271462_finish(__unused bool commands_ok){return false;}
+int hakios_p1271462_present_enter(__unused unsigned abi){return 1;}
+void hakios_p1271462_present_exit(void){}
+unsigned hakios_p1271462_present_phase(void){return 0;}
+void hakios_p1271462_present_cancelled(void){}
 bool hakios_p545_disp_dpu_quiesce(void){return false;}
 bool hakios_p545_disp_dpu_restore(void){return false;}
 uint32_t hakios_p545_disp_frame_seq(void){return 0;}

@@ -5,10 +5,10 @@ function between(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i
 const rx=between(p,'dsim_read_bounded(uint8_t reg','/* a read, tried three times');
 assert(rx.includes('p146_rx_collect(w,&n,deadline_us(10000))'));
 assert(rx.includes('if(observed&RX_DATA_DONE){timely=true;break;}')&&rx.includes('if(!timely || (irq&(LPRX_TIMEOUT|RX_ECC_ERROR)))'));
-assert(rx.includes('bool boot_id=p1461_id_window && reg==REG_ID && len==3;')&&rx.includes('if(!boot_id || !clean_pre || !(irq&RX_BUS_TURN) ||'));
+assert(rx.includes('bool boot_id=p1461_id_window && reg==REG_ID && len==3;')&&rx.includes('p1462_rx_sub=(!boot_id?8u:0u)|(!clean_pre?16u:0u)|'));
 assert(rx.includes('!p1461_mixed_id(w,n,buf)')&&rx.includes('p1461_rx_pre&RX_IRQ_OWNED'));
 assert(rx.includes('p1461_id_window=false;')&&rx.includes('!p146_bytes_same(a,b,3)')&&rx.includes('p1461_id_verified=true'));
-assert(p.includes('have_id = p1461_boot_read_id(id);')&&p.includes('p1271461_rx_stats'));
+assert(p.includes('have_id=p1462_boot_calibration_skipped?p1462_boot_read_id(id):p1461_boot_read_id(id);')&&p.includes('p1271461_rx_stats'));
 assert(h.includes('(w[0]&0x00ffffffu)!=0x0000031cu')&&h.includes('if(!p1278_panel_id_ok(v))return false;'));
 assert(rx.indexOf('bool boundary=')<rx.indexOf('p146_rx_parse(w,n,buf,len)'));
 assert(rx.includes('p146_rx_fenced=true')&&rx.includes('if(p146_rx_fenced || !len || len>40)return false'));

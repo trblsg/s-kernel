@@ -2,7 +2,7 @@
 // Fake MMIO/locks/time only; not a native driver or a concurrency proof.
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const root=path.join(__dirname,'../..'),src=fs.readFileSync(path.join(root,'drivers/display/dpu/hakios.exynos_dpu.c'),'utf8');
-const a=src.indexOf('static bool p144_hold_begin(bool quiet)'),b=src.indexOf('bool hakios_p1278_dpu_hold_begin',a);
+const a=src.indexOf('static bool p144_hold_begin(bool quiet)'),b=src.indexOf('/* The closed gate',a);
 assert(a>=0&&b>a);assert(process.argv.length===3,'output .c path required');
 const pre=String.raw`
 #include <assert.h>
@@ -19,6 +19,7 @@ const pre=String.raw`
 #define __builtin_arm_dsb(x) ((void)0)
 static int p1278_transition_lock,psr_lock,decon;
 static bool p1278_hold,p145_quiet_wait,p1278_hold_fault;
+static unsigned p1462_phase;
 static bool valid,off_requested,psr_ok,idle,masked_ok,restore_ok,late_shadow;
 static unsigned lock_busy,shadow_at,drain_at,cancel_at,now,mask_writes,unlocks,release_calls,published,last_reason;
 static uint32_t shadow,trig,frame,p1278_saved_trigger;

@@ -198,6 +198,12 @@ static bool p146_rx_fenced;
  * Mixed timeout candidates never qualify vendor data or awake probes. */
 static bool p1461_id_window,p1461_id_verified;
 static uint32_t p1461_id_attempts,p1461_id_mixed,p1461_id_reason,p1461_rx_first,p1461_rx_pre;
+/* Retained subgates for strict RX, including late IRQ and raw payload. */
+static uint32_t p1462_rx_sub,p1462_rx_n,p1462_rx_word[RX_WORDS];
+static void p1462_record_rx(const uint32_t *w,unsigned n){
+    p1462_rx_n=n;
+    for(unsigned i=0;i<n;i++)p1462_rx_word[i]=w[i];
+}
 static uint8_t p146_restore_gamma[HA8_CA];
 static bool p146_restore_ca; /* scoped to the deep wake brightness call */
 
@@ -297,7 +303,7 @@ dsim_read_bounded(uint8_t reg, uint8_t *buf, uint32_t len, uint32_t timeout_us)
     bool clean_pre=false;
     uint32_t first_irq=0,irq=0;
     if(p146_rx_fenced || !len || len>40)return false;
-    p1461_rx_first=p1461_rx_pre=p146_rx_irq=0;
+    p1461_rx_first=p1461_rx_pre=p146_rx_irq=0;p1462_rx_sub=p1462_rx_n=0;
     p146_rx_reads++;
     /* Establish a clean boundary before starting a new transaction. */
     if(!p146_rx_collect(w,&n,deadline_us(10000))){
@@ -326,22 +332,26 @@ dsim_read_bounded(uint8_t reg, uint8_t *buf, uint32_t len, uint32_t timeout_us)
     bool boundary=p146_rx_collect(w,&n,deadline_us(10000));
     irq|=rd(DSIM_INTSRC);p146_rx_irq=irq;
     if(!boundary){why=8;goto fence;}
-    if(!timely || (irq&(LPRX_TIMEOUT|RX_ECC_ERROR))){why=9;goto fence;}
+    if(!timely || (irq&(LPRX_TIMEOUT|RX_ECC_ERROR))){
+        p1462_rx_sub=(!timely?1u:0u)|((irq&LPRX_TIMEOUT)?2u:0u)|((irq&RX_ECC_ERROR)?4u:0u);
+        why=9;goto fence;
+    }
     if(irq&BTA_TIMEOUT){
         /* Rev146 log: 1600031c, 3 words, IRQ03140000. A good header
          * alone proves nothing. Require a clean independent boundary,
          * fresh bus turnover, exact DCS ID response and known ID.
          * Candidate is only published globally after the second match. */
-        if(!boot_id || !clean_pre || !(irq&RX_BUS_TURN) ||
-           (irq&((1u<<27)|(1u<<23)|(1u<<22))) ||
-           !p1278_fifo_drained(rd(DSIM_FIFOCTRL)) ||
-           !p1461_mixed_id(w,n,buf)){why=9;goto fence;}
+        p1462_rx_sub=(!boot_id?8u:0u)|(!clean_pre?16u:0u)|
+            (!(irq&RX_BUS_TURN)?32u:0u)|((irq&((1u<<27)|(1u<<23)|(1u<<22)))?64u:0u)|
+            (!p1278_fifo_drained(rd(DSIM_FIFOCTRL))?128u:0u);
+        if(!p1462_rx_sub && !p1461_mixed_id(w,n,buf))p1462_rx_sub=256;
+        if(p1462_rx_sub){why=9;goto fence;}
         p1461_id_mixed++;
     }else{
         why=p146_rx_parse(w,n,buf,len);
         if(why)goto fail;
     }
-    p146_rx_ok++;p146_rx_reason=0;
+    p146_rx_ok++;p146_rx_reason=0;p1462_record_rx(w,n);
     wr(DSIM_INTSRC,RX_IRQ_OWNED);
     if(boot_id)p1461_log_id_words(w,n,0,first_irq,irq);
     return true;
@@ -350,7 +360,7 @@ fence:
     /* Best-effort bounded cleanup, never a second command or reset. */
     if(n<RX_WORDS)(void)p146_rx_collect(w,&n,deadline_us(10000));
 fail:
-    p146_rx_reason=why;p146_rx_discard+=n;
+    p146_rx_reason=why;p146_rx_discard+=n;p1462_record_rx(w,n);
     wr(DSIM_INTSRC,RX_IRQ_OWNED);
     if(boot_id)p1461_log_id_words(w,n,why,first_irq,p146_rx_irq);
     if(read_failures++<12)say("p127146-rx: reg=%02x len=%u reason=%u words=%u first=%08x irq=%x fifo=%x fenced=%u\n",
@@ -375,6 +385,138 @@ static bool p1461_boot_read_id(uint8_t out[3]){
     return ok;
 }
 
+/* Rev145 DCS04 compatibility: preserve first terminal IRQ / FIFO wait
+ * and Samsung ACK mask. Never use this path for calibration or awake BTA.
+ * Record every attempt, not just a console line lost before serial attach. */
+struct p1462_id_trace {uint32_t n,stale,pre,first_irq,final_irq,fifo,reason,got;uint32_t word[RX_WORDS],stale_word[RX_WORDS];};
+static struct p1462_id_trace p1462_id_trace[3];
+static unsigned p1462_id_count,p1462_id_source;
+static bool p1462_boot_calibration_skipped;
+static bool
+p1462_rx_pop(uint32_t *word, uint64_t us)
+{
+	uint64_t deadline = deadline_us(us);
+
+	while ((rd(DSIM_FIFOCTRL) & EMPTY_RX) && mach_absolute_time() < deadline) {
+	}
+	if (rd(DSIM_FIFOCTRL) & EMPTY_RX) {
+		return false;
+	}
+	*word = rd(DSIM_RXFIFO);
+	return true;
+}
+
+/* a DCS read of `len' bytes (1-40) of register `reg' (dsim_read_data): true when exactly that many came */
+static bool
+p1462_legacy_id(uint8_t *buf,struct p1462_id_trace *t)
+{
+	const uint8_t reg=REG_ID;const uint32_t len=3,timeout_us=100000;
+	uint32_t word = 0, first = 0, got = 0, words = 0, stale = 0, intsrc;
+	const char *why = NULL;unsigned reason=0;
+	uint64_t deadline;
+
+	while (!(rd(DSIM_FIFOCTRL) & EMPTY_RX) && stale < RX_WORDS) {
+		t->stale_word[stale]=rd(DSIM_RXFIFO);
+		stale++;
+	}
+	t->stale=stale;t->pre=rd(DSIM_INTSRC);
+	if(!(rd(DSIM_FIFOCTRL)&EMPTY_RX)){reason=1;why="stale FIFO overflow";goto out;}
+	wr(DSIM_INTSRC, RX_DATA_DONE | BTA_TIMEOUT | LPRX_TIMEOUT);
+	if (!dsim_packet(MAX_RETURN | len << 8, NULL, 0) ||
+	    !dsim_packet(DCS_READ | (uint32_t)reg << 8 | PKTHDR_BTA, NULL, 0)) {
+		reason=2;why = "the request was not sent";
+		goto out;
+	}
+	for (deadline = deadline_us(timeout_us); !(rd(DSIM_INTSRC) & (RX_DATA_DONE | BTA_TIMEOUT | LPRX_TIMEOUT)) &&
+	    mach_absolute_time() < deadline;) {
+	}
+	t->first_irq=rd(DSIM_INTSRC);
+	/* (an answer in the FIFO is read even without RX data done: whether INTSRC shows that bit while it is masked is
+	 * for the phone to say) */
+	while (why == NULL && words < RX_WORDS && p1462_rx_pop(&word, words == 0 ? 1000 : 0)) {
+		uint32_t size;
+
+		t->word[words]=word;first = words++ == 0 ? word : first;
+		switch (word & 0xff) {
+		case RX_ACK_ERROR:
+			if ((word >> 8) & RX_ERRORS) {
+				reason=3;why = "the panel reported an error";
+			}
+			break;
+		case RX_EOT:
+			break;
+		case RX_DCS_SHORT_1:
+		case RX_GEN_SHORT_1:
+		case RX_DCS_SHORT_2:
+		case RX_GEN_SHORT_2:
+			if(got){reason=8;why="duplicate response";break;}
+			size = ((word & 0xff) == RX_DCS_SHORT_1 || (word & 0xff) == RX_GEN_SHORT_1) ? 1 : 2;
+			for (uint32_t i = 0; i < size && i < len; i++) {
+				buf[i] = (uint8_t)(word >> (8 + 8 * i));
+			}
+			got = size;
+			break;
+		case RX_DCS_LONG:
+		case RX_GEN_LONG:
+			if(got){reason=8;why="duplicate response";break;}
+			size = (word >> 8) & 0xffff;
+			for (uint32_t i = 0; i < size && why == NULL; i += 4) {
+				uint32_t data;
+
+				if (words >= RX_WORDS || !p1462_rx_pop(&data, 1000)) {
+					reason=4;why = "a long answer cut short";
+					break;
+				}
+				t->word[words++]=data;
+				for (uint32_t j = 0; j < 4 && i + j < size && i + j < len; j++) {
+					buf[i + j] = (uint8_t)(data >> (8 * j));
+				}
+			}
+			got = size;
+			break;
+		default:
+			reason=5;why = "a packet of unknown type";
+			break;
+		}
+	}
+	if (why == NULL && got != len) {
+		reason=words==0?6:7;why = words == 0 ? "no answer" : "an answer of another length";
+	}
+out:
+	intsrc = rd(DSIM_INTSRC);
+	t->n=words;t->final_irq=intsrc;t->fifo=rd(DSIM_FIFOCTRL);t->reason=reason;t->got=got;
+	/* Record residue without treating an incomplete transaction as calibration provenance. */
+	if(why==NULL && (words>=RX_WORDS && !(t->fifo&EMPTY_RX))){t->reason=9;why="RX overflow";}
+	wr(DSIM_INTSRC, RX_DATA_DONE | BTA_TIMEOUT | LPRX_TIMEOUT);
+	if (why != NULL && read_failures++ < 8) {
+		say("s6e3ha8: read %02X (%u bytes): %s (got %u in %u words, first %08x; INTSRC %x, FIFOCTRL %x%s)\n", reg,
+		    len, why, got, words, first, intsrc, rd(DSIM_FIFOCTRL), stale ? ", stale words read out first" : "");
+	}
+	return why == NULL;
+}
+static bool p1462_boot_read_id(uint8_t out[3]){
+    p1461_id_verified=false;p1461_id_attempts=0;p1461_id_reason=1;
+    for(unsigned i=0;i<3;i++){
+        uint8_t id[3]={0};
+        struct p1462_id_trace *t=&p1462_id_trace[i];
+        p1461_id_attempts=p1462_id_count=i+1;
+        bool ok=p1462_legacy_id(id,t);
+        uint32_t v=((uint32_t)id[0]<<16)|((uint32_t)id[1]<<8)|id[2];
+        p1461_rx_pre=t->pre;p1461_rx_first=t->first_irq;p146_rx_irq=t->final_irq;
+        if(ok && p1278_panel_id_ok(v)){
+            for(unsigned j=0;j<3;j++)out[j]=id[j];
+            p1462_id_source=1; /* actual known ID, single compatible transaction */
+            p1461_id_reason=0;
+            /* Calibration remains strict. Do not inherit a dirty boundary. */
+            if(!(t->fifo&EMPTY_RX))p146_rx_fenced=true;
+            say("p1271462-id: source=rev145 attempts=%u id=%06x reason=0 irq=%x fifo=%x\n",i+1,v,t->final_irq,t->fifo);
+            return true;
+        }
+        if(ok)t->reason=10; /* unsupported ID */
+        if(t->reason==1 || t->reason==2 || t->reason==9)break;
+    }
+    p146_rx_fenced=true;return false;
+}
 /* a read, tried three times (Samsung's mipi_read tries five, resetting the DSIM in between: not done here) */
 static bool
 panel_read(uint8_t reg, uint8_t *buf, uint32_t len)
@@ -428,10 +570,18 @@ panel_gamma_init(uint32_t mode)
 	int match = -1;
 
 	lck_mtx_lock(panel_lock);
-	have_id = p1461_boot_read_id(id);
     /* A failed boot identity or fenced RX does not justify opening
      * vendor keys for reads that cannot be used. */
-	keys = have_id && !p146_rx_fenced && panel_keys(true);
+    uint32_t r7=0,r8=0,r9=0,audit=0,fresh=0,legacy_sleep=0;
+    (void)PE_parse_boot_argn("p1277",&r7,sizeof(r7));
+    (void)PE_parse_boot_argn("p1278",&r8,sizeof(r8));
+    (void)PE_parse_boot_argn("p1279",&r9,sizeof(r9));
+    (void)PE_parse_boot_argn("p12753",&audit,sizeof(audit));
+    (void)PE_parse_boot_argn("p12754",&fresh,sizeof(fresh));
+    (void)PE_parse_boot_argn("panel_sleep",&legacy_sleep,sizeof(legacy_sleep));
+    p1462_boot_calibration_skipped=r7==1 && r8==1 && r9==1 && audit==1 && fresh==1 && !legacy_sleep && strcmp(HAKIOS_DEVICE,"starlte")==0;
+    have_id=p1462_boot_calibration_skipped?p1462_boot_read_id(id):p1461_boot_read_id(id);
+    keys = have_id && !p146_rx_fenced && !p1462_boot_calibration_skipped && panel_keys(true);
 	if (keys) {
 		have_mtp = panel_read(REG_MTP, mtp[0], HA8_CA) && panel_read(REG_MTP, mtp[1], HA8_CA);
 		have_ca = panel_read(REG_GAMMA, ca, HA8_CA);
@@ -442,7 +592,7 @@ panel_gamma_init(uint32_t mode)
             p146_ca_valid(ca) && p146_bytes_same(ca,ca2,HA8_CA);
 		have_aor = panel_read(REG_AOR, aor, sizeof(aor));
 	}
-	if(have_id)keys = panel_keys(false) && keys;
+	if(have_id && !p1462_boot_calibration_skipped)keys = panel_keys(false) && keys;
 	lck_mtx_unlock(panel_lock);
 
 	panel_id = (uint32_t)id[0] << 16 | (uint32_t)id[1] << 8 | id[2];
@@ -923,10 +1073,11 @@ static unsigned p146_probe_locked(unsigned phase,unsigned scope){
     struct p146_ddic *v=phase==1?&p146_base:&p146_after;
     struct p1278_dpu_state d={0};struct p1278_link_state l={0};
     uint8_t id[3];unsigned reason=0;
-    bool captured=false;
+    bool captured=false,admission_closed=false;
     p146_probe_seq++;*v=(struct p146_ddic){0};p146_probe_until=deadline_us(500000);
     if(phase==1){p146_ready=0;p146_base_level=-1;}
-    if(!hakios_p1278_dpu_hold_begin()){reason=1;goto done;}
+    admission_closed=hakios_p1271462_prepare_awake();
+    if(!admission_closed || hakios_display_requested_on()!=1 || !hakios_p1278_dpu_hold_begin()){reason=1;goto done;}
     p1278_link_capture(&l);captured=hakios_p1278_dpu_capture(&d);
     if(!captured || p1278_admission(captured,&l,&d) ||
        !p1278_drain_held(d.frame)){reason=2;goto release;}
@@ -972,6 +1123,7 @@ release:
     if(captured && !p1278_drain_held(d.frame) && !reason)reason=6;
     if(!hakios_p1278_dpu_hold_end()){reason=7;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
 done:
+    if(admission_closed)hakios_p1271462_cancel();
     if(hakios_p1278_dpu_hold_faulted()){reason=7;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
     if(hakios_display_requested_on()!=1 && !reason)reason=8;
     if(mach_absolute_time()>=p146_probe_until && !reason)reason=9;
@@ -990,6 +1142,10 @@ static bool p146_profile_valid(void){
        !p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true)))return false;
     return true;
 }
+static bool p1462_frame_same(const struct p1278_dpu_state *d){
+    return p1278_off_mode==2?p1462_dpu_frame_same(&p1278_pre_dpu,d):
+        p1278_dpu_same(&p1278_pre_dpu,d);
+}
 static bool p1278_completed(uint32_t gen,uint64_t now){
     struct p1278_link_state l;
     struct p1278_dpu_state d;
@@ -1001,7 +1157,7 @@ static bool p1278_completed(uint32_t gen,uint64_t now){
     bool captured=hakios_p1278_dpu_capture(&d);
     uint32_t why=p1278_admission(captured,&l,&d);
     if(!captured || d.frame!=frame || !p1278_link_same(&p1278_pre_link,&l) ||
-       !p1278_dpu_same(&p1278_pre_dpu,&d))why|=P78_CHANGED;
+       !p1462_frame_same(&d))why|=P78_CHANGED;
     if(why){p1278_refusal|=why;p146_note_refusal(why);return false;}
     p1278_first_frame=submitted;p1278_done_frame=frame;return true;
 }
@@ -1030,7 +1186,7 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
             if(held){
                 p1278_link_capture(&l);
                 ok=hakios_p1278_dpu_capture(&d) && d.frame==frame &&
-                    p1278_dpu_wqhd(&d) && p1278_dpu_same(&p1278_pre_dpu,&d) &&
+                    p1278_dpu_wqhd(&d) && p1462_frame_same(&d) &&
                     p1278_link_same(&p1278_pre_link,&l) && p1278_drain_held(frame);
                 if(ok){p1278_snapshot("post29",&l,&d);p146_host_snapshot(5);}
                 if(!hakios_p1278_dpu_hold_end()){
@@ -1063,7 +1219,7 @@ static void fresh_worker(thread_call_param_t a __unused,thread_call_param_t b __
         struct p1278_link_state l;struct p1278_dpu_state d;
         if(held)p1278_link_capture(&l);
         latched=held && hakios_p1278_dpu_capture(&d) && d.frame==p1278_done_frame &&
-            p1278_dpu_wqhd(&d) && p1278_dpu_same(&p1278_pre_dpu,&d) &&
+            p1278_dpu_wqhd(&d) && p1462_frame_same(&d) &&
             p1278_link_same(&p1278_pre_link,&l) && p1278_drain_held(d.frame) &&
             !p1277_panel_failed && hakios_display_requested_on()==1;
         if(latched){p1278_snapshot("complete",&l,&d);if(p1278_off_mode==2)p146_host_snapshot(4);}
@@ -1181,7 +1337,14 @@ static int p1278_power_locked(bool on){
         }
         if(!p1278_panel_id_ok(panel_id) || !panel_write || panel_level<0 ||
            (p1278_mode==2 && !(p1278_reviewed&1u))){
-            p1278_refusal=P78_ID;p1278_reason=1;p1277_panel_retire();fresh_disarm();return EBUSY;
+            p1278_refusal=P78_ID;p1278_reason=1;p1277_panel_retire();fresh_disarm();
+            if(p1279_panel && !panel_asleep && !p1277_panel_wake_uncertain)hakios_p12711_pilot_release(2);
+            return EBUSY;
+        }
+        if(p1278_mode==2 && !hakios_p1271462_prepare()){
+            p1278_refusal=P78_HOLD;p1278_reason=1;p1277_panel_retire();fresh_disarm();
+            if(p1279_panel && !panel_asleep && !p1277_panel_wake_uncertain)hakios_p12711_pilot_release(2);
+            return EBUSY;
         }
         if(p1278_mode==2)say("p127145-off: begin gen=%u requested=%d at=%llu\n",fresh_gen,hakios_display_requested_on(),(unsigned long long)mach_absolute_time());
         if(!(p1278_mode==2?hakios_p127144_dpu_hold_quiet():hakios_p1278_dpu_hold_begin())){
@@ -1190,6 +1353,7 @@ static int p1278_power_locked(bool on){
             if(hakios_p1278_dpu_hold_faulted()){p1278_refusal|=P78_RESTORE;p1278_reason=8;
                 __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
             p1277_panel_retire();fresh_disarm();
+            if(p1278_mode==2)hakios_p1271462_cancel();
             /* A pre-DCS refusal with no hold fault is a safe retirement.
              * Leave failed sticky, release exclusive owner only if awake. */
             if(p1279_panel && !panel_asleep && !p1277_panel_wake_uncertain)hakios_p12711_pilot_release(2);
@@ -1205,6 +1369,7 @@ static int p1278_power_locked(bool on){
             bool released=hakios_p1278_dpu_hold_end();
             if(!released){p1278_refusal|=P78_RESTORE;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
             p1278_reason=released?2:8;p1277_panel_retire();fresh_disarm();
+            if(p1278_mode==2)hakios_p1271462_cancel();
             say("p12781-panel: pre-off refused mask=%x released=%u (no DCS)\n",p1278_refusal,released);
             if(p1279_panel && released && !panel_asleep && !p1277_panel_wake_uncertain)hakios_p12711_pilot_release(2);
             return EIO;
@@ -1223,6 +1388,7 @@ static int p1278_power_locked(bool on){
             p1278_refusal|=P78_DRAIN;
             if(!released){p1278_refusal|=P78_RESTORE;__atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);}
             p1278_reason=released?2:8;p1277_panel_retire();fresh_disarm();
+            if(p1278_mode==2)hakios_p1271462_cancel();
             if(p1279_panel && released && !panel_asleep && !p1277_panel_wake_uncertain)hakios_p12711_pilot_release(2);
             return EIO;
         }
@@ -1247,7 +1413,11 @@ static int p1278_power_locked(bool on){
             IOSleep(100);
             if(!hakios_p1278_dpu_held_idle(p1278_pre_dpu.frame))second=false;
         }
-        bool released=hakios_p1278_dpu_hold_end();
+        /* Deep OFF transfers the mask to a persistent owner without
+         * releasing TE. No mutex is held while the panel sleeps. */
+        bool released=p1278_off_mode==2 ?
+            hakios_p1271462_park(p1278_pre_dpu.frame,first&&second&&p1278_drain_held(p1278_pre_dpu.frame)) :
+            hakios_p1278_dpu_hold_end();
         panel_asleep=true;fresh_off_ok=first&&second&&released;
         if(fresh_off_ok){
             p1278_off_count++;
@@ -1256,6 +1426,7 @@ static int p1278_power_locked(bool on){
             __atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
         }else{
             p1278_reason=3;fresh_fault++;p1277_panel_retire();p1278_reviewed=0;
+            if(p1278_off_mode==2)p144_ddic_fenced=true;
             p1278_refusal|=P78_COMMAND;if(!released)p1278_refusal|=P78_RESTORE;
             __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
         }
@@ -1265,7 +1436,7 @@ static int p1278_power_locked(bool on){
     __atomic_store_n(&p1277_panel_wake_uncertain,1,__ATOMIC_RELEASE);
     struct p1278_link_state l;
     struct p1278_dpu_state d;
-    bool held=hakios_p1278_dpu_hold_begin();
+    bool held=p1278_off_mode==2?hakios_p1271462_adopt():hakios_p1278_dpu_hold_begin();
     bool valid=false;
     if(held){
         p1278_link_capture(&l);
@@ -1280,11 +1451,22 @@ static int p1278_power_locked(bool on){
     }else p1278_refusal|=P78_HOLD;
     p146_note_refusal(p1278_refusal);
     bool replay=valid && fresh_off_ok && !p1277_panel_failed;
+    /* Never send Sleep-Out without a proven adopted mask and exact
+     * pre-wake link/DSC invariants. No compatibility 11 on this path. */
+    if(p1278_off_mode==2 && (!held || !replay || hakios_display_requested_on()!=1)){
+        if(held)(void)hakios_p1271462_finish(false);
+        p144_ddic_fenced=true;p1278_reason=4;p1277_panel_retire();p1278_reviewed=0;
+        p1278_refusal|=P78_COMMAND;p146_note_refusal(p1278_refusal);
+        return EIO;
+    }
     bool sleepout=true;
     if(p1278_off_mode==2){
         if(replay)replay=p1278_dsc_decoder(); /* COMP + PPS before 11 */
-        sleepout=dsim_send(key,sizeof(key)) && dsim_send(out,sizeof(out));
-        sleepout=dsim_send(close,sizeof(close)) && sleepout;
+        bool started=replay && hakios_p1278_dpu_held_idle(d.frame) &&
+            hakios_display_requested_on()==1;
+        sleepout=started && dsim_send(key,sizeof(key)) && dsim_send(out,sizeof(out));
+        if(started && p1278_fifo_idle())sleepout=dsim_send(close,sizeof(close)) && sleepout;
+        else sleepout=false;
         p143_sleepout_at=mach_absolute_time();
         p1278_not_before=deadline_us(120000);
         /* The old path unmasked TE after only 30ms, so a frame could
@@ -1307,19 +1489,29 @@ static int p1278_power_locked(bool on){
     if(p146_restore_ca && !brightness_error)p146_applied|=P146_CA;
     p146_restore_ca=false;
     if(p1278_off_mode==2)IOSleep(5);
-    bool drained=held && p1278_fifo_idle() && hakios_display_requested_on()==1;
+    bool drained=held && (p1278_off_mode==2?p1278_drain_held(d.frame):p1278_fifo_idle()) && hakios_display_requested_on()==1;
     /* Publish the new generation before releasing TE: a normal renderer
      * may queue a fresh buffer while the trigger is still held. The worker
      * cannot run until panel_lock is released, after restore is witnessed. */
     p1278_drain_samples=0;p1278_first_frame=p1278_done_frame=0;
     clock_interval_to_deadline(650,NSEC_PER_MSEC,&fresh_deadline);
-    __atomic_store_n(&fresh_ready,fresh_gen,__ATOMIC_RELEASE);
-    bool released=held && hakios_p1278_dpu_hold_end();
+    if(p1278_off_mode!=2 || (drained && sleepout && replay && !brightness_error))
+        __atomic_store_n(&fresh_ready,fresh_gen,__ATOMIC_RELEASE);
+    bool released=held && (p1278_off_mode==2 ?
+        hakios_p1271462_finish(drained && sleepout && replay && !brightness_error) :
+        hakios_p1278_dpu_hold_end());
     p143_release_at=mach_absolute_time();
     if(!drained)p1278_refusal|=P78_FIFO;
     if(!released)p1278_refusal|=P78_RESTORE;
     if(!sleepout || brightness_error || !replay)p1278_refusal|=P78_COMMAND;
     p146_note_refusal(p1278_refusal);
+    if(p1278_off_mode==2 && !released){
+        __atomic_store_n(&fresh_ready,0,__ATOMIC_RELEASE);
+        p144_ddic_fenced=true;p1278_reason=4;p1277_panel_retire();p1278_reviewed=0;
+        /* panel_asleep remains true/uncertain; no wake worker or 29. */
+        say("p1271462: deep restore failed; admission closed, recovery required refusal=%x\n",p1278_refusal);
+        return EIO;
+    }
     panel_asleep=false;
     p1278_wake_cmd_ok=sleepout && !brightness_error && held && released && drained &&
         (p1278_off_mode==1 || replay) && !hakios_p1278_dpu_hold_faulted();
@@ -1722,6 +1914,42 @@ static int p1461_rx_stats(__unused struct sysctl_oid *o,__unused void *a,__unuse
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271461_rx_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1461_rx_stats,"A","Rev14.6.1 independent boot ID and RX boundary witness");
+static int p1462_rx_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[360];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 id=%06x source=%u attempts=%u id_reason=%u boot_vendor_skipped=%u rx_fenced=%u rx_reason=%u rx_sub=%x rx_n=%u rx_first=%x rx_pre=%x rx_final=%x",
+        panel_id,p1462_id_source,p1462_id_count,p1461_id_reason,p1462_boot_calibration_skipped,p146_rx_fenced,p146_rx_reason,p1462_rx_sub,p1462_rx_n,p1461_rx_first,p1461_rx_pre,p146_rx_irq);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271462_rx_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1462_rx_stats,"A","Rev14.6.2 actual legacy boot ID and strict vendor RX subgates");
+static int p1462_id_words(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[864];lck_mtx_lock(panel_lock);
+    unsigned n=0;const uint32_t *w=NULL;size_t at=0;
+    if(b==8){
+        n=p1462_rx_n;w=p1462_rx_word;
+        at=(size_t)snprintf(out,sizeof(out),"version=1 words=%u reason=%u sub=%x",n,p146_rx_reason,p1462_rx_sub);
+    }else{
+        unsigned i=(unsigned)b&3u;
+        if(i>=3 || i>=p1462_id_count){lck_mtx_unlock(panel_lock);return ENOENT;}
+        const struct p1462_id_trace *t=&p1462_id_trace[i];
+        n=(b&4)?t->stale:t->n;w=(b&4)?t->stale_word:t->word;
+        at=(size_t)snprintf(out,sizeof(out),"version=1 attempt=%u reason=%u got=%u stale=%u words=%u pre=%x first_irq=%x final_irq=%x fifo=%x",
+            i+1,t->reason,t->got,t->stale,n,t->pre,t->first_irq,t->final_irq,t->fifo);
+    }
+    for(unsigned i=0;i<n && i<RX_WORDS && at+10<sizeof(out);i++)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at," %08x",w[i]);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1462_RAW(name,slot) SYSCTL_PROC(_kern_hakios,OID_AUTO,name,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,slot,p1462_id_words,"A","Rev14.6.2 retained bounded RX words")
+P1462_RAW(p1271462_id0,0);
+P1462_RAW(p1271462_id1,1);
+P1462_RAW(p1271462_id2,2);
+P1462_RAW(p1271462_stale0,4);
+P1462_RAW(p1271462_stale1,5);
+P1462_RAW(p1271462_stale2,6);
+P1462_RAW(p1271462_rx_last,8);
+#undef P1462_RAW
 void
 hakios_s6e3ha8_init(void)
 {
