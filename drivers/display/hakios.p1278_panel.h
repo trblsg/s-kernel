@@ -2,6 +2,25 @@
 #define HAKIOS_P1278_PANEL_H
 #include <stdint.h>
 #include <stdbool.h>
+/* Rev14.7: guard and DDIC Sleep-In are independent capabilities.
+ * The selector is runtime-only, frozen for one OFF/ON cycle. */
+enum { P147_DEEP=0,P147_SHALLOW=1,P147_GUARDED_SHALLOW=2 };
+enum { P147_OFF_GUARDED_SHALLOW=3 };
+static inline uint32_t p147_off_mode_for_selector(uint32_t selector){
+    switch(selector){
+    case P147_DEEP:return 2;
+    case P147_SHALLOW:return 1;
+    case P147_GUARDED_SHALLOW:return P147_OFF_GUARDED_SHALLOW;
+    default:return 0;
+    }
+}
+static inline bool p147_uses_guard(uint32_t mode){
+    return mode==2 || mode==P147_OFF_GUARDED_SHALLOW;
+}
+static inline bool p147_trial_shallow(uint32_t mode,bool direct){
+    return direct && (mode==1 || mode==P147_OFF_GUARDED_SHALLOW);
+}
+
 /* Hardware constants transcribed from Samsung's S0/S1 WQHD tables,
  * pinned e5906667068efe49ad6a5494296f77965f2e5c5e. See docs/s9-p1278.md.
  * Both variants' 128-byte DSC decoder PPS are identical. No vendor power,

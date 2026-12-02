@@ -9,6 +9,14 @@ static void bad(const uint32_t *w,unsigned n,unsigned len,unsigned want){
     for(unsigned i=0;i<sizeof(out);i++)assert(out[i]==0xa5);
 }
 int main(void){
+    assert(p147_off_mode_for_selector(P147_DEEP)==2);
+    assert(p147_off_mode_for_selector(P147_SHALLOW)==1);
+    assert(p147_off_mode_for_selector(P147_GUARDED_SHALLOW)==3);
+    assert(p147_off_mode_for_selector(3)==0 && p147_off_mode_for_selector(UINT32_MAX)==0);
+    assert(!p147_uses_guard(0) && !p147_uses_guard(1));
+    assert(p147_uses_guard(2) && p147_uses_guard(3) && !p147_uses_guard(4));
+    assert(!p147_trial_shallow(1,false) && !p147_trial_shallow(2,true));
+    assert(p147_trial_shallow(1,true) && p147_trial_shallow(3,true));
     uint8_t out[40]={0};
     uint32_t id[]={0x0000031c,0x00434491,8};
     assert(!p146_rx_parse(id,3,out,3) && out[0]==0x91 && out[1]==0x44 && out[2]==0x43);

@@ -252,3 +252,7 @@ static int p1271469_revision (__unused struct sysctl_oid *o,__unused void *a,__u
     int v=1469;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271469_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1271469_revision,"I","Rev14.6.9 captured full live PANEL_SET_BL restore identity");
+static int p127147_revision (__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=147;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127147_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127147_revision,"I","Rev14.7 guarded shallow and board qualification identity");

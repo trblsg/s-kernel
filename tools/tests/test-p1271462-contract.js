@@ -13,7 +13,7 @@ assert(power.indexOf('hakios_p1271462_prepare()')<power.indexOf('hakios_p127144_
 assert(power.includes('hakios_p1271462_park(p1278_pre_dpu.frame,first&&second&&p1278_drain_held'));
 assert(power.indexOf('(!held || !replay || hakios_display_requested_on()!=1)')<power.indexOf('dsim_send(out,sizeof(out))'));
 assert(power.includes('hakios_p1271462_adopt()')&&power.includes('hakios_p1271462_finish(drained && sleepout && replay && !brightness_error)'));
-assert(power.includes('if(p1278_off_mode==2 && !released)')&&power.includes('p144_ddic_fenced=true'));
+assert(power.includes('if((p1278_off_mode==2 && !released) || (shallow_trial && (!released || !drained || !replay)))')&&power.includes('p144_ddic_fenced=true'));
 assert(power.includes('!p1278_dpu_same(&p1278_pre_dpu,&d)')); // exact before 11
 assert(p.includes('p1462_frame_same(&d)')&&h.includes('normalized.src_size=a->src_size')&&h.includes('normalized.dpp_in=a->dpp_in'));
 const g=cut(d,'static bool p1462_witness_locked','SYSCTL_DECL(_kern_hakios);');

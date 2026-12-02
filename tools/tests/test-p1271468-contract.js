@@ -20,7 +20,7 @@ assert(choose.includes('p1468_selected==P1468_STOCK_LONG2'));
 assert(choose.includes('profile&=~P146_SHORT'));
 
 const power=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
-assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
+assert(power.includes('p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
 assert(power.includes('p1271469: direct repair admitted'));
 assert(power.indexOf('p1468_selected=p1468_variant')<power.indexOf('p1464_choose_profile()'));
 
@@ -36,7 +36,7 @@ assert(area.includes('if(p1468_selected==P1468_LEGACY_REPRIME)p1468_legacy_repla
 assert(area.includes('else p1468_stock_replays++;'));
 
 const wake=cut(p,'static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
-assert(wake.includes('if(replay)replay=p1278_dsc_decoder(); /* COMP + PPS before 11 */'));
+assert(wake.includes('if(replay){p147_decoder_attempts++;replay=p1278_dsc_decoder();} /* COMP + PPS before 11 */'));
 assert(wake.indexOf('p1278_dsc_decoder()')<wake.indexOf('dsim_send(out,sizeof(out))'));
 assert(wake.indexOf('IOSleep(120)')<wake.indexOf('p1278_full_area()'));
 

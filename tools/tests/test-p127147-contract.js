@@ -1,0 +1,32 @@
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const root=path.join(__dirname,'../..');
+const read=f=>fs.readFileSync(path.join(root,f),'utf8').replace(/\r\n/g,'\n');
+const p=read('drivers/display/panel/hakios.s6e3ha8.c');
+const h=read('drivers/display/hakios.p1278_panel.h');
+const t=read('drivers/power/hakios.thermal_provider.c');
+function cut(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)}
+function has(s,...terms){for(const term of terms)assert(s.includes(term),term)}
+has(h,'case P147_DEEP:return 2;','case P147_SHALLOW:return 1;','case P147_GUARDED_SHALLOW:return P147_OFF_GUARDED_SHALLOW;','default:return 0;','return mode==2 || mode==P147_OFF_GUARDED_SHALLOW;');
+const power=cut(p,'static int p1278_power_locked(bool on)','int hakios_s6e3ha8_power(bool on);');
+has(power,'const bool guard=p147_uses_guard(p1278_mode);','if(guard && !hakios_p1271462_prepare())','guard?hakios_p127144_dpu_hold_quiet():hakios_p1278_dpu_hold_begin()','if(guard)hakios_p1271462_cancel();','bool released=guard ?','hakios_p1271462_park','const bool guard=p147_uses_guard(p1278_off_mode);','bool held=guard?hakios_p1271462_adopt()','!p1278_dpu_same(&p1278_pre_dpu,&d)','(guard || shallow_trial) && (!held || !replay','bool released=held && (guard ?','hakios_p1271462_finish(drained && sleepout && replay && !brightness_error)');
+const off=cut(power,'bool second=true;','bool released=guard ?');
+has(off,'if(p1278_off_mode==2){\n            p147_sleep_in_attempts++;','dsim_send(in,sizeof(in))','if(p1278_off_mode==2){\n            IOSleep(100);');
+const wake=cut(power,'bool sleepout=true;','if(!p1279_panel && held');
+has(wake,'if(p1278_off_mode==2){','p147_decoder_attempts++;replay=p1278_dsc_decoder()','p147_sleep_out_attempts++','dsim_send(out,sizeof(out))','IOSleep(120)','p147_replay_attempts++;replay=p1278_full_area()');
+has(power,'bool full_bl=p1278_off_mode==2 && (p146_profile&P146_BL);','int brightness_error=shallow_trial?0:','if(p1278_off_mode==2){fresh_sleep++;__atomic_store_n(&p1277_panel_sleep_verified,1','if((!guard && !shallow_trial) || (drained && sleepout && replay && !brightness_error))','p147_off_ms=ns/NSEC_PER_MSEC');
+assert(power.indexOf('__atomic_store_n(&fresh_ready,fresh_gen')<power.indexOf('hakios_p1271462_finish(drained'));
+const worker=cut(p,'static void fresh_worker','int\nhakios_p9_panel_auto_on');
+has(worker,'if(rev8 && p147_is_shallow(p1278_off_mode))allow29=p1278_wake_cmd_ok && held && latched;','if(rev8 && allow29 && p147_is_shallow(p1278_off_mode) && panel_level!=p147_sent_level)','if(ok)p147_shallow_blocked=false;','p144_post_gen=fresh_gen','if(rev8 && ok && !latched && p1278_wake_cmd_ok && p1278_off_mode==1)');
+assert(worker.indexOf('panel_level!=p147_sent_level')<worker.indexOf('ok=dsim_send(key_on,sizeof(key_on))'));
+const admit=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
+has(admit,'p1278_mode=p147_off_mode_for_selector(p147_selector);','p146_profile=p147_selector==P147_DEEP?p1464_choose_profile():0;','p147_selector==P147_DEEP && p1469_restore==P1469_CAPTURED_SETBL','p1467_direct_armed=false;p1467_arm_consumed++');
+const selector=cut(p,'static int p147_mode_sysctl','/* P127147.4/5');
+has(selector,'if(v>P147_GUARDED_SHALLOW)return ENOTSUP;','p1467_direct_armed || p1463_attempted','!p146_awake_idle()','p147_selector=(uint32_t)v;');
+const arm=cut(p,'static int p1467_arm_sysctl','/* Explicit optional vendor qualification');
+has(arm,'(p147_selector==P147_DEEP && !p1469_restore_ready())','clock_interval_to_deadline(30000,NSEC_PER_MSEC,&p1467_arm_until)');
+const board=cut(p,'static uint32_t p147_read_word','/* Passive host geometry snapshot');
+has(board,'0x80,&p147_board_words[0]','0xc0,&p147_board_words[3]','0x140,&p147_board_words[6]','0x160,&p147_board_words[9]','0x1008,0x1804,0x2004,0x203c,0x2040,0x205c,0x3020','ownership=0 pmic_read=0 reset_write=0 rail_write=0');
+assert(!/hakios_hsi2c_|\bwr\s*\(|0x14350000|\*\([^)]*\)\s*=/.test(board),'board probe must not touch controller or mutate hardware');
+has(p,'if(!locked && (p1463_brightness_blocked || p147_shallow_blocked))','p147_selector!=P147_DEEP)return false;','p147_is_shallow(p1278_off_mode) && p144_post_result!=1','p127147_board_probe','p127147_scanout_probe','p127147_stats');
+has(t,'p127147_revision','int v=147;');
+console.log('Rev14.7 contract: independent guard/DDIC sleep, strict pre29/post29, deferred brightness, one-shot mode, passive board probe and hardware-write fence PASS');

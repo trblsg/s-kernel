@@ -29,7 +29,7 @@ assert(probe.includes('p1271465_vendor_probe'));
 assert(probe.includes('p1464_state,__ATOMIC_ACQUIRE)!=3'));
 const power=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
 assert(power.includes('else if(p1465_direct_disabled)why=7;'));
-assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
+assert(power.includes('p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
 const abort=cut(d,'bool hakios_p1271465_awake_abort(void)','static void p1278_transition_exit');
 assert(abort.includes('p1462_phase!=1'));
 assert(abort.includes('__atomic_store_n(&p1278_hold_fault,false'));

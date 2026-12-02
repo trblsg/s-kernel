@@ -21,7 +21,7 @@ assert(fresh.includes('if(p1463_direct && ok)p1463_brightness_blocked=false;'));
 assert(fresh.includes('p146_applied!=p146_profile'));
 assert(src.includes('if(p1463_direct && p1278_off_mode==2 && p1278_replay_ok')&&src.includes('if(result==1)p1464_host_done=1;'));
 assert(src.includes('bool clock=(!p1463_direct || (p146_profile&P146_FFC))'));
-assert(src.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
+assert(src.includes('p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
 assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){}'));
 assert(src.includes('if(!p1465_vendor_qualified || p146_rx_fenced'));
 assert(!capture.includes('hakios_p1271462_park(')&&!capture.includes('p144_ddic_fenced=true')&&!capture.includes('p1277_panel_wake_uncertain'));
