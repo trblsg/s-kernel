@@ -37,18 +37,12 @@
  *                every change of brightness.
  *   B1           the AOR, two bytes from Samsung's table, within the range this driver sent before (0x000C-0x0B76).
  *   F7 03        takes what was sent ("gamma update"), as before.
- * Left out of Samsung's set-bl sequence, so as the boot loader set them:
- *   B5           TSET, MPS and ELVSS (and, at offset 22, ELVSS's temperature part). ELVSS is a supply voltage of the
- *                panel (its OLEDs' cathode), set by Samsung per luminance and per temperature, the temperature from a
- *                thermistor this driver does not read: a voltage register, so not touched. The light is the gamma's
- *                and the AOR's; what the boot loader's ELVSS does at the ends of the range (Samsung's: 0x12 at 2 nits,
- *                0x22 from 14 to about 120, 0x16 at 400; MPS 0xCC up to 39 nits, 0xDC above) is for the phone to show.
- *   F4           VGH and VINT, supply voltages: not touched. (Samsung's VINT is 0x23 at every luminance to 400 nits.)
- *   B4, 55       ACL, the current limit Samsung turns on to save power: left as it is.
- *   B8, B1+6,    IRC (17 values per brightness step, and on) and the "POC compensation" (B1 at offset 6, B8 at 0x53,
- *   B8+0x53      per luminance): Samsung's compensations of the picture, sent with the gamma on Android; the sources do
- *                not say what they compensate. Left as the boot loader set them: if colours at the ends of the range
- *                look wrong on the phone, they are the next to look at.
+ * Ordinary brightness still leaves B5/F4/B4/55/B8/POC alone. Rev14.6.9's explicit Deep experiment is different:
+ * before Sleep-In its one-shot vendor probe pair-reads the exact live values at Samsung's documented GPARA offsets
+ * (including B5+22, B4+0x0F, B8+18, B1+6 and B8+0x53). It permits Deep only if all pairs agree and C5/CA/AOR are
+ * qualified at the same brightness. After Sleep-Out it replays those captured bytes in Samsung PANEL_SET_BL order,
+ * then F7 03. No ELVSS/VGH/VINT/ACL/IRC/POC value is synthesized or taken from a generic table. A failed/missing
+ * capture therefore sends no experimental Deep DCS instead of guessing a panel voltage or compensation state.
  *
  * The fallback, with panel_gamma=0 or when the MTP cannot be read: the AOR alone, as before. B1 from the dimmest of
  * Samsung's table for this panel (its level 0: 0x0B76 on S0, 0x0B72 on S1; 0x0B76 when the ID was not read) to 0x000C
@@ -211,6 +205,12 @@ static uint64_t p1467_arm_until;
 enum { P1468_STOCK_SHORT=0,P1468_LEGACY_REPRIME=1,P1468_STOCK_LONG2=2 };
 static uint32_t p1468_variant=P1468_STOCK_SHORT,p1468_selected=P1468_STOCK_SHORT;
 static uint32_t p1468_variant_changes,p1468_stock_replays,p1468_legacy_replays;
+/* Rev14.6.9: default test replays the exact live Samsung PANEL_SET_BL
+ * state captured by the explicit awake vendor probe. No guessed voltage,
+ * ACL, IRC or POC value is ever written. */
+enum { P1469_BASELINE=0,P1469_CAPTURED_SETBL=1 };
+static uint32_t p1469_restore=P1469_CAPTURED_SETBL,p1469_selected=P1469_CAPTURED_SETBL;
+static uint32_t p1469_changes,p1469_capture_ok,p1469_setbl_runs,p1469_setbl_steps,p1469_setbl_failed;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
 extern bool hakios_p1271463_power_idle(void);
@@ -931,11 +931,18 @@ static uint32_t p144_pll_stable,p144_pll_enable,p144_ffc_pre;
 static uint32_t p144_post_gen,p145_post_last_gen,p144_post_submit,p144_post_done,p144_post_result,p144_visual_pass,p144_visual_fail;
 static uint64_t p144_post_until,p144_display29_at,p144_post_release_at;
 /* Runtime-only variants. Known-good readback is required for FFC/CA. */
-enum { P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8 };
+enum { P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8,P146_BL=16 };
+enum { P1469_BL_B5=1u<<0,P1469_BL_ELVSS_T=1u<<1,P1469_BL_F4=1u<<2,P1469_BL_B4=1u<<3,
+       P1469_BL_ACL_DIM=1u<<4,P1469_BL_ACL_ON=1u<<5,P1469_BL_IRC=1u<<6,P1469_BL_IRC_ON=1u<<7,
+       P1469_BL_POC1=1u<<8,P1469_BL_POC2=1u<<9,P1469_BL_ALL=(1u<<10)-1 };
 static uint32_t p146_profile,p146_applied,p146_ready,p146_probe_seq,p146_probe_reason;
 static uint32_t p146_pre_pll[5],p146_boot_pll[5],p146_boot_stable,p146_boot_enable;
 static int p146_base_level=-1;
-struct p146_ddic {uint32_t valid;uint8_t status[5],ca[HA8_CA],aor[2],ffc[5];};
+struct p146_ddic {
+    uint32_t valid,bl_valid;
+    uint8_t status[5],ca[HA8_CA],aor[2],ffc[5];
+    uint8_t b5[3],elvss_t,f4[2],b4[6],acl_dim,acl_on,irc[17],irc_on,poc1[10],poc2[2];
+};
 static struct p146_ddic p146_base,p146_after;
 static uint32_t p146_probe_cmd,p146_probe_scope,p146_refusal_or,p146_refusal_first,p146_refusal_last,p146_refusal_count;
 static bool p146_baseline_attempt,p146_after_attempt;
@@ -1160,6 +1167,63 @@ static bool p1278_full_area(void){
     }
     return done;
 }
+/* Rev14.6.9: replay the exact live PANEL_SET_BL state captured before
+ * Sleep-In. Every packet is preceded by an explicit B0 GPARA selection,
+ * including offset zero, so a failed/previous offset cannot redirect the
+ * next write. The sequence is Samsung S0's set_bl_cmdtbl order. */
+static bool p1469_setbl_step(unsigned step,uint8_t offset,const uint8_t *data,unsigned len){
+    bool ok=dsim_packet(0x15u|(0xb0u<<8)|((uint32_t)offset<<16),NULL,0);
+    /* Keep SET_BL on the already-proven long-write path used by ordinary
+     * brightness. Rev14.6.8 variant2 already showed SHORT is not the
+     * optical discriminator, so do not couple this new state experiment
+     * to that packet-type variable. */
+    if(ok)ok=dsim_send(data,len);
+    if(ok)p1469_setbl_steps|=1u<<step;
+    else if(!p1469_setbl_failed)p1469_setbl_failed=step+1;
+    return ok;
+}
+static bool p1469_set_bl_replay(void){
+    static const uint8_t key2[]={0xf0,0x5a,0x5a},close2[]={0xf0,0xa5,0xa5};
+    static const uint8_t take[]={0xf7,0x03};
+    if(p1469_selected!=P1469_CAPTURED_SETBL || !(p146_profile&P146_BL) ||
+       (p146_ready&(P146_FFC|P146_CA|P146_BL))!=(P146_FFC|P146_CA|P146_BL) ||
+       p146_base.bl_valid!=P1469_BL_ALL || p146_base_level<0)return false;
+    uint8_t gamma[1+HA8_CA]={REG_GAMMA},aor[3]={REG_AOR,p146_base.aor[0],p146_base.aor[1]};
+    uint8_t b5[4]={0xb5,p146_base.b5[0],p146_base.b5[1],p146_base.b5[2]};
+    uint8_t elvss_t[2]={0xb5,p146_base.elvss_t};
+    uint8_t f4[3]={0xf4,p146_base.f4[0],p146_base.f4[1]};
+    uint8_t b4[7]={0xb4,p146_base.b4[0],p146_base.b4[1],p146_base.b4[2],
+        p146_base.b4[3],p146_base.b4[4],p146_base.b4[5]};
+    uint8_t acl_dim[2]={0xb4,p146_base.acl_dim},acl_on[2]={0x55,p146_base.acl_on};
+    uint8_t irc[18]={0xb8},irc_on[2]={0xb8,p146_base.irc_on};
+    uint8_t poc1[11]={0xb1},poc2[3]={0xb8,p146_base.poc2[0],p146_base.poc2[1]};
+    for(unsigned i=0;i<HA8_CA;i++)gamma[1+i]=p146_base.ca[i];
+    for(unsigned i=0;i<17;i++)irc[1+i]=p146_base.irc[i];
+    for(unsigned i=0;i<10;i++)poc1[1+i]=p146_base.poc1[i];
+    p1469_setbl_runs++;p1469_setbl_steps=0;p1469_setbl_failed=0;
+    bool ok=dsim_send(key2,sizeof(key2));
+    if(ok)ok=p1469_setbl_step(0,0,gamma,sizeof(gamma));
+    if(ok)ok=p1469_setbl_step(1,0,aor,sizeof(aor));
+    if(ok)ok=p1469_setbl_step(2,0,b5,sizeof(b5));
+    if(ok)ok=p1469_setbl_step(3,22,elvss_t,sizeof(elvss_t));
+    if(ok)ok=p1469_setbl_step(4,0,f4,sizeof(f4));
+    if(ok)ok=p1469_setbl_step(5,0,b4,sizeof(b4));
+    if(ok)ok=p1469_setbl_step(6,0x0f,acl_dim,sizeof(acl_dim));
+    if(ok)ok=p1469_setbl_step(7,0,acl_on,sizeof(acl_on));
+    if(ok)ok=p1469_setbl_step(8,18,irc,sizeof(irc));
+    if(ok)ok=p1469_setbl_step(9,0,irc_on,sizeof(irc_on));
+    if(ok)ok=p1469_setbl_step(10,0x06,poc1,sizeof(poc1));
+    if(ok)ok=p1469_setbl_step(11,0x53,poc2,sizeof(poc2));
+    if(ok)ok=p1469_setbl_step(12,0,take,sizeof(take));
+    bool origin=dsim_packet(0x15u|(0xb0u<<8),NULL,0);
+    bool closed=dsim_send(close2,sizeof(close2));
+    ok=ok && origin && closed;
+    if(ok)p146_applied|=P146_CA|P146_BL;
+    else p144_ddic_fenced=true;
+    say("p1271469-setbl: run=%u ok=%u captured=%x steps=%x failed=%u level=%d origin=%u close=%u\n",
+        p1469_setbl_runs,ok,p146_base.bl_valid,p1469_setbl_steps,p1469_setbl_failed,p146_base_level,origin,closed);
+    return ok;
+}
 /* Direct awake capture: a fresh terminal IRQ and the full response
  * window, followed by an empty RX/TX FIFO, stopped data lanes and the
  * same held DPU frame. BTA_TOUT alone is not data provenance. The real
@@ -1301,6 +1365,26 @@ static bool p1464_pair(uint8_t reg,uint8_t *out,unsigned len,bool vendor){
     for(unsigned i=0;i<len;i++)out[i]=a[i];
     p1464_pairs++;return true;
 }
+/* Rev14.6.9: pair-read a vendor register at an exact Samsung GPARA
+ * offset. This is used only by the explicit awake probe. Resetting B0
+ * before each read prevents a previous offset from being accepted as
+ * another register's state. */
+static bool p1464_pair_at(uint8_t reg,uint8_t *out,unsigned len,uint8_t offset){
+    uint8_t a[40],b[40];
+    if(!p1464_continue() || !len || len>40)return false;
+    uint32_t gpara=0x15u|(0xb0u<<8)|((uint32_t)offset<<16);
+    if(!p1464_boundary() || (rd(DSIM_INTSRC)&P1464_RX_FATAL) || !dsim_packet(gpara,NULL,0)){
+        p1464_transport_bad=true;return false;
+    }
+    if(!p1464_rx_once(reg,a,len) || !p1464_continue())return false;
+    if(!p1464_boundary() || (rd(DSIM_INTSRC)&P1464_RX_FATAL) || !dsim_packet(gpara,NULL,0)){
+        p1464_transport_bad=true;return false;
+    }
+    if(!p1464_rx_once(reg,b,len) || !p1464_continue())return false;
+    if(!p146_bytes_same(a,b,len)){p1464_mismatches++;return false;}
+    for(unsigned i=0;i<len;i++)out[i]=a[i];
+    p1464_pairs++;return true;
+}
 /* Read twice with exact same bytes, and never continue a diagnostic
  * after display request changed. No BTA in the critical OFF/ON path. */
 static bool p146_read_pair(uint8_t reg,uint8_t *out,unsigned len){
@@ -1393,9 +1477,12 @@ done:
     return reason;
 }
 static bool p146_profile_valid(void){
-    if(p144_ddic_fenced || ((p146_profile&(P146_FFC|P146_CA)) & ~p146_ready) ||
-       ((p146_profile&(P146_FFC|P146_CA)) && p146_rx_fenced))return false;
+    if(p144_ddic_fenced || ((p146_profile&(P146_FFC|P146_CA|P146_BL)) & ~p146_ready) ||
+       ((p146_profile&(P146_FFC|P146_CA|P146_BL)) && p146_rx_fenced))return false;
     if((p146_profile&P146_CA) && (gamma_ready || panel_level!=p146_base_level))return false;
+    if((p146_profile&P146_BL) &&
+       (p146_base.bl_valid!=P1469_BL_ALL || panel_level!=p146_base_level ||
+        (p146_ready&(P146_FFC|P146_CA|P146_BL))!=(P146_FFC|P146_CA|P146_BL)))return false;
     if((p146_profile&P146_FFC) && (!p144_dphy || !p144_clock_witness() ||
        !p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true)))return false;
     return true;
@@ -1416,6 +1503,10 @@ static uint32_t p1464_choose_profile(void){
         (void)p144_clock_witness();
         if(p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true))profile|=P146_FFC;
     }
+    if(p1469_selected==P1469_CAPTURED_SETBL &&
+       (profile&(P146_FFC|P146_CA))==(P146_FFC|P146_CA) &&
+       (p146_ready&P146_BL) && p146_base.bl_valid==P1469_BL_ALL &&
+       panel_level==p146_base_level)profile|=P146_BL;
     return profile;
 }
 static bool p1462_frame_same(const struct p1278_dpu_state *d){
@@ -1814,9 +1905,11 @@ static int p1278_power_locked(bool on){
      * during sleep then uses the ordinary AOR-only path, never a fabricated
      * CA for a different level. Keep the latest desired level on error. */
     int restore_level=(p1463_direct && p146_restore_ca)?p146_base_level:desired;
+    bool full_bl=p1278_off_mode==2 && (p146_profile&P146_BL);
     int brightness_error=(p1278_off_mode==2 && (!replay || !sleepout))?EIO:
+        full_bl?(p1469_set_bl_replay()?0:EIO):
         restore_level>=0?panel_set_impl(restore_level,true):EINVAL;
-    if(p146_restore_ca && !brightness_error)p146_applied|=P146_CA;
+    if(!full_bl && p146_restore_ca && !brightness_error)p146_applied|=P146_CA;
     p146_restore_ca=false;
     if(p1463_direct && p1278_off_mode==2){
         if(!brightness_error && restore_level!=desired)
@@ -1896,6 +1989,7 @@ hakios_s6e3ha8_power(bool on)
         else if(p1465_direct_disabled)why=7;
         else if(__atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
                 __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==1)why=8;
+        else if(p1469_restore==P1469_CAPTURED_SETBL && !p1469_restore_ready())why=11;
         else if(!hakios_p1271463_power_idle() || hakios_p1271462_present_phase()!=0 ||
                 !hakios_p1271463_present_available())why=3;
         else if(__atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
@@ -1905,12 +1999,21 @@ hakios_s6e3ha8_power(bool on)
             say("p1271463: direct OFF deferred reason=%u (no DCS)\n",why);
             lck_mtx_unlock(panel_lock);return ENODEV;
         }
-        p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();
+        p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;
+        p146_profile=p1464_choose_profile();
+        if(p1469_selected==P1469_CAPTURED_SETBL && !(p146_profile&P146_BL)){
+            p1463_direct_reason=11;p1467_direct_armed=false;
+            hakios_p12711_pilot_release(2);
+            say("p1271469: full restore admission lost qualification; no DCS profile=%u ready=%x bl=%x\n",
+                p146_profile,p146_ready,p146_base.bl_valid);
+            lck_mtx_unlock(panel_lock);return ENODEV;
+        }
         p1464_selected=p146_profile;
         p1467_direct_armed=false;p1467_arm_consumed++;
         __atomic_store_n(&p1463_attempted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&p1277_panel_request,1,__ATOMIC_RELEASE);
-        say("p1271468: direct repair admitted id=%06x variant=%u profile=%u vendor_qualified=%u\n",panel_id,p1468_selected,p146_profile,p1465_vendor_qualified);
+        say("p1271469: direct repair admitted id=%06x variant=%u restore=%u profile=%u vendor_qualified=%u bl=%x\n",
+            panel_id,p1468_selected,p1469_selected,p146_profile,p1465_vendor_qualified,p146_base.bl_valid);
     }
 	/* Delay activation until an actual OFF request after panel init.
 	 * No early-boot DCS writes, no fake display event. */
@@ -2241,7 +2344,7 @@ static bool p146_awake_idle(void){
 static void p1464_capture_locked(void){
     struct p1278_dpu_state d={0};struct p1278_link_state l={0};
     uint8_t id[3];unsigned reason=0;bool gate=false,keys=false;
-    p146_probe_seq++;p146_probe_scope=P146_FFC|P146_CA;
+    p146_probe_seq++;p146_probe_scope=P146_FFC|P146_CA|(p1469_restore?P146_BL:0);
     p146_baseline_attempt=true;p146_ready=0;p146_base_level=-1;
     p1465_vendor_qualified=false;p1465_cleanup_ok=false;p1465_stage=1;
     p146_base=(struct p146_ddic){0};
@@ -2254,7 +2357,7 @@ static void p1464_capture_locked(void){
     if(!hakios_p1278_dpu_capture(&d) || p1278_admission(true,&l,&d) ||
        !p1278_drain_held(d.frame)){reason=2;goto release;}
     p1464_frame=d.frame;p1464_window=true;p1465_stage=4;
-    p146_probe_until=deadline_us(500000);
+    p146_probe_until=deadline_us(p1469_restore?2500000:500000);
     bool clk=p144_dphy && p144_clock_witness();
     uint32_t pll[5];for(unsigned i=0;i<5;i++)pll[i]=p144_pll[i];
     if(!p1464_pair(REG_ID,id,3,false)){reason=3;goto release;}
@@ -2273,6 +2376,18 @@ static void p1464_capture_locked(void){
     if(!p1464_transport_bad && p1464_pair(REG_GAMMA,p146_base.ca,HA8_CA,true) &&
        p146_ca_valid(p146_base.ca))p146_base.valid|=1u<<5;
     if(!p1464_transport_bad && p1464_pair(REG_AOR,p146_base.aor,2,true))p146_base.valid|=1u<<6;
+    if(!p1464_transport_bad && p1469_restore==P1469_CAPTURED_SETBL){
+        if(p1464_pair_at(0xb5,p146_base.b5,3,0))p146_base.bl_valid|=P1469_BL_B5;
+        if(!p1464_transport_bad && p1464_pair_at(0xb5,&p146_base.elvss_t,1,22))p146_base.bl_valid|=P1469_BL_ELVSS_T;
+        if(!p1464_transport_bad && p1464_pair_at(0xf4,p146_base.f4,2,0))p146_base.bl_valid|=P1469_BL_F4;
+        if(!p1464_transport_bad && p1464_pair_at(0xb4,p146_base.b4,6,0))p146_base.bl_valid|=P1469_BL_B4;
+        if(!p1464_transport_bad && p1464_pair_at(0xb4,&p146_base.acl_dim,1,0x0f))p146_base.bl_valid|=P1469_BL_ACL_DIM;
+        if(!p1464_transport_bad && p1464_pair_at(0x55,&p146_base.acl_on,1,0))p146_base.bl_valid|=P1469_BL_ACL_ON;
+        if(!p1464_transport_bad && p1464_pair_at(0xb8,p146_base.irc,17,18))p146_base.bl_valid|=P1469_BL_IRC;
+        if(!p1464_transport_bad && p1464_pair_at(0xb8,&p146_base.irc_on,1,0))p146_base.bl_valid|=P1469_BL_IRC_ON;
+        if(!p1464_transport_bad && p1464_pair_at(0xb1,p146_base.poc1,10,0x06))p146_base.bl_valid|=P1469_BL_POC1;
+        if(!p1464_transport_bad && p1464_pair_at(0xb8,p146_base.poc2,2,0x53))p146_base.bl_valid|=P1469_BL_POC2;
+    }
 close_keys:
     /* Even a clean read fence requires closing the keys and resetting
      * GPARA. No write if the transport/ownership is actually uncertain. */
@@ -2296,6 +2411,15 @@ close_keys:
         for(unsigned i=0;i<HA8_CA;i++)p146_restore_gamma[i]=p146_base.ca[i];
         p146_base_level=panel_level;p146_ready|=P146_CA;
     }
+    p1469_capture_ok=!p146_rx_fenced && p146_base.bl_valid==P1469_BL_ALL &&
+        (p146_ready&(P146_FFC|P146_CA))==(P146_FFC|P146_CA) &&
+        p146_base_level==panel_level;
+    if(p1469_capture_ok)p146_ready|=P146_BL;
+    if(p1469_restore==P1469_CAPTURED_SETBL)
+        say("p1271469-capture: bl_valid=%x all=%x ready=%x level=%d b5=%02x/%02x/%02x f4=%02x/%02x acl=%02x irc_on=%02x poc2=%02x/%02x\n",
+            p146_base.bl_valid,P1469_BL_ALL,p146_ready,p146_base_level,
+            p146_base.b5[0],p146_base.b5[1],p146_base.b5[2],p146_base.f4[0],p146_base.f4[1],
+            p146_base.acl_on,p146_base.irc_on,p146_base.poc2[0],p146_base.poc2[1]);
     if(p146_rx_fenced)reason=5;
     else if(!p1464_continue())reason=8;
 release:
@@ -2384,6 +2508,38 @@ static int p1468_variant_sysctl(__unused struct sysctl_oid *o,__unused void *a,_
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271468_variant,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1468_variant_sysctl,"I","Rev14.6.8 DDIC wake variant: 0 stock-short, 1 legacy-reprime-short, 2 stock-no-short");
 
+/* Rev14.6.9 full live SET_BL restore selector. Default 1 is the new
+ * experiment. Mode0 retains Rev14.6.8. Selection is frozen before any
+ * vendor probe so a capture can never be reinterpreted under another mode. */
+static int p1469_restore_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)p1469_restore,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v<P1469_BASELINE || v>P1469_CAPTURED_SETBL)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(p1467_direct_armed || p1463_attempted || p146_probe_seq ||
+       __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
+       __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==1 ||
+       !p146_awake_idle() || p143_review_pending || panel_asleep || fresh_ready){
+        lck_mtx_unlock(panel_lock);return EBUSY;
+    }
+    if(p1469_restore!=(uint32_t)v)p1469_changes++;
+    p1469_restore=(uint32_t)v;p1469_selected=p1469_restore;
+    say("p1271469-restore: selected=%u changes=%u\n",p1469_restore,p1469_changes);
+    lck_mtx_unlock(panel_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271469_restore,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1469_restore_sysctl,"I","Rev14.6.9 restore: 0 Rev1468 baseline, 1 captured full Samsung PANEL_SET_BL");
+
+static bool p1469_restore_ready(void){
+    if(p1469_restore==P1469_BASELINE)return true;
+    if(!p1465_vendor_qualified || p146_rx_fenced || p1464_transport_bad ||
+       p146_base.bl_valid!=P1469_BL_ALL || panel_level!=p146_base_level ||
+       (p146_ready&(P146_FFC|P146_CA|P146_BL))!=(P146_FFC|P146_CA|P146_BL) ||
+       !p144_dphy || !p144_clock_witness())return false;
+    return p146_live_ffc_ok(p144_pll_stable,p144_pll_enable,p144_pll,p146_pre_pll,true);
+}
+
 /* Rev14.6.7: direct Deep recovery is no longer eligible merely because
  * p1278=2 was present at boot. The user must arm one attempt while the
  * display is already awake/interactive. The arm expires after 30 s so a
@@ -2401,7 +2557,7 @@ static int p1467_arm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unu
     }
     if(p1463_attempted || p1465_direct_disabled || !p146_awake_idle() ||
        hakios_p1271463_thermal_stopped() || !hakios_p1271463_present_available() ||
-       hakios_p1271462_present_phase()!=0 ||
+       hakios_p1271462_present_phase()!=0 || !p1469_restore_ready() ||
        __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
        __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==0 ||
        __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)==1){
@@ -2411,7 +2567,7 @@ static int p1467_arm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unu
     p1467_direct_armed=true;p1467_arm_seq++;
     clock_interval_to_deadline(30000,NSEC_PER_MSEC,&p1467_arm_until);
     p1463_direct_reason=0;
-    say("p1271467-arm: seq=%u armed=1 variant=%u expires_at=%llu\n",p1467_arm_seq,p1468_variant,(unsigned long long)p1467_arm_until);
+    say("p1271467-arm: seq=%u armed=1 variant=%u restore=%u ready=%x expires_at=%llu\n",p1467_arm_seq,p1468_variant,p1469_restore,p146_ready,(unsigned long long)p1467_arm_until);
     lck_mtx_unlock(panel_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271467_arm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1467_arm_sysctl,"I","Rev14.6.7 explicit 30-second one-shot arm for direct Deep OFF");
@@ -2438,7 +2594,7 @@ static int p1465_vendor_probe_sysctl(__unused struct sysctl_oid *o,__unused void
     p1464_kick();
     return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_vendor_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_vendor_probe_sysctl,"I","Rev14.6.5 explicit optional awake C5/CA/B1 qualification");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271465_vendor_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1465_vendor_probe_sysctl,"I","Explicit awake C5/CA/B1 qualification; Rev14.6.9 restore1 also captures full live PANEL_SET_BL state");
 
 /* No-DDIC A/B primitive. It is safe even after vendor qualification was
  * disabled because it never touches RXFIFO, packet headers or panel keys. */
@@ -2596,6 +2752,16 @@ static int p1468_stats(__unused struct sysctl_oid *o,__unused void *a,__unused i
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271468_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1468_stats,"A","Rev14.6.8 stock-faithful/legacy/no-short DDIC wake selector summary");
+static int p1469_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[640];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 restore=%u selected=%u changes=%u capture_ok=%u bl_valid=%x bl_all=%x setbl_runs=%u steps=%x failed=%u variant=%u profile=%u applied=%u ready=%x qualified=%u level=%d base_level=%d post_result=%u",
+        p1469_restore,p1469_selected,p1469_changes,p1469_capture_ok,p146_base.bl_valid,P1469_BL_ALL,
+        p1469_setbl_runs,p1469_setbl_steps,p1469_setbl_failed,p1468_selected,p146_profile,p146_applied,
+        p146_ready,p1465_vendor_qualified,panel_level,p146_base_level,p144_post_result);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1271469_recovery_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1469_stats,"A","Rev14.6.9 captured full Samsung PANEL_SET_BL restore summary");
 static int p1464_raw(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[864];lck_mtx_lock(panel_lock);
@@ -2712,7 +2878,7 @@ hakios_s6e3ha8_init(void)
     if(p1463_direct){
         /* Default direct path is profile12 and performs no awake BTA.
          * Allocate the optional worker only for an explicit sysctl request. */
-        say("p1271468: direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime\n");
+        say("p1271469: direct Deep requires explicit arm; default restore1 requires explicit vendor capture of FFC/CA/full live PANEL_SET_BL; Rev1468 baseline remains restore0\n");
         thread_call_t call=thread_call_allocate(p1464_capture_worker,NULL);
         __atomic_store_n(&p1464_capture_call,call,__ATOMIC_RELEASE);
         __atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE);

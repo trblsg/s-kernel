@@ -21,12 +21,12 @@ assert(fresh.includes('if(p1463_direct && ok)p1463_brightness_blocked=false;'));
 assert(fresh.includes('p146_applied!=p146_profile'));
 assert(src.includes('if(p1463_direct && p1278_off_mode==2 && p1278_replay_ok')&&src.includes('if(result==1)p1464_host_done=1;'));
 assert(src.includes('bool clock=(!p1463_direct || (p146_profile&P146_FFC))'));
-assert(src.includes('p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();'));
+assert(src.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
 assert(src.includes('p1464_state,3,__ATOMIC_RELEASE')&&src.includes('hakios_p1271464_present_hint(void){}'));
 assert(src.includes('if(!p1465_vendor_qualified || p146_rx_fenced'));
 assert(!capture.includes('hakios_p1271462_park(')&&!capture.includes('p144_ddic_fenced=true')&&!capture.includes('p1277_panel_wake_uncertain'));
 assert(capture.includes('hakios_p1271465_awake_abort()'));
-assert(src.includes('direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime'));
+assert(src.includes('direct Deep requires explicit arm; default restore1 requires explicit vendor capture of FFC/CA/full live PANEL_SET_BL; Rev1468 baseline remains restore0'));
 const pre=String.raw`
 #include <assert.h>
 #include <stdbool.h>
@@ -58,15 +58,17 @@ const pre=String.raw`
 #define P545_DISP_GUARD_VOID(demand) do{(void)(demand);}while(0)
 typedef void *thread_call_t;
 typedef void *thread_call_param_t;
-enum {P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8};
+enum {P146_FFC=1,P146_CA=2,P146_SHORT=4,P146_DSU=8,P146_BL=16};
+enum {P1469_BL_B5=1u<<0,P1469_BL_ELVSS_T=1u<<1,P1469_BL_F4=1u<<2,P1469_BL_B4=1u<<3,P1469_BL_ACL_DIM=1u<<4,P1469_BL_ACL_ON=1u<<5,P1469_BL_IRC=1u<<6,P1469_BL_IRC_ON=1u<<7,P1469_BL_POC1=1u<<8,P1469_BL_POC2=1u<<9,P1469_BL_ALL=(1u<<10)-1};
 enum {P1468_STOCK_SHORT=0,P1468_LEGACY_REPRIME=1,P1468_STOCK_LONG2=2};
+enum {P1469_BASELINE=0,P1469_CAPTURED_SETBL=1};
 static uint32_t p146_rx_reads,p146_rx_ok,p146_rx_reason,p146_rx_stale,p146_rx_discard,p146_rx_irq,p1461_rx_pre,p1461_rx_first,p1462_rx_sub,p1462_rx_n;
 static bool p146_rx_fenced,p1464_transport_bad,p1464_id_conflict,p1464_window,p1465_vendor_qualified,p1465_direct_disabled,p1465_cleanup_ok;
 static bool p1466_boot_tail_armed;
 static uint32_t p1466_late_tail_n,p1466_late_tail_bad,p1466_late_tail_word[P1466_TAIL_WORDS];
 static bool p1466_tail_word_ok(uint32_t word){return (word&255u)==8u || ((word&255u)==2u && (((word>>8)&0x3f3fu)==0));}
 static uint32_t p1464_frame,p1464_candidates,p1464_pairs,p1464_mismatches,p1464_last_reg,p1464_last_reason,p1464_last_irq,p1464_state,p1464_reason,p1465_stage,p1465_probe_requests;
-static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason,p1468_selected;
+static uint32_t p146_ready,p146_profile,p146_probe_scope,p146_probe_seq,p146_probe_reason,p1468_selected,p1469_restore,p1469_selected,p1469_capture_ok;
 static bool p146_baseline_attempt,p144_ddic_fenced,gamma_ready;
 static unsigned p1277_panel_wake_uncertain,p146_boot_stable,p146_boot_enable,p144_pll_stable,p144_pll_enable;
 static uint32_t p146_pre_pll[5],p146_boot_pll[5],p144_pll[5],live[5];
@@ -74,11 +76,11 @@ static uintptr_t p144_dphy;
 static uint32_t panel_id=0x910443;
 static int panel_level,p146_base_level;
 static uint8_t p146_restore_gamma[HA8_CA];
-struct p146_ddic {uint32_t valid;uint8_t status[5],ca[HA8_CA],aor[2],ffc[5];};
+struct p146_ddic {uint32_t valid,bl_valid;uint8_t status[5],ca[HA8_CA],aor[2],ffc[5];uint8_t b5[3],elvss_t,f4[2],b4[6],acl_dim,acl_on,irc[17],irc_on,poc1[10],poc2[2];};
 static struct p146_ddic p146_base;
 static uint64_t now,p146_probe_until,irq_at,data_at;
 static bool gate,held,keys_open,hold_fault,prepare_fail,abort_ok=true,phy_busy,tx_busy,thermal,awake=true,active,cleared,sticky;
-static unsigned req_len,rn,pos,reads,origins,key_opens,key_closes,reg_reads[256],fail_reg,mode;
+static unsigned req_len,rn,pos,reads,origins,key_opens,key_closes,reg_reads[256],fail_reg,mode,gpara_off;
 static uint32_t reply[128],flags;
 enum {GOOD,ACK,EMPTY,TRUNCATED,LATE,ECC,MISMATCH,WRONG_ID,NO_IRQ,DUPLICATE,VC_OTHER,OVERRUN,CANCEL};
 static void say(const char *f,...){(void)f;}
@@ -103,7 +105,7 @@ static uint32_t p146_aor_for_level(int level){return 0xb76u-(0xb76u-12u)*(unsign
 static bool dsim_packet(uint32_t h,const uint8_t *p,unsigned len){
  assert(!p&&!len&&gate&&held);
  unsigned type=h&255u;
- if(type==0x15){assert(((h>>8)&255)==0xb0);origins++;return true;}
+ if(type==0x15){assert(((h>>8)&255)==0xb0);gpara_off=(h>>16)&255u;origins++;return true;}
  if(type==MAX_RETURN){req_len=h>>8;assert(req_len>0&&req_len<=40);return true;}
  assert(type==DCS_READ&&(h&PKTHDR_BTA));
  unsigned reg=(h>>8)&255u;
@@ -114,7 +116,17 @@ static bool dsim_packet(uint32_t h,const uint8_t *p,unsigned len){
  if(reg==REG_ID){assert(req_len==3);data[0]=0x91;data[1]=0x04;data[2]=want==WRONG_ID?0x44:0x43;}
  else if(reg==0xc5){assert(req_len==5);const uint8_t f[]={0x0d,0x10,0xb4,0x3e,0x01};memcpy(data,f,5);}
  else if(reg==REG_GAMMA){assert(req_len==34);data[0]=1;for(unsigned i=1;i<34;i++)data[i]=(uint8_t)(i+2);}
- else if(reg==REG_AOR){assert(req_len==2);unsigned v=p146_aor_for_level(panel_level);data[0]=v>>8;data[1]=v;}
+ else if(reg==REG_AOR && gpara_off==0){assert(req_len==2);unsigned v=p146_aor_for_level(panel_level);data[0]=v>>8;data[1]=v;}
+ else if(reg==0xb5 && gpara_off==0){assert(req_len==3);data[0]=0x19;data[1]=0xdc;data[2]=0x22;}
+ else if(reg==0xb5 && gpara_off==22){assert(req_len==1);data[0]=0x0c;}
+ else if(reg==0xf4 && gpara_off==0){assert(req_len==2);data[0]=0xeb;data[1]=0x17;}
+ else if(reg==0xb4 && gpara_off==0){assert(req_len==6);const uint8_t v[]={0,0x44,0x80,0x65,0x26,0};memcpy(data,v,6);}
+ else if(reg==0xb4 && gpara_off==0x0f){assert(req_len==1);data[0]=0x20;}
+ else if(reg==0x55 && gpara_off==0){assert(req_len==1);data[0]=0;}
+ else if(reg==0xb8 && gpara_off==18){assert(req_len==17);for(unsigned i=0;i<17;i++)data[i]=(uint8_t)(0x20+i);}
+ else if(reg==0xb8 && gpara_off==0){assert(req_len==1);data[0]=0x15;}
+ else if(reg==0xb1 && gpara_off==0x06){assert(req_len==10);for(unsigned i=0;i<10;i++)data[i]=(uint8_t)(0x80+i);}
+ else if(reg==0xb8 && gpara_off==0x53){assert(req_len==2);data[0]=0x0f;data[1]=0xff;}
  else assert(false);
  if(want==MISMATCH && reg_reads[reg]==2)data[req_len-1]^=1;
  memset(reply,0,sizeof(reply));rn=0;pos=0;
@@ -177,7 +189,7 @@ static void reset(void){
  p146_rx_fenced=p1464_transport_bad=p1464_id_conflict=p1464_window=p1465_vendor_qualified=p1465_direct_disabled=p1465_cleanup_ok=false;
  p1466_boot_tail_armed=true;p1466_late_tail_n=p1466_late_tail_bad=0;memset(p1466_late_tail_word,0,sizeof(p1466_late_tail_word));
  p1464_frame=p1464_candidates=p1464_pairs=p1464_mismatches=p1464_last_reg=p1464_last_reason=p1464_last_irq=p1464_reason=p1464_trace_count=p1465_stage=p1465_probe_requests=0;p1464_state=3;
- p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1468_selected=p1277_panel_wake_uncertain=0;
+ p146_ready=p146_profile=p146_probe_scope=p146_probe_seq=p146_probe_reason=p1468_selected=p1469_restore=p1469_selected=p1469_capture_ok=p1277_panel_wake_uncertain=0;
  p146_baseline_attempt=p144_ddic_fenced=gamma_ready=false;
  p146_boot_stable=p144_pll_stable=1;p146_boot_enable=p144_pll_enable=0x800000;
  const uint32_t stock[]={0,0,0x12,0x29,0x40};
@@ -185,7 +197,7 @@ static void reset(void){
  memset(p146_pre_pll,0,sizeof(live));memset(p146_restore_gamma,0,sizeof(p146_restore_gamma));
  p144_dphy=1;panel_level=70;p146_base_level=-1;panel_id=0x910443;
  gate=held=keys_open=hold_fault=prepare_fail=phy_busy=tx_busy=thermal=active=cleared=sticky=false;abort_ok=true;awake=true;
- now=irq_at=data_at=0;p146_probe_until=500000;req_len=rn=pos=reads=origins=key_opens=key_closes=fail_reg=mode=flags=0;
+ now=irq_at=data_at=0;p146_probe_until=500000;req_len=rn=pos=reads=origins=key_opens=key_closes=fail_reg=mode=flags=gpara_off=0;
  memset(reg_reads,0,sizeof(reg_reads));memset(p1464_traces,0,sizeof(p1464_traces));
  p1463_direct=true;p1463_attempted=false;p1464_queued=p1464_checks=owner=scheduled=0;plock=0;
 }
@@ -198,6 +210,13 @@ int main(void){
  assert(p1464_traces[4].reg==0xca&&p1464_traces[4].n==10&&p146_restore_gamma[0]==1);
  assert(!gate&&!held&&!keys_open&&!owner&&key_opens==1&&key_closes==1&&origins==7);
  panel_level=71;assert(p1464_choose_profile()==13);live[3]++;assert(p1464_choose_profile()==12);panel_level=70;assert(p1464_choose_profile()==14);
+ reset();p1469_restore=p1469_selected=P1469_CAPTURED_SETBL;manual_run();
+ assert(p1465_vendor_qualified&&p1469_capture_ok&&p146_base.bl_valid==P1469_BL_ALL);
+ assert(p146_ready==(P146_FFC|P146_CA|P146_BL)&&p1464_choose_profile()==31);
+ assert(p1464_candidates==28&&p1464_pairs==14&&reads==28&&origins==27&&gpara_off==0);
+ assert(p146_base.b5[0]==0x19&&p146_base.b5[2]==0x22&&p146_base.elvss_t==0x0c);
+ assert(p146_base.f4[0]==0xeb&&p146_base.f4[1]==0x17&&p146_base.acl_dim==0x20&&p146_base.irc_on==0x15);
+ assert(p146_base.poc2[0]==0x0f&&p146_base.poc2[1]==0xff&&!gate&&!held&&!keys_open&&!owner);
  reset();fail_reg=0xc5;mode=ACK;manual_run();assert(p146_ready==2&&p1465_vendor_qualified&&p1464_choose_profile()==14&&!p146_rx_fenced&&!gate&&!owner);
  reset();fail_reg=REG_GAMMA;mode=ACK;manual_run();assert(p146_ready==1&&p1465_vendor_qualified&&p1464_choose_profile()==13&&!p146_rx_fenced&&!gate&&!owner);
  reset();fail_reg=REG_GAMMA;mode=MISMATCH;manual_run();assert(p146_ready==1&&p1464_mismatches==1&&p1465_vendor_qualified&&p1464_choose_profile()==13);

@@ -1,6 +1,6 @@
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const root=path.join(__dirname,'../..'),src=fs.readFileSync(path.join(root,'drivers/display/panel/hakios.s6e3ha8.c'),'utf8');
-const a=src.indexOf('static bool p1278_full_area(void)'),b=src.indexOf('/* Direct awake capture:',a);assert(a>=0&&b>a&&process.argv.length===3);
+const a=src.indexOf('static bool p1278_full_area(void)'),b=src.indexOf('/* Rev14.6.9: replay the exact live PANEL_SET_BL state',a);assert(a>=0&&b>a&&process.argv.length===3);
 fs.writeFileSync(process.argv[2],String.raw`
 #include <assert.h>
 #include <stdbool.h>

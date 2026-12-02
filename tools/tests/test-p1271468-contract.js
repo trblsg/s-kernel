@@ -20,11 +20,11 @@ assert(choose.includes('p1468_selected==P1468_STOCK_LONG2'));
 assert(choose.includes('profile&=~P146_SHORT'));
 
 const power=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
-assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();'));
-assert(power.includes('p1271468: direct repair admitted'));
+assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
+assert(power.includes('p1271469: direct repair admitted'));
 assert(power.indexOf('p1468_selected=p1468_variant')<power.indexOf('p1464_choose_profile()'));
 
-const area=cut(p,'static bool p1278_full_area(void)','/* Direct awake capture:');
+const area=cut(p,'static bool p1278_full_area(void)','/* Rev14.6.9: replay the exact live PANEL_SET_BL state');
 assert(area.includes('bool direct_stock=p1463_direct && p1468_selected!=P1468_LEGACY_REPRIME;'));
 assert(area.includes('if(dsu && !direct_stock)'));
 assert(area.includes('p1463_direct?p1463_dsc_reprime():p1278_dsc_decoder()'));
@@ -48,6 +48,6 @@ assert(stockNotes.includes('scaler, CASET, PASET, set-area, TE, ERR_FG, FFC, TSP
 
 assert(p.includes('p1271468_recovery_stats'));
 assert(t.includes('p1271468_revision'));
-assert(p.includes('default variant0 stock-faithful post11 + SHORT'));
+assert(p.includes('default restore1 requires explicit vendor capture of FFC/CA/full live PANEL_SET_BL'));
 assert(!area.includes('0xb5')&&!area.includes('0xf4'));
-console.log('Rev14.6.8 contract: runtime variant frozen before arm; stock post11 omits second COMP/PPS, legacy reprime retained, no-SHORT isolated PASS');
+console.log('Rev14.6.8/9 contract: variant frozen before arm; stock post11 omits second COMP/PPS, legacy/no-SHORT retained under captured-restore layer PASS');

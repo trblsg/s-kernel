@@ -8,7 +8,7 @@ const set=cut(p,'static int panel_set(int level)','static int\npanel_sysctl_brig
 assert(!set.includes('p1464_kick'));
 assert(p.includes('hakios_p1271464_present_hint(void){}'));
 const init=cut(p,'p1463_direct=p1279_panel','if(p1278_permission)rev7_panel_boot=false;');
-assert(init.includes('direct Deep requires explicit arm; default variant0 stock-faithful post11 + SHORT; legacy reprime and no-SHORT selectable at runtime'));
+assert(init.includes('direct Deep requires explicit arm; default restore1 requires explicit vendor capture of FFC/CA/full live PANEL_SET_BL; Rev1468 baseline remains restore0'));
 assert(init.includes('__atomic_store_n(&p1464_state,3,__ATOMIC_RELEASE)'));
 assert(!init.includes('p1464_kick()'));
 const choose=cut(p,'static uint32_t p1464_choose_profile(void)','static bool p1462_frame_same');
@@ -29,7 +29,7 @@ assert(probe.includes('p1271465_vendor_probe'));
 assert(probe.includes('p1464_state,__ATOMIC_ACQUIRE)!=3'));
 const power=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
 assert(power.includes('else if(p1465_direct_disabled)why=7;'));
-assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p146_profile=p1464_choose_profile();'));
+assert(power.includes('p1278_mode=2;p1468_selected=p1468_variant;p1469_selected=p1469_restore;'));
 const abort=cut(d,'bool hakios_p1271465_awake_abort(void)','static void p1278_transition_exit');
 assert(abort.includes('p1462_phase!=1'));
 assert(abort.includes('__atomic_store_n(&p1278_hold_fault,false'));
