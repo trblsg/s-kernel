@@ -27,7 +27,10 @@ struct op {uint8_t kind,cmd,off,len;uint8_t data[40];};
 static struct op ops[64];static unsigned nop;
 static void rec(uint8_t kind,uint8_t cmd,uint8_t off,const uint8_t *p,unsigned n){
  assert(nop<64);ops[nop].kind=kind;ops[nop].cmd=cmd;ops[nop].off=off;ops[nop].len=(uint8_t)n;
- if(p&&n)memcpy(ops[nop].data,p,n);nop++;
+ if (p && n) {
+  memcpy(ops[nop].data, p, n);
+ }
+ nop++;
 }
 static bool dsim_packet(uint32_t h,const uint8_t *p,unsigned n){
  assert(!p&&!n);assert((h&255u)==0x15u);assert(((h>>8)&255u)==0xb0u);
