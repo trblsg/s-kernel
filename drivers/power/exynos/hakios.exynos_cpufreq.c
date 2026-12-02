@@ -1230,14 +1230,25 @@ dev_state_update(uint64_t now)
 	dev_state = to;
 }
 
+/* Optional 200ms only during proven guarded OFF, never with the
+ * staged floor/ABOX owner active. Keep existing boost and policy timing. */
+extern bool hakios_p148_guarded_off(void);
+static uint32_t p148_gov_window;
+static uint64_t p148_gov_dark_choices;
 /* the window now, in mach_absolute_time units */
 static uint64_t
 window_span(uint64_t now)
 {
 	uint64_t span;
 
-	nanoseconds_to_absolutetime((uint64_t)(gov_policy != 1 && interactive(now) ? BOOST_WINDOW_MS : window_ms) * NSEC_PER_MSEC,
-	    &span);
+    unsigned ms=window_ms;
+    if(gov_policy!=1 && interactive(now))ms=BOOST_WINDOW_MS;
+    else if(__atomic_load_n(&p148_gov_window,__ATOMIC_ACQUIRE) &&
+        hakios_p148_guarded_off() && !p1277_auto_blocks() && !hakios_p127_mode()){
+        ms=200;
+        __atomic_fetch_add(&p148_gov_dark_choices,1,__ATOMIC_RELAXED);
+    }
+    nanoseconds_to_absolutetime((uint64_t)ms*NSEC_PER_MSEC,&span);
 	return span;
 }
 
@@ -2031,6 +2042,96 @@ summary(uint64_t seconds)
 }
 
 #include "hakios.p1277_idle.h"
+
+/* Rev14.8: explicitly enable the existing staged Auto Idle owner only
+ * inside a verified Guarded Shallow OFF interval. Do not grant the
+ * legacy boot permission or any layer2 clock/PD writer. */
+extern bool hakios_p148_guarded_off(void);
+extern unsigned hakios_p1271463_thermal_stopped(void);
+static uint32_t p148_auto_owned,p148_auto_starts,p148_auto_restores,p148_auto_timeout;
+bool hakios_p148_auto_wake(void);
+bool hakios_p148_auto_wake(void){
+    if(!p1463_repair_boot)return true;
+    lck_mtx_lock(&p1277_admission_lock);
+    lck_mtx_lock(&p1277_auto_lock);
+    if(!p148_auto_owned){
+        lck_mtx_unlock(&p1277_auto_lock);lck_mtx_unlock(&p1277_admission_lock);return true;
+    }
+    __atomic_store_n(&p1277_auto_enabled,0,__ATOMIC_RELEASE);
+    p1277_auto_quiet=0;
+    uint64_t lease=__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE);
+    if(lease)(void)hakios_p127_stop_owned(lease,12);
+    lck_mtx_unlock(&p1277_auto_lock);
+    lck_mtx_unlock(&p1277_admission_lock);
+    /* The governor alone restores the qualified floor and validates the
+     * matching stop lease, measured rate and ABOX resume. Do not sleep
+     * holding either admission mutex, panel_lock or any DPU lock. */
+    uint64_t deadline=mach_absolute_time()+p1274_ticks_ms(5000);
+    do{
+        lck_mtx_lock(&p1277_auto_lock);
+        bool ready=!__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE) &&
+            !hakios_p127_mode() && p1277_l2_restored() && hakios_p124_ufs_safe() &&
+            p1277_auto_abox_resumed();
+        if(ready){
+            if(p148_auto_owned){p148_auto_owned=0;p148_auto_restores++;}
+            lck_mtx_unlock(&p1277_auto_lock);
+            say("p127148-auto: restored lease=0 owner=0 before panel wake\n");
+            return true;
+        }
+        lck_mtx_unlock(&p1277_auto_lock);
+        delay_for_interval(20,NSEC_PER_MSEC);
+    }while(mach_absolute_time()<deadline);
+    lck_mtx_lock(&p1277_auto_lock);
+    p148_auto_timeout++;
+    lck_mtx_unlock(&p1277_auto_lock);
+    say("p127148-auto: rollback unverified; keep panel parked, recovery required\n");
+    return false;
+}
+static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!p1463_repair_boot)return ENODEV;
+    if(!v)return hakios_p148_auto_wake()?0:EIO;
+    P1277_ADMISSION(true,false);
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=hakios_p148_guarded_off() && !hakios_p1271463_thermal_stopped() &&
+        !p148_auto_owned && !p148_auto_timeout && !p1277_auto_fault &&
+        !p1277_auto_blocks() && !p1279_auto_pending && !p1277_auto_permission &&
+        p12754_optin() && p1273_gate_enabled() && hakios_p124_ufs_safe() &&
+        p1277_l2_restored() && p1277_auto_legacy_idle() && !p1277_l2_request &&
+        !p1277_l2_state && !p12_mfc_request && !p12_mfc_owned;
+    if(ok){
+        p148_auto_owned=1;p148_auto_starts++;
+        p1277_auto_quiet=0;
+        __atomic_store_n(&p1277_auto_enabled,1,__ATOMIC_RELEASE);
+        say("p127148-auto: guarded OFF owner granted; existing staged OPP/ABOX qualification\n");
+    }
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:EPERM;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_auto,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_auto_ctl,"I","Explicit guarded OFF Auto Idle lease only; 0 restore");
+static int p148_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[256];
+    snprintf(out,sizeof(out),"version=1 owner=%u starts=%u restores=%u timeout=%u enabled=%u lease=%llu stage=%u fault=%u",
+        p148_auto_owned,p148_auto_starts,p148_auto_restores,p148_auto_timeout,
+        __atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE),p1277_auto_stage,p1277_auto_fault);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_auto_stats,"A","Guarded OFF Auto Idle ownership and pre-wake restore");
+static int p148_window_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p148_gov_window,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    __atomic_store_n(&p148_gov_window,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_gov_window,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_window_ctl,"I","Opt-in guarded OFF 200ms governor window, not while Auto Idle active");
+SYSCTL_QUAD(_kern_hakios,OID_AUTO,p127148_gov_choices,CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_gov_dark_choices,"200ms window selections, not CPU wakeups");
+
 #include "hakios.p12713_ufs.h"
 
 static void

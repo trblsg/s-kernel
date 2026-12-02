@@ -250,6 +250,8 @@ static uint32_t p12_gpu_boot_auto, p12_gpu_boot_status;
 static uint32_t g3d_lab_rail_probe, g3d_lab_fault, g3d_lab_monitor_started;
 static uint32_t g3d_lab_off_count, g3d_lab_wake_count, g3d_lab_wake_failed;
 static uint32_t g3d_lab_shadow_count, g3d_lab_denied_count, g3d_lab_job_faults;
+/* Counts observations, not unique idle intervals. No new PMU/rail writes. */
+static uint64_t p148_gpu_block[10];
 static uint64_t g3d_lab_off_residency_ns, g3d_lab_last_wake_us;
 static uint64_t g3d_lab_max_wake_us, g3d_lab_total_wake_us, g3d_lab_last_wake_at;
 static uint64_t g3d_lab_last_shadow_at, g3d_lab_last_rail_at;
@@ -3365,21 +3367,26 @@ g3d_idle_gate(void)
 	enum s9_g3d_lab_reason reason;
 	bool queued;
 
-	if ((!g3d_sleep && g3d_lab_gate != 1) || !gov_on || !g3d_awake || g3d_lab_fault)
-		return;
+	if ((!g3d_sleep && g3d_lab_gate != 1) || !gov_on || !g3d_awake || g3d_lab_fault){
+		__atomic_fetch_add(&p148_gpu_block[0],1,__ATOMIC_RELAXED);return;
+	}
 	gate_mode = g3d_lab_gate != 0 ? g3d_lab_gate : 2;
 	/* Mode 2 and P9 are SCREEN-OFF policies, not generic quiet-frame gates.
 	 * Display request -1/ON fails closed; mode 3 remains explicit long-quiet. */
-	if (gate_mode == 2 && hakios_display_requested_on() != 0)
-		return;
+	if (gate_mode == 2 && hakios_display_requested_on() != 0){
+		__atomic_fetch_add(&p148_gpu_block[1],1,__ATOMIC_RELAXED);return;
+	}
 	ms = g3d_lab_gate != 0 ? g3d_lab_idle_ms : g3d_sleep_ms;
 	if (gate_mode == 3 && ms < 1500)
 		ms = 1500;
 	now = mach_absolute_time();
 	job_age = g3d_lab_age_ms(now, __atomic_load_n(&g3d_last_busy, __ATOMIC_RELAXED));
 	frame_age = g3d_lab_age_ms(now, __atomic_load_n(&gov_frame_last, __ATOMIC_RELAXED));
-	if (job_age < ms || frame_age < ms)
+	if (job_age < ms || frame_age < ms){
+		if(job_age<ms)__atomic_fetch_add(&p148_gpu_block[2],1,__ATOMIC_RELAXED);
+		if(frame_age<ms)__atomic_fetch_add(&p148_gpu_block[3],1,__ATOMIC_RELAXED);
 		return;
+	}
 
 	lck_mtx_lock(&mali_job_lock);
 	/* Recheck after locking, so a concurrent display-ON request never
@@ -3399,6 +3406,8 @@ g3d_idle_gate(void)
 	    state == G3D_ON && g3d_lab_gpu_safe && g3d_lab_protection_ok,
 	    g3d_lab_fault, g3d_lab_mv, queued, job_age, frame_age, ms);
 	if (reason != S9_G3D_LAB_ALLOW) {
+		unsigned bucket=reason==S9_G3D_LAB_QUEUED?4:reason==S9_G3D_LAB_VOLTAGE?5:reason==S9_G3D_LAB_JOB_RECENT?2:reason==S9_G3D_LAB_FRAME_RECENT?3:6;
+		__atomic_fetch_add(&p148_gpu_block[bucket],1,__ATOMIC_RELAXED);
 		g3d_lab_denied_count++;
 		lck_mtx_unlock(&mali_job_lock);
 		return;
@@ -3579,6 +3588,15 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, g3d_sleep_ms, CTLTYPE_INT | CTLFLAG_RW | CTL
 
 #include "hakios.p7_gpu_lab.h" /* P7 durable G3D PMU/PLL state ring */
 #include "hakios.mali_lab.h" /* G3D independent OFF-state sampler, reused by P5 */
+static int p148_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[320];uint64_t n[7];
+    for(unsigned i=0;i<7;i++)n[i]=__atomic_load_n(&p148_gpu_block[i],__ATOMIC_RELAXED);
+    snprintf(out,sizeof(out),"version=1 inactive=%llu display_on=%llu job_recent=%llu frame_recent=%llu queued=%llu voltage=%llu safety=%llu scope=observations",
+        (unsigned long long)n[0],(unsigned long long)n[1],(unsigned long long)n[2],(unsigned long long)n[3],
+        (unsigned long long)n[4],(unsigned long long)n[5],(unsigned long long)n[6]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_gpu_stats,"A","GPU idle admission observation counts; use g3d_lab_stats for power state");
 
 /* Runtime pilot only, after the existing autonomous OFF path is ready.
  * 0 restores 950mV (or leaves a verified OFF domain asleep); 1 arms.

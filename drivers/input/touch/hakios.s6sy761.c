@@ -96,6 +96,7 @@ static struct hakios_hsi2c bus = {
  * X = b1 << 4 | b3 >> 4, Y = b2 << 4 | b3 & 15. Byte 7 [5:0]: how many more events are waiting.
  */
 #define CMD_SENSE_ON            0x10
+#define CMD_SENSE_OFF           0x11
 #define CMD_FW_CHECK            0x21
 #define CMD_PANEL_INFO          0x23
 #define CMD_READ_ID             0x52
@@ -119,6 +120,8 @@ static bool irq_wanted;               /* s6sy761_irq=1: use gpa1-0's SPI instead
 /* P9: opt-in, bounded fallback polling reduction only while screen is OFF.
  * IRQ mode remains unchanged; an active finger always uses original 4ms. */
 static uint32_t p9_touch_off_ms;
+static uint32_t p148_touch_request,p148_touch_dark,p148_touch_offs,p148_touch_ons,p148_touch_fault;
+extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
 static volatile bool irq_attached;    /* the GIC's SPI 44 and the pin's EINT are set up */
 static volatile bool irq_running;     /* the IRQ thread is reading the queue */
@@ -218,6 +221,27 @@ p9_touch_off_ms_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1,
 SYSCTL_PROC(_kern_hakios, OID_AUTO, p9_touch_off_ms,
     CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN, NULL, 0,
     p9_touch_off_ms_sysctl, "I", "P9 fallback touchscreen poll interval when display OFF, 0/16/32/64ms");
+
+/* Explicit opt-in: screen-off touch wake is unavailable while sensing
+ * is disabled. Only the polling worker owns the bus; IRQ path unchanged. */
+static int p148_touch_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p148_touch_request,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(hakios_display_requested_on()!=1)return EBUSY;
+    if(v && (irq_wanted || irq_attached || __atomic_load_n(&p148_touch_fault,__ATOMIC_ACQUIRE)))return EPERM;
+    __atomic_store_n(&p148_touch_request,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_touch_sense,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_touch_ctl,"I","Opt-in guarded OFF sensing stop (power button wake only); fallback poll mode");
+static int p148_touch_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[200];snprintf(out,sizeof(out),"version=1 request=%u dark=%u offs=%u ons=%u fault=%u",
+        __atomic_load_n(&p148_touch_request,__ATOMIC_ACQUIRE),__atomic_load_n(&p148_touch_dark,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p148_touch_offs,__ATOMIC_RELAXED),__atomic_load_n(&p148_touch_ons,__ATOMIC_RELAXED),
+        __atomic_load_n(&p148_touch_fault,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_touch_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_touch_stats,"A","Touch sensing command acknowledgements; verify actual touch after wake");
 
 /* tell the CPU governor how many fingers are down: its touch boost is held while any is (gov_policy=2) */
 static void
@@ -642,6 +666,31 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 		    res_y - 1);
 		/* up to four rounds of reads per tick while the pin is low */
 		for (unsigned tick = 1;; tick++) {
+            bool dark=__atomic_load_n(&p148_touch_dark,__ATOMIC_ACQUIRE)!=0;
+            bool want=__atomic_load_n(&p148_touch_request,__ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&p148_touch_fault,__ATOMIC_ACQUIRE) &&
+                hakios_p148_guarded_off();
+            if(dark && !want){
+                /* An uncertain OFF is treated as needing restoration.
+                 * Bounded retries restore sensing, never replay OFF. */
+                bool ok=false;
+                for(unsigned tries=0;tries<3 && !ok;tries++){
+                    if(chip_write(CMD_SENSE_ON,NULL,0)==0){
+                        delay_for_interval(10,NSEC_PER_MSEC);
+                        ok=chip_write(CMD_CLEAR_EVENTS,NULL,0)==0;
+                    }
+                }
+                if(ok){
+                    __atomic_store_n(&p148_touch_dark,0,__ATOMIC_RELEASE);
+                    __atomic_fetch_add(&p148_touch_ons,1,__ATOMIC_RELAXED);
+                }else{
+                    __atomic_store_n(&p148_touch_fault,1,__ATOMIC_RELEASE);
+                    say("p127148-touch: sense restore uncertain; recovery required\n");
+                    all_up();break;
+                }
+            }else if(dark){
+                delay_for_interval(32,NSEC_PER_MSEC);continue;
+            }
 			__atomic_fetch_add(&p6_touch_poll_checks, 1, __ATOMIC_RELAXED);
 			for (int rounds = 0; rounds < 4 && irq_low(); rounds++) {
 				if (rounds == 0) __atomic_fetch_add(&p69_touch_pin_low, 1, __ATOMIC_RELAXED);
@@ -668,6 +717,15 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 				for (unsigned f = 0; f < FINGERS; f++)
 					active |= finger_down[f];
 				if (!active) {
+                    if(want && !irq_low() && hakios_p148_guarded_off()){
+                        /* Publish uncertainty before sending OFF. Even a
+                         * lost ACK takes the restore path on the next tick. */
+                        __atomic_store_n(&p148_touch_dark,1,__ATOMIC_RELEASE);
+                        if(chip_write(CMD_SENSE_OFF,NULL,0)==0)
+                            __atomic_fetch_add(&p148_touch_offs,1,__ATOMIC_RELAXED);
+                        else __atomic_store_n(&p148_touch_fault,1,__ATOMIC_RELEASE);
+                        delay_for_interval(32,NSEC_PER_MSEC);continue;
+                    }
 					uint32_t off_ms = __atomic_load_n(&p9_touch_off_ms, __ATOMIC_ACQUIRE);
 					if (off_ms) interval = off_ms;
 					if(hakios_p126_active(P126_TOUCH) && !irq_low()){

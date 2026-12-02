@@ -749,6 +749,14 @@ station_join(const struct hakios_sta_join *what)
 	lx_os_net_link(1);
 	lx_tell("lx: THE NETWORK IS JOINED, %llu ms after brcmfmac's connect: frames pass\n", (lx_os_nanoseconds() - began) /
 	    1000000ull);
+	/* Rev14.8 explicit next-join PM; never alter a live association
+	 * from the sysctl context. A failure leaves connectivity intact. */
+	unsigned pm=lx_os_option("p148_wifi_pm");
+	if(pm){
+		int e=c.ops->set_power_mgmt?c.ops->set_power_mgmt(c.wiphy,c.ndev,pm==1,200):-EOPNOTSUPP;
+		(void)lx_os_option(e==0?"p148_wifi_pm_ok":"p148_wifi_pm_fail");
+		lx_tell("lx: p127148 PM request=%u result=%d\n",pm,e);
+	}
 	return (0);
 }
 

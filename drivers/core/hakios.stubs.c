@@ -77,6 +77,7 @@ hakios_rtc_boot_time(uint64_t epoch)
 
 #ifndef HAKIOS_EXYNOS_CPUFREQ
 bool hakios_p1271463_power_idle(void){return false;}
+bool hakios_p148_auto_wake(void){return true;}
 bool hakios_p12713_ufs_enter(void);
 void hakios_p12713_ufs_leave(void);
 bool hakios_p12713_ufs_enter(void){return false;}
@@ -279,6 +280,7 @@ int hakios_s6e3ha8_power(bool on);
 int hakios_s6e3ha8_power(__unused bool on) { return ENODEV; }    /* no panel driver: the screen as iOS draws it */
 uint32_t hakios_p127545_panel_generation(void) { return 0; }
 bool hakios_p1277_panel_auto_compatible(void) { return false; }
+bool hakios_p148_guarded_off(void){return false;}
 int hakios_p9_panel_auto_on(void) { return 0; }       /* no Samsung S9 runtime panel mode */
 #endif
 
@@ -298,6 +300,7 @@ bool hakios_p1271462_prepare_awake(void){return false;}
 bool hakios_p1271465_awake_abort(void){return false;}
 bool hakios_p1271466_scanout_resync(unsigned quiet_us){(void)quiet_us;return false;}
 void hakios_p1271462_cancel(void){}
+bool hakios_p148_dpu_parked(void){return false;}
 bool hakios_p1271462_park(__unused uint32_t frame,__unused bool commands_ok){return false;}
 bool hakios_p1271462_adopt(void){return false;}
 bool hakios_p1271462_finish(__unused bool commands_ok){return false;}

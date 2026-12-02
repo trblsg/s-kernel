@@ -47,6 +47,7 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 static LCK_GRP_DECLARE(lx_lock_group, "hakios-lx");
 static LCK_MTX_DECLARE(lx_lock, &lx_lock_group);
 extern int hakios_display_requested_on(void);
+extern bool hakios_p148_guarded_off(void);
 static uint32_t p12_wifi_request,p12_wifi_attached,p12_wifi_fault;
 static uint64_t p12_wifi_events[5];
 /* Only an independent runtime missed/empty IRQ fallback can be local.
@@ -395,9 +396,18 @@ lx_os_random(void *buffer, unsigned long size)
 	read_random(buffer, (u_int)size);
 }
 
+/* Rev14.8 independently selected firmware PM (next join) and OFF-only
+ * fallback poll experiment. No changes to the INTx ownership path. */
+static uint32_t p148_wifi_pm,p148_wifi_backoff,p148_wifi_pm_ok,p148_wifi_pm_fail;
+static uint64_t p148_wifi_slow_polls;
 unsigned
 lx_os_option(const char *name)
 {
+    if(strcmp(name,"p148_wifi_pm")==0)return __atomic_load_n(&p148_wifi_pm,__ATOMIC_ACQUIRE);
+    if(strcmp(name,"p148_wifi_pm_ok")==0){__atomic_fetch_add(&p148_wifi_pm_ok,1,__ATOMIC_RELAXED);return 0;}
+    if(strcmp(name,"p148_wifi_pm_fail")==0){__atomic_fetch_add(&p148_wifi_pm_fail,1,__ATOMIC_RELAXED);return 0;}
+    if(strcmp(name,"p148_wifi_backoff")==0)return __atomic_load_n(&p148_wifi_backoff,__ATOMIC_ACQUIRE) && hakios_p148_guarded_off();
+    if(strcmp(name,"p148_wifi_slow_poll")==0){__atomic_fetch_add(&p148_wifi_slow_polls,1,__ATOMIC_RELAXED);return 0;}
 	if(strcmp(name,"p126_worker_wait")==0){
 		if(hakios_p126_active(P126_WIFI_WORK)){hakios_p126_hit(1);return 1;}
 		return 0;
@@ -633,6 +643,25 @@ static uint32_t lx_irq_first;                   /* the GIC's number of vector 0;
  * wake counts and never including unrelated GIC devices. */
 static uint64_t p6_wifi_irq_handlers;
 SYSCTL_DECL(_kern_hakios);
+static int p148_wifi_ctl(__unused struct sysctl_oid *o,void *a,int max,struct sysctl_req *req){
+    uint32_t *p=(uint32_t *)a;
+    int v=(int)__atomic_load_n(p,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v<0 || v>max)return EINVAL;
+    if(hakios_display_requested_on()!=1)return EBUSY;
+    __atomic_store_n(p,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_pm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_wifi_pm,2,p148_wifi_ctl,"I","Next station join: 0 unchanged, 1 PM_FAST, 2 explicit PM off");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_backoff,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_wifi_backoff,1,p148_wifi_ctl,"I","OFF-only quiet fallback polling up to32ms; INTx unchanged");
+static int p148_wifi_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[240];snprintf(out,sizeof(out),"version=1 pm_request=%u backoff=%u pm_ok=%u pm_fail=%u slow_polls=%llu",
+        __atomic_load_n(&p148_wifi_pm,__ATOMIC_ACQUIRE),__atomic_load_n(&p148_wifi_backoff,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p148_wifi_pm_ok,__ATOMIC_RELAXED),__atomic_load_n(&p148_wifi_pm_fail,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p148_wifi_slow_polls,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_wifi_stats,"A","WiFi independent PM join and fallback evidence");
 static int p12712_wifi_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p12_wifi_request,__ATOMIC_ACQUIRE);int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
     if(v<0 || v>1)return EINVAL;if(v && __atomic_load_n(&p12_wifi_fault,__ATOMIC_ACQUIRE))return EIO;

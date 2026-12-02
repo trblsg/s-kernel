@@ -451,7 +451,9 @@ static bool p145_quiet_wait; /* psr_lock; do not remask while awaiting real TE *
 extern int hakios_display_requested_on(void);
 #endif
 static uint32_t p1462_gate,p1462_phase,p1462_epoch,p1462_start_frame,p1462_end_frame,p1462_start_shadow,p1462_end_shadow,p1462_start_trig,p1462_end_trig;
-static bool p1462_present_seen;
+static bool p1462_present_seen,p148_park_valid;
+bool hakios_p148_dpu_parked(void);
+bool hakios_p148_dpu_parked(void){return __atomic_load_n(&p148_park_valid,__ATOMIC_ACQUIRE);}
 static uint64_t p1462_park_at,p1462_sleep_ms;
 static uint32_t p1462_refusal,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_deferred,p1462_cancelled;
 static uintptr_t p1462_present_owner;
@@ -492,6 +494,7 @@ static bool p1462_scan_allowed(void){
     return !p1462_closed() || __atomic_load_n(&p1462_present_owner,__ATOMIC_ACQUIRE)==(uintptr_t)current_thread();
 }
 static void p1462_open_locked(void){
+    __atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);
     p1462_phase=0;
     __atomic_fetch_and(&p1462_gate,~P1462_CLOSED,__ATOMIC_RELEASE);
 }
@@ -812,13 +815,13 @@ pre_fail:
 }
 /* The closed gate, not a held mutex, spans Sleep-In. */
 static bool p1462_witness_locked(void){
-    if(!p145_valid_locked()){p1462_violations++;return false;}
+    if(!p145_valid_locked()){p1462_violations++;__atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);return false;}
     p1462_end_frame=rd(decon,FRAME_COUNT);p1462_end_shadow=rd(decon,SHADOW_REQ);
     p1462_end_trig=rd(decon,TRIG_CONTROL);p1462_samples++;
     bool ok=__atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)==P1462_CLOSED &&
         !psr_owner && p1462_end_trig==(p1278_saved_trigger|HW_TRIG_MASKED) &&
         p1462_end_frame==p1462_start_frame && !p1462_end_shadow && p1278_dpu_transfer_idle();
-    if(!ok)p1462_violations++;
+    if(!ok){p1462_violations++;__atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);}
     return ok;
 }
 bool hakios_p1271462_park(uint32_t frame,bool commands_ok){
@@ -828,6 +831,7 @@ bool hakios_p1271462_park(uint32_t frame,bool commands_ok){
     p1462_start_frame=frame;p1462_start_shadow=rd(decon,SHADOW_REQ);p1462_start_trig=rd(decon,TRIG_CONTROL);
     bool ok=p1462_witness_locked() && commands_ok;
     p1462_phase=ok?2:4;p1462_refusal=ok?0:2;p1462_parks+=ok;
+    __atomic_store_n(&p148_park_valid,ok,__ATOMIC_RELEASE);
     if(ok)p1462_park_at=mach_absolute_time();
     if(!ok)__atomic_store_n(&p1278_hold_fault,true,__ATOMIC_RELEASE);
     p1278_hold=false;
@@ -835,6 +839,7 @@ bool hakios_p1271462_park(uint32_t frame,bool commands_ok){
     return ok;
 }
 bool hakios_p1271462_adopt(void){
+    __atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);
     uint64_t until;clock_interval_to_deadline(40,NSEC_PER_MSEC,&until);
     while(!lck_mtx_try_lock(&p1278_transition_lock)){
         if(mach_absolute_time()>=until){

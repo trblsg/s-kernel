@@ -103,7 +103,7 @@ static vm_offset_t mbox, sram;          /* sram: SRAM_PA + SRAM_FIRST */
 static struct channel {
 	bool usable, buffer;
 	uint32_t in_rear, in_front, in_base, out_rear, out_front, out_base, len, elem;
-	uint32_t seq;
+	uint32_t seq,owner,type;
 } channels[CHANNELS_MOST];
 /*
  * One lock for everything here: a request, and the first call's setup, which the touch screen's, ABOX's and Mali's threads
@@ -277,6 +277,7 @@ acpm_setup(int (*say)(const char *, ...))
 		struct channel *c;
 		struct channel n = { 0 };
 
+		n.owner=srd(at+CH_OWNER);n.type=srd(at+CH_TYPE);
 		n.in_rear = srd(at + CH_IN_REAR);
 		n.in_front = srd(at + CH_IN_FRONT);
 		n.in_base = srd(at + CH_IN_BASE);
@@ -812,6 +813,67 @@ static int p127143_bus_plan(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_bus_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_bus_plan,"A","FVMAP metadata and workload proxy; INT/MIF writes not qualified");
+
+/* Rev14.8 Stage0: build the exact FVP candidate from the loader's
+ * validated ECT MINLOCK and two matching FVMAP snapshots. No channel1
+ * message, no DVFS SET, no assumed boot rate. Metadata != ownership.
+ * The existing common transport MIF interlock remains authoritative. */
+static int p148_fvp_plan(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    struct p545_ect_snapshot ect;
+    struct p545_int_fv f={0},again={0};
+    struct p545_int_bounds bound={0};
+    bool valid=p545_ect_get(&ect),stable=false,usable=false;
+    unsigned owner=0,type=0,len=0;
+    lck_mtx_lock(&acpm_lock);
+    if(acpm_ready){
+        usable=channels[1].usable;owner=channels[1].owner;type=channels[1].type;len=channels[1].len;
+        if(p545_int_fv_snapshot(&f)){
+            __builtin_arm_dsb(15);
+            stable=p545_int_fv_snapshot(&again) && !memcmp(&f,&again,sizeof(f));
+        }
+    }
+    lck_mtx_unlock(&acpm_lock);
+    if(valid && stable)bound=p545_int_bound(&ect,f.mif,f.nm,f.intr,f.ni,f.fsys,f.nf);
+    char out[1024];
+    int used=snprintf(out,sizeof(out),"version=1 stage=0 ect=%u fv_stable=%u complete=%u fingerprint=%u channel1=%u owner=%u type=%u len=%u mif_floor=%u fsys_floor=%u int_stage_mask=%x live_verified=0 ownership_verified=0 fvp_writes=0 write_allowed=0 rows=",
+        valid,stable,bound.complete,valid?ect.fingerprint:0,usable,owner,type,len,bound.mif_floor,bound.fsys0_floor,bound.stage_mask);
+    if(used<0 || (size_t)used>=sizeof(out))return EOVERFLOW;
+    if(!bound.complete){out[used++]='-';out[used]=0;}
+    else for(uint32_t i=0;i<f.nm;i++){
+        uint32_t v=0;
+        if(!p545_int_lookup(ect.mif,ect.mif_n,f.mif[i],&v))return EINVAL;
+        int n=snprintf(out+used,sizeof(out)-(size_t)used,"%s%u:%u",i?",":"",f.mif[i],v);
+        if(n<0 || (size_t)n>=sizeof(out)-(size_t)used)return EOVERFLOW;
+        used+=n;
+    }
+    return SYSCTL_OUT(req,out,(size_t)used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_fvp_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_fvp_plan,"A","Read-only ECT/FVMAP FVP candidate; no firmware mutation");
+
+/* PMU ALIVE status words only, no PD-local MMIO or SMC.
+ * Offsets from stock exynos9810 pmucal_pd_list and Note9 bc887f4.
+ * Never interpret a powered domain as unused. VTS is protected. */
+static int p148_pd_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(EXYNOS_PMU_PA!=0x14060000UL)return ENOTSUP;
+    static vm_offset_t pm;
+    static const struct {const char *name;unsigned off;} pd[]={
+        {"AUD",4},{"DCF",12},{"DCPOST",20},{"DCRD",28},{"DPU",36},{"DSPM",44},
+        {"DSPS",52},{"G2D",60},{"G3D",68},{"ISPPRE",76},{"ISPHQ",84},{"ISPLP",92},
+        {"IVA",100},{"MFC",108},{"VTS",124},{"CHUB",132}};
+    char out[512];unsigned used=0;
+    lck_mtx_lock(&acpm_lock);
+    if(!acpm_ready){lck_mtx_unlock(&acpm_lock);return ENXIO;}
+    if(!pm)pm=ml_io_map(EXYNOS_PMU_PA+0x4000u,0x1000);
+    if(!pm){lck_mtx_unlock(&acpm_lock);return ENXIO;}
+    used=(unsigned)snprintf(out,sizeof(out),"version=1 writes=0 ownership_verified=0 vts_protected=1");
+    for(unsigned i=0;i<sizeof(pd)/sizeof(pd[0]);i++){
+        int n=snprintf(out+used,sizeof(out)-used," %s=%x",pd[i].name,rd(pm,pd[i].off)&15u);
+        if(n<0 || (size_t)n>=sizeof(out)-used){lck_mtx_unlock(&acpm_lock);return EOVERFLOW;}
+        used+=(unsigned)n;
+    }
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_pd_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_pd_stats,"A","Passive Exynos9810 PMU domain status; never power authority");
 
 /* every domain's levels, one line each, read only; bus_top[] filled */
 static void

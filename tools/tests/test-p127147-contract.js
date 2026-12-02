@@ -27,6 +27,6 @@ has(arm,'(p147_selector==P147_DEEP && !p1469_restore_ready())','clock_interval_t
 const board=cut(p,'static uint32_t p147_read_word','/* Passive host geometry snapshot');
 has(board,'0x80,&p147_board_words[0]','0xc0,&p147_board_words[3]','0x140,&p147_board_words[6]','0x160,&p147_board_words[9]','0x1008,0x1804,0x2004,0x203c,0x2040,0x205c,0x3020','ownership=0 pmic_read=0 reset_write=0 rail_write=0');
 assert(!/hakios_hsi2c_|\bwr\s*\(|0x14350000|\*\([^)]*\)\s*=/.test(board),'board probe must not touch controller or mutate hardware');
-has(p,'if(!locked && (p1463_brightness_blocked || p147_shallow_blocked))','p147_selector!=P147_DEEP)return false;','p147_is_shallow(p1278_off_mode) && p144_post_result!=1','p127147_board_probe','p127147_scanout_probe','p127147_stats');
+has(p,'if(!locked && (p1463_brightness_blocked || p147_shallow_blocked))','p147_selector!=P147_DEEP)return hakios_p148_guarded_off();','p147_is_shallow(p1278_off_mode) && p144_post_result!=1','p127147_board_probe','p127147_scanout_probe','p127147_stats');
 has(t,'p127147_revision','int v=147;');
 console.log('Rev14.7 contract: independent guard/DDIC sleep, strict pre29/post29, deferred brightness, one-shot mode, passive board probe and hardware-write fence PASS');

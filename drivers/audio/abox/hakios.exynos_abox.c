@@ -176,6 +176,7 @@ static inline void hakios_p126_diag_add(unsigned index,uint64_t count){(void)ind
 #include <sys/hakios.exynos_abox.h>
 #include <sys/hakios.exynos_acpm.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <vm/vm_kern.h>
 #include <sys/hakios.exynos_soc.h>
 #include <sys/hakios.log.h>
@@ -1244,9 +1245,74 @@ p127_abox_quiet(void)
         sink_head==sink_tail && !amp_running && !hp_on && !hp_want &&
         !hakios_audio_input_wanted() && (!sounded || (now>=sounded && now-sounded>QUIET_STOP_US));
 }
+/* Optional release only of bits acquired by this stream, after the
+ * existing RDMA/UAIF stop witness. No AUD domain power-off or PMIC write.
+ * Capture/route checks and all MMIO remain on the stream worker. */
+extern bool hakios_p148_guarded_off(void);
+extern int hakios_display_requested_on(void);
+static bool p148_capture_idle(void);
+static uint32_t p148_abox_request,p148_abox_fault,p148_abox_pauses,p148_abox_resumes,p148_abox_denied;
+static uint32_t p148_abox_qmask,p148_abox_smask;
+static bool p148_abox_restore_clocks(void){
+    bool ok=true;
+    if((p148_abox_smask || p148_abox_qmask) && (rd(&pmu,PMU_AUD_STATUS)&15u)!=15u){
+        __atomic_store_n(&p148_abox_fault,1,__ATOMIC_RELEASE);return false;
+    }
+    if(p148_abox_smask)
+        ok=(poke_bits(&abox,"Rev14.8 SYSPOWER restore",ABOX_SYSPOWER_CTRL,p148_abox_smask,p148_abox_smask)&p148_abox_smask)==p148_abox_smask;
+    if(ok && p148_abox_qmask)
+        ok=(poke_bits(&abox,"Rev14.8 QCH restore",ABOX_QCHANNEL_DISABLE,p148_abox_qmask,p148_abox_qmask)&p148_abox_qmask)==p148_abox_qmask;
+    if(!ok){__atomic_store_n(&p148_abox_fault,1,__ATOMIC_RELEASE);return false;}
+    if(p148_abox_qmask || p148_abox_smask)__atomic_fetch_add(&p148_abox_resumes,1,__ATOMIC_RELAXED);
+    p148_abox_qmask=p148_abox_smask=0;
+    return true;
+}
+static bool p148_abox_release_clocks(void){
+    if(!__atomic_load_n(&p148_abox_request,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE))return true;
+    const uint32_t qmask=(QCHANNEL_ACLK|QCHANNEL_BCLK_UAIF1)&~qch_was;
+    const uint32_t smask=1u&~syspower_was;
+    if(!hakios_p148_guarded_off() || !p127_abox_quiet() ||
+       !syspower || steps!=8 || rdma_on || uaif_on ||
+       (rd(&pmu,PMU_AUD_STATUS)&15u)!=15u || !p148_capture_idle() ||
+       (rd(&abox,ABOX_QCHANNEL_DISABLE)&qmask)!=qmask ||
+       (rd(&abox,ABOX_SYSPOWER_CTRL)&smask)!=smask){
+        __atomic_fetch_add(&p148_abox_denied,1,__ATOMIC_RELAXED);return true;
+    }
+    if(!qmask && !smask)return true;
+    /* Record both potential mutations before the first write. On an
+     * uncertain response, restore both rather than guessing ownership. */
+    p148_abox_qmask=qmask;p148_abox_smask=smask;
+    bool ok=!qmask || !(poke_bits(&abox,"Rev14.8 QCH release",ABOX_QCHANNEL_DISABLE,qmask,0)&qmask);
+    if(ok && smask)ok=!(poke_bits(&abox,"Rev14.8 SYSPOWER release",ABOX_SYSPOWER_CTRL,smask,0)&smask);
+    if(ok){__atomic_fetch_add(&p148_abox_pauses,1,__ATOMIC_RELAXED);return true;}
+    __atomic_store_n(&p148_abox_fault,1,__ATOMIC_RELEASE);
+    return p148_abox_restore_clocks();
+}
+SYSCTL_DECL(_kern_hakios);
+static int p148_abox_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p148_abox_request,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(hakios_display_requested_on()!=1)return EBUSY;
+    if(v && __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE))return EPERM;
+    __atomic_store_n(&p148_abox_request,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_abox_clocks,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_abox_ctl,"I","Guarded OFF opt-in owned QCH/SYSPOWER release after RDMA stop");
+static int p148_abox_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[200];snprintf(out,sizeof(out),"version=1 request=%u pauses=%u resumes=%u denied=%u fault=%u",
+        __atomic_load_n(&p148_abox_request,__ATOMIC_ACQUIRE),__atomic_load_n(&p148_abox_pauses,__ATOMIC_RELAXED),
+        __atomic_load_n(&p148_abox_resumes,__ATOMIC_RELAXED),__atomic_load_n(&p148_abox_denied,__ATOMIC_RELAXED),
+        __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_abox_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_abox_stats,"A","ABOX owned clock release/readback evidence");
+
 static bool
 p127_abox_resume(void)
 {
+    if(!p148_abox_restore_clocks())return false;
     /* No ring writes until stop was acknowledged. Re-prime silence,
      * not the software queue: samples arriving during idle stay queued. */
     for(uint32_t p=0;p<PERIODS;p++)fill_period(p,SILENT);
@@ -1419,6 +1485,9 @@ stream_run(uint64_t tone_until_us, uint64_t until_us)
                 uaif1_enable(false);
                 if(rd(&abox,ABOX_UAIF_CTRL0(1))&UAIF_SPK_ENABLE){
                     hakios_p127_metric(1,3,1);p127_failed=true;
+                }
+                if(!p127_failed && !p148_abox_release_clocks()){
+                    hakios_p127_metric(1,3,1);area_kept=true;return false;
                 }
                 while(!p127_failed && p127_abox_quiet()){
                     uint32_t seq=__atomic_load_n(&hakios_p127_audio_event,__ATOMIC_ACQUIRE);
@@ -1854,6 +1923,11 @@ rec_thread(__unused void *arg, __unused wait_result_t result)
  * again until Darwin closes and opens the device. The codec's side (cs47l93=6: the microphone and AIF1) is made at boot.
  */
 static bool live, live_refused;                 /* WDMA1 runs for iOS; it did not start: not again until iOS closes */
+static bool p148_capture_idle(void){
+    return !live && !wdma_on && !uaif0_on && !rec_with_tone && !hp_on && !hp_want &&
+        !hakios_audio_input_wanted() && !(rd(&abox,W1(RDMA_CTRL0))&RDMA_ENABLE) &&
+        !(rd(&abox,ABOX_UAIF_CTRL0(0))&(UAIF_MIC_ENABLE|UAIF_SPK_ENABLE));
+}
 static uint32_t live_last;                      /* how far into the ring WDMA1's samples have been taken */
 static uint64_t live_frames, live_squares, live_began_us, live_said_us;
 static uint32_t live_peak, live_zeroes, live_count;

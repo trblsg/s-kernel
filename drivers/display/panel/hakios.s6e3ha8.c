@@ -184,6 +184,9 @@ static bool p147_shallow_blocked;
 static int p147_sent_level=-1;
 static uint32_t p147_dcs28,p147_dcs29,p147_brightness_updates,p147_sleep_in_attempts,p147_sleep_out_attempts,p147_decoder_attempts,p147_replay_attempts;
 static uint64_t p147_off_at,p147_off_ms;
+static uint32_t p148_rearms,p148_off_live;
+extern bool hakios_p148_auto_wake(void);
+extern bool hakios_p148_dpu_parked(void);
 static bool p147_is_shallow(uint32_t mode){return p147_trial_shallow(mode,p1463_direct);}
 static uint32_t p1463_deferred_brightness,p1463_direct_reason,p1463_reprime,p1463_origin;
 /* Rev1464 optional awake qualification, separate from the proven boot ID.
@@ -989,12 +992,20 @@ static void p1277_panel_retire(void){
 }
 /* Only a verified Rev7 persistent owner can coexist with Auto Idle.
  * Legacy panel pilots and pending fresh-frame wake stay exclusive. */
+/* Lock-free OFF witness for the governor; published only after DCS28
+ * and persistent park succeed. Display request itself revokes it before
+ * any resource restore. No DCS10/sleep_verified fabrication. */
+bool hakios_p148_guarded_off(void);
+bool hakios_p148_guarded_off(void){
+    return hakios_display_requested_on()==0 &&
+        __atomic_load_n(&p148_off_live,__ATOMIC_ACQUIRE)!=0 && hakios_p148_dpu_parked();
+}
 bool hakios_p1277_panel_auto_compatible(void);
 bool hakios_p1277_panel_auto_compatible(void){
     /* Rev14.7 comparison is panel-only: do not stack automatic power
      * policy onto either direct shallow trial. Legacy and Deep unchanged. */
     if(p1463_direct && __atomic_load_n(&p1463_attempted,__ATOMIC_ACQUIRE) &&
-       p147_selector!=P147_DEEP)return false;
+       p147_selector!=P147_DEEP)return hakios_p148_guarded_off();
     return __atomic_load_n(&p1277_panel_persistent,__ATOMIC_ACQUIRE) &&
            __atomic_load_n(&p1277_panel_request,__ATOMIC_ACQUIRE) &&
            (__atomic_load_n(&p1277_panel_sleep_verified,__ATOMIC_ACQUIRE) ||
@@ -1871,6 +1882,8 @@ static int p1278_power_locked(bool on){
             if(p1278_off_mode==2){fresh_sleep++;__atomic_store_n(&p1277_panel_sleep_verified,1,__ATOMIC_RELEASE);}
             __atomic_store_n(&p1278_off_verified,1,__ATOMIC_RELEASE);
             __atomic_store_n(&p1277_panel_wake_uncertain,0,__ATOMIC_RELEASE);
+            if(p1278_off_mode==P147_OFF_GUARDED_SHALLOW)
+                __atomic_store_n(&p148_off_live,1,__ATOMIC_RELEASE);
         }else{
             p1278_reason=3;fresh_fault++;p1277_panel_retire();p1278_reviewed=0;
             if(p1278_off_mode==2 || p147_is_shallow(p1278_off_mode))p144_ddic_fenced=true;
@@ -2008,6 +2021,13 @@ int hakios_s6e3ha8_power(bool on);
 int
 hakios_s6e3ha8_power(bool on)
 {
+    /* Never wait for the governor with panel_lock or a DPU hold mutex.
+     * The persistent guard stays parked while the independent lease
+     * is revoked and the original clock/audio rollback is witnessed. */
+    if(on){
+        __atomic_store_n(&p148_off_live,0,__ATOMIC_RELEASE);
+        if(!hakios_p148_auto_wake())return EIO;
+    }
 	P545_DISP_GUARD(true,EBUSY);
 	static const uint8_t key1_on[] = { 0x9F, 0xA5, 0xA5 }, key1_off[] = { 0x9F, 0x5A, 0x5A };
 	static const uint8_t display_off[] = { 0x28 }, sleep_in[] = { 0x10 }, sleep_out[] = { 0x11 }, display_on[] = { 0x29 };
@@ -2608,6 +2628,7 @@ static int p147_mode_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unu
     if(v!=P147_DEEP && (p146_probe_seq || __atomic_load_n(&p1464_state,__ATOMIC_ACQUIRE)!=3)){
         lck_mtx_unlock(panel_lock);return EBUSY;
     }
+    if(p148_rearms && v!=P147_GUARDED_SHALLOW){lck_mtx_unlock(panel_lock);return EPERM;}
     p147_selector=(uint32_t)v;
     say("p127147: selected=%u (0 Deep, 1 shallow, 2 guarded shallow)\n",p147_selector);
     lck_mtx_unlock(panel_lock);return 0;
@@ -2713,6 +2734,50 @@ static int p147_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__un
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127147_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p147_stats_sysctl,"A","Rev14.7 one-shot panel trial and visual evidence");
+
+/* Rev14.8 explicit rearm of a completely reviewed guarded cycle.
+ * Keep all cumulative counters and original one-shot arm semantics.
+ * No rearm after a visual refusal, missing post29, thermal stop or fault.
+ * The next OFF still goes through the original 30s arm and admission. */
+static int p148_rearm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=1)return EINVAL;
+    if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
+    P545_DISP_GUARD(true,EBUSY);
+    lck_mtx_lock(panel_lock);
+    if(p147_selector!=P147_GUARDED_SHALLOW || !p1463_attempted || p1467_direct_armed ||
+       p1278_off_mode!=P147_OFF_GUARDED_SHALLOW || !p146_awake_idle() ||
+       p143_review_pending || p144_post_gen || p144_post_result!=1 ||
+       p1278_review_command!=1 || p1278_review_cycle!=p1278_clean_cycles ||
+       !p1278_clean_cycles || p1278_clean_cycles!=p1278_off_count ||
+       p144_visual_pass!=p1278_clean_cycles || p144_visual_fail ||
+       p147_dcs28!=p1278_clean_cycles || p147_dcs29!=p1278_clean_cycles ||
+       p147_sleep_in_attempts || p147_sleep_out_attempts || p147_decoder_attempts ||
+       p147_replay_attempts || p147_shallow_blocked || p1278_reason || p1278_refusal ||
+       p1465_direct_disabled || p146_rx_fenced ||
+       hakios_p1271463_thermal_stopped() || hakios_p1271462_present_phase()!=0 ||
+       !hakios_p1271463_present_available() || !hakios_p1271463_power_idle() ||
+       __atomic_load_n(&hakios_p12711_pilot_owner,__ATOMIC_ACQUIRE)!=0 ||
+       p148_rearms>=63){
+        lck_mtx_unlock(panel_lock);return EPERM;
+    }
+    p148_rearms++;
+    /* Clear only consumed admission; generations, visual proof and
+     * command/guard counters are not reset. A fault remains sticky. */
+    __atomic_store_n(&p1463_attempted,false,__ATOMIC_RELEASE);
+    say("p127148-rearm: count=%u reviewed=%u (explicit arm still required)\n",p148_rearms,p1278_review_cycle);
+    lck_mtx_unlock(panel_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_rearm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_rearm_sysctl,"I","Rearm reviewed Guarded Shallow only, max64 cycles per boot");
+static int p148_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!panel_lock)return ENODEV;
+    char out[256];lck_mtx_lock(panel_lock);
+    snprintf(out,sizeof(out),"version=1 rearms=%u cycles=%u reviewed=%u attempted=%u armed=%u fenced=%u pending=%u",
+        p148_rearms,p1278_clean_cycles,p1278_review_cycle,p1463_attempted,p1467_direct_armed,p144_ddic_fenced,p143_review_pending);
+    lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_panel_stats_sysctl,"A","Cumulative Guarded Shallow rearm witness");
 
 /* Rev14.6.7: direct Deep recovery is no longer eligible merely because
  * p1278=2 was present at boot. The user must arm one attempt while the
