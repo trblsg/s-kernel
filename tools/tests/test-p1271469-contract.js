@@ -62,6 +62,11 @@ const selector=cut(p,'static int p1469_restore_sysctl','/* Rev14.6.7: direct Dee
 assert(selector.includes('p146_probe_seq'));
 assert(selector.includes('p1469_restore=(uint32_t)v;p1469_selected=p1469_restore'));
 assert(selector.includes('static bool p1469_restore_ready(void)'));
+// Native C99 rejects an implicit declaration at the earlier direct-power admission.
+const readyDecl=p.indexOf('static bool p1469_restore_ready(void);');
+const readyCall=p.indexOf('p1469_restore_ready()');
+const readyDef=p.indexOf('static bool p1469_restore_ready(void){');
+assert(readyDecl>=0&&readyDecl<readyCall&&readyCall<readyDef,'SET_BL readiness must have a static prototype before its first call');
 
 const arm=cut(p,'static int p1467_arm_sysctl','/* Explicit optional vendor qualification');
 assert(arm.includes('!p1469_restore_ready()'));

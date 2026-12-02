@@ -213,6 +213,7 @@ static uint32_t p1469_restore=P1469_CAPTURED_SETBL,p1469_selected=P1469_CAPTURED
 static uint32_t p1469_changes,p1469_capture_ok,p1469_setbl_runs,p1469_setbl_steps,p1469_setbl_failed;
 static int p1464_brightness_sent=-1;
 static void p1464_kick(void);
+static bool p1469_restore_ready(void);
 extern bool hakios_p1271463_power_idle(void);
 extern unsigned hakios_p1271463_thermal_stopped(void);
 static uint32_t panel_failures, read_failures, panel_id;
