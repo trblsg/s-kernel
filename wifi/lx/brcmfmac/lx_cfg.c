@@ -49,6 +49,7 @@
 #include "lx_brcmf.h"
 #include "lx_rsn.h"
 #include "lx_wpa.h"
+#include <defs.h> /* pinned brcm80211/include: PM_OFF, PM_FAST */
 #include <brcmu_wifi.h>
 #include "core.h"
 #include "fwil.h"

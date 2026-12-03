@@ -15,7 +15,8 @@ has(c,'p149_retry_budget=p149_retry_opt?2u:0u');
 has(idle,'p149_retry_budget--','p1274_ticks_ms(5000)','p149_owner_note(owners[best].pid,owners[best].task)','ufs_hold_available=0');
 has(x,'proc_find(','task_uniqueid','proc_rele(');
 has(w,'p149_pm_link && gen==p149_pm_req_gen && join==p149_join_gen','p149_pm_fast_ok++','p149_pm_off_ok++','p149_pm_valid=0;p149_pm_link=0');
-has(cfg,'BRCMF_C_GET_PM','PM_FAST','PM_OFF','lx_os_p149_pm_invalidate();');
+// PM constants are provided by brcm80211/include/defs.h, not brcmu_wifi.h.
+has(cfg,'#include <defs.h>','BRCMF_C_GET_PM','PM_FAST','PM_OFF','lx_os_p149_pm_invalidate();');
 if(process.argv[2]){
  const f=fs.readFileSync(process.argv[2],'utf8');
  has(f,'hakios_p149_present_signal();','unsigned p149token=hakios_p149_present_token();','else if(!hakios_p149_present_wait(p149token)) IOSleep(50);');
