@@ -13,7 +13,16 @@ has(wait,'assert_wait_deadline','if(!p149_present_waitable(gen))','thread_block(
 has(d,'hakios_p148_guarded_off()','hakios_p149_present_signal();');
 has(c,'p149_retry_budget=p149_retry_opt?2u:0u');
 has(idle,'p149_retry_budget--','p1274_ticks_ms(5000)','p149_owner_note(owners[best].pid,owners[best].task)','ufs_hold_available=0');
-has(x,'proc_find(','task_uniqueid','proc_rele(');
+// cpu.c is OSFMK, not BSD. BSD sys/types conflicts with libsa/kernel types.
+assert(!/#\s*include\s*[<"]sys\//.test(x),'BSD header in OSFMK recount overlay');
+assert(!/\bproc_(?:find|task|best_name|rele)\s*\(/.test(x),'BSD lookup in OSFMK recount overlay');
+has(x,'hakios_p125_task_id(void *p)','task_uniqueid');
+has(c,'#include <sys/proc.h>','#include <kern/hakios_p125.h>','#include "hakios.p1277_idle.h"');
+const owner=cut(idle,'static bool hakios_p149_owner_name(','static void p149_owner_note');
+has(owner,'proc_find(','proc_task(p)','hakios_p125_task_id(t)==identity','proc_best_name(p)','proc_rele(p)');
+assert(!owner.includes('t->task_uniqueid'),'BSD code must use the existing OSFMK accessor');
+const names=cut(idle,'static int p149_owner_names(','static void p142_burst_report');
+assert(names.indexOf('lck_mtx_unlock(&p1277_auto_lock)')<names.indexOf('hakios_p149_owner_name(keys'),'process lookup outside governor mutex');
 has(w,'p149_pm_link && gen==p149_pm_req_gen && join==p149_join_gen','p149_pm_fast_ok++','p149_pm_off_ok++','p149_pm_valid=0;p149_pm_link=0');
 // PM constants are provided by brcm80211/include/defs.h, not brcmu_wifi.h.
 has(cfg,'#include <defs.h>','BRCMF_C_GET_PM','PM_FAST','PM_OFF','lx_os_p149_pm_invalidate();');
