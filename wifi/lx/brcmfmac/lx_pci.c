@@ -223,6 +223,7 @@ extern void lx_os_irq_line_watchdog(void);
 extern int lx_os_irq_line_is_watchdog(void);
 static void line_fired(void *argument);
 
+extern void lx_os_p149_poll(unsigned,unsigned long long);
 static void
 poller(void *argument)
 {
@@ -288,7 +289,10 @@ poller(void *argument)
 		}
 		if(restore_pending){(void)lx_os_option("p127_intx_poll_restored");restore_pending=false;}
 		if(interval!=ms)(void)lx_os_option("p148_wifi_slow_poll");
+		unsigned long long before=lx_os_nanoseconds();
 		lx_pause_ms(interval);
+		unsigned long long after=lx_os_nanoseconds();
+		if(after>=before)lx_os_p149_poll(interval,after-before);
 	}
 	if(lp.exp_line){lx_os_irq_line_detach();lp.exp_line=false;(void)lx_os_option("p127_intx_detach");}
 	lx_os_lock();

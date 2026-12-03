@@ -121,6 +121,7 @@ static bool irq_wanted;               /* s6sy761_irq=1: use gpa1-0's SPI instead
  * IRQ mode remains unchanged; an active finger always uses original 4ms. */
 static uint32_t p9_touch_off_ms;
 static uint32_t p148_touch_request,p148_touch_dark,p148_touch_offs,p148_touch_ons,p148_touch_fault;
+static uint64_t p149_touch_at,p149_touch_ticks,p149_touch_slow_n,p149_touch_slow_ms;
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
 static volatile bool irq_attached;    /* the GIC's SPI 44 and the pin's EINT are set up */
@@ -235,10 +236,12 @@ static int p148_touch_ctl(__unused struct sysctl_oid *o,__unused void *a,__unuse
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_touch_sense,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_touch_ctl,"I","Opt-in guarded OFF sensing stop (power button wake only); fallback poll mode");
 static int p148_touch_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    char out[200];snprintf(out,sizeof(out),"version=1 request=%u dark=%u offs=%u ons=%u fault=%u",
+    uint64_t ns=0;absolutetime_to_nanoseconds(__atomic_load_n(&p149_touch_ticks,__ATOMIC_RELAXED),&ns);
+    char out[300];snprintf(out,sizeof(out),"version=1 request=%u dark=%u offs=%u ons=%u fault=%u sense_off_ms=%llu slow_polls=%llu requested_slow_ms=%llu",
         __atomic_load_n(&p148_touch_request,__ATOMIC_ACQUIRE),__atomic_load_n(&p148_touch_dark,__ATOMIC_ACQUIRE),
         __atomic_load_n(&p148_touch_offs,__ATOMIC_RELAXED),__atomic_load_n(&p148_touch_ons,__ATOMIC_RELAXED),
-        __atomic_load_n(&p148_touch_fault,__ATOMIC_ACQUIRE));
+        __atomic_load_n(&p148_touch_fault,__ATOMIC_ACQUIRE),(unsigned long long)(ns/NSEC_PER_MSEC),
+        (unsigned long long)__atomic_load_n(&p149_touch_slow_n,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p149_touch_slow_ms,__ATOMIC_RELAXED));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_touch_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_touch_stats,"A","Touch sensing command acknowledgements; verify actual touch after wake");
@@ -681,6 +684,8 @@ touch_thread(void *arg, __unused wait_result_t wr_)
                     }
                 }
                 if(ok){
+                    uint64_t at=__atomic_exchange_n(&p149_touch_at,0,__ATOMIC_ACQ_REL);
+                    if(at)__atomic_fetch_add(&p149_touch_ticks,mach_absolute_time()-at,__ATOMIC_RELAXED);
                     __atomic_store_n(&p148_touch_dark,0,__ATOMIC_RELEASE);
                     __atomic_fetch_add(&p148_touch_ons,1,__ATOMIC_RELAXED);
                 }else{
@@ -721,8 +726,10 @@ touch_thread(void *arg, __unused wait_result_t wr_)
                         /* Publish uncertainty before sending OFF. Even a
                          * lost ACK takes the restore path on the next tick. */
                         __atomic_store_n(&p148_touch_dark,1,__ATOMIC_RELEASE);
-                        if(chip_write(CMD_SENSE_OFF,NULL,0)==0)
+                        if(chip_write(CMD_SENSE_OFF,NULL,0)==0){
+                            __atomic_store_n(&p149_touch_at,mach_absolute_time(),__ATOMIC_RELEASE);
                             __atomic_fetch_add(&p148_touch_offs,1,__ATOMIC_RELAXED);
+                        }
                         else __atomic_store_n(&p148_touch_fault,1,__ATOMIC_RELEASE);
                         delay_for_interval(32,NSEC_PER_MSEC);continue;
                     }
@@ -736,6 +743,10 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 					}
 				}
 			}
+            if(interval>POLL_MS){
+                __atomic_fetch_add(&p149_touch_slow_n,1,__ATOMIC_RELAXED);
+                __atomic_fetch_add(&p149_touch_slow_ms,interval,__ATOMIC_RELAXED);
+            }
 			if(p126_slack)delay_for_interval_with_leeway(interval,1,NSEC_PER_MSEC);
 			else delay_for_interval(interval, NSEC_PER_MSEC);
 		}

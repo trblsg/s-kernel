@@ -399,7 +399,45 @@ lx_os_random(void *buffer, unsigned long size)
 /* Rev14.8 independently selected firmware PM (next join) and OFF-only
  * fallback poll experiment. No changes to the INTx ownership path. */
 static uint32_t p148_wifi_pm,p148_wifi_backoff,p148_wifi_pm_ok,p148_wifi_pm_fail;
-static uint64_t p148_wifi_slow_polls;
+static uint64_t p148_wifi_slow_polls,p149_poll_n[5],p149_poll_ns[5];
+void lx_os_p149_poll(unsigned interval,unsigned long long ns);
+void lx_os_p149_poll(unsigned interval,unsigned long long ns){
+    unsigned i=interval==2?0:interval==4?1:interval==8?2:interval==16?3:interval==32?4:5;
+    if(i>=5)return;
+    __atomic_fetch_add(&p149_poll_n[i],1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p149_poll_ns[i],ns,__ATOMIC_RELAXED);
+}
+static LCK_MTX_DECLARE(p149_pm_lock,&lx_lock_group);
+static uint32_t p149_pm_req_gen,p149_join_gen,p149_pm_applied,p149_pm_join,p149_pm_mode;
+static uint32_t p149_pm_fast_ok,p149_pm_off_ok,p149_pm_valid,p149_pm_actual,p149_pm_link;
+static int p149_pm_set_err,p149_pm_get_err;
+unsigned lx_os_p149_pm_begin(unsigned *gen,unsigned *join);
+void lx_os_p149_pm_invalidate(void);
+void lx_os_p149_pm_end(unsigned,unsigned,unsigned,int,int,unsigned,unsigned);
+unsigned lx_os_p149_pm_begin(unsigned *gen,unsigned *join){
+    lck_mtx_lock(&p149_pm_lock);
+    *gen=p149_pm_req_gen;*join=++p149_join_gen;
+    unsigned mode=__atomic_load_n(&p148_wifi_pm,__ATOMIC_RELAXED);
+    p149_pm_valid=0;p149_pm_link=1;
+    lck_mtx_unlock(&p149_pm_lock);return mode;
+}
+void lx_os_p149_pm_invalidate(void){
+    lck_mtx_lock(&p149_pm_lock);p149_pm_valid=0;p149_pm_link=0;lck_mtx_unlock(&p149_pm_lock);
+}
+void lx_os_p149_pm_end(unsigned gen,unsigned join,unsigned mode,int seterr,int geterr,unsigned actual,unsigned match){
+    lck_mtx_lock(&p149_pm_lock);
+    if(p149_pm_link && gen==p149_pm_req_gen && join==p149_join_gen &&
+       mode==__atomic_load_n(&p148_wifi_pm,__ATOMIC_RELAXED)){
+        p149_pm_applied=gen;p149_pm_join=join;p149_pm_mode=mode;
+        p149_pm_set_err=seterr;p149_pm_get_err=geterr;p149_pm_actual=actual;
+        p149_pm_valid=mode!=0 && !geterr;
+        if(!seterr && !geterr && match){
+            if(mode==1)p149_pm_fast_ok++;
+            if(mode==2)p149_pm_off_ok++;
+        }
+    }
+    lck_mtx_unlock(&p149_pm_lock);
+}
 unsigned
 lx_os_option(const char *name)
 {
@@ -650,7 +688,14 @@ static int p148_wifi_ctl(__unused struct sysctl_oid *o,void *a,int max,struct sy
     if(e || !req->newptr)return e;
     if(v<0 || v>max)return EINVAL;
     if(hakios_display_requested_on()!=1)return EBUSY;
-    __atomic_store_n(p,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+    if(p==&p148_wifi_pm){
+        lck_mtx_lock(&p149_pm_lock);
+        if(p149_pm_req_gen==UINT32_MAX){lck_mtx_unlock(&p149_pm_lock);return EOVERFLOW;}
+        p149_pm_req_gen++;p149_pm_valid=0;
+        __atomic_store_n(p,(uint32_t)v,__ATOMIC_RELEASE);
+        lck_mtx_unlock(&p149_pm_lock);
+    }else __atomic_store_n(p,(uint32_t)v,__ATOMIC_RELEASE);
+    return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_pm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_wifi_pm,2,p148_wifi_ctl,"I","Next station join: 0 unchanged, 1 PM_FAST, 2 explicit PM off");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_backoff,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_wifi_backoff,1,p148_wifi_ctl,"I","OFF-only quiet fallback polling up to32ms; INTx unchanged");
@@ -662,6 +707,29 @@ static int p148_wifi_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_wifi_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_wifi_stats,"A","WiFi independent PM join and fallback evidence");
+static int p149_poll_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[320];
+    int used=snprintf(out,sizeof(out),"version=1 scope=fallback_sleep rows=");
+    for(unsigned i=0;i<5;i++){
+        int n=snprintf(out+used,sizeof(out)-(size_t)used,"%s%u:%llu:%llu",i?",":"",2u<<i,
+            (unsigned long long)__atomic_load_n(&p149_poll_n[i],__ATOMIC_RELAXED),
+            (unsigned long long)(__atomic_load_n(&p149_poll_ns[i],__ATOMIC_RELAXED)/1000000u));
+        if(n<0 || (size_t)n>=sizeof(out)-(size_t)used)return EOVERFLOW;
+        used+=n;
+    }
+    return SYSCTL_OUT(req,out,(size_t)used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_poll_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_poll_stats,"A","Fallback interval:completed sleeps:elapsed ms, not hardware residency");
+static int p149_wifi_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[420];
+    lck_mtx_lock(&p149_pm_lock);
+    snprintf(out,sizeof(out),"version=1 request=%u request_gen=%u join_gen=%u applied_gen=%u applied_join=%u applied_mode=%u pm_fast_ok=%u pm_off_ok=%u pm_actual=%u readback_valid=%u link_up=%u set_error=%d get_error=%d",
+        __atomic_load_n(&p148_wifi_pm,__ATOMIC_RELAXED),p149_pm_req_gen,p149_join_gen,p149_pm_applied,p149_pm_join,p149_pm_mode,
+        p149_pm_fast_ok,p149_pm_off_ok,p149_pm_actual,p149_pm_valid,p149_pm_link,p149_pm_set_err,p149_pm_get_err);
+    lck_mtx_unlock(&p149_pm_lock);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_wifi_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_wifi_stats,"A","Generation matched PM set and firmware GET witness");
 static int p12712_wifi_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p12_wifi_request,__ATOMIC_ACQUIRE);int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
     if(v<0 || v>1)return EINVAL;if(v && __atomic_load_n(&p12_wifi_fault,__ATOMIC_ACQUIRE))return EIO;

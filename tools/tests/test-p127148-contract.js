@@ -22,7 +22,7 @@ has(fvp,'p545_ect_get(&ect)','p545_int_fv_snapshot(&again)','p545_int_lookup(ect
 assert(!/hakios_acpm_request\(|hakios_acpm_dvfs_set\(|\bwr\(|\bsmc\(/.test(fvp),'passive FVP/PD only');
 has(w,'p148_wifi_backoff,__ATOMIC_ACQUIRE) && hakios_p148_guarded_off()','p127148_wifi_pm','p127148_wifi_stats');
 has(cfg,'c.ops->set_power_mgmt(c.wiphy,c.ndev,pm==1,200)','p148_wifi_pm_ok','p148_wifi_pm_fail');
-before(cfg,'lx_os_net_link(1);','unsigned pm=lx_os_option("p148_wifi_pm")');
+before(cfg,'lx_os_net_link(1);','lx_os_p149_pm_begin(&gen,&join):0');
 has(pci,'restore_pending || __atomic_load_n(&lp.exp_fault','ms!=2 || !lx_os_option("p148_wifi_backoff") || r!=IRQ_NONE','else if(++empty>=8)','interval=interval<32?interval*2:32;','empty=0;interval=ms;');
 has(a,'(QCHANNEL_ACLK|QCHANNEL_BCLK_UAIF1)&~qch_was','1u&~syspower_was','!p148_capture_idle()','!live && !wdma_on && !uaif0_on','if(!p148_abox_restore_clocks())return false;');
 before(cut(a,'static bool p148_abox_release_clocks','SYSCTL_DECL(_kern_hakios);'),'p148_abox_qmask=qmask','Rev14.8 QCH release');

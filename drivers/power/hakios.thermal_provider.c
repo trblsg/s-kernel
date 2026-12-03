@@ -260,3 +260,5 @@ static int p127148_revision(__unused struct sysctl_oid *o,__unused void *a,__unu
     int v=148;return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127148_revision,"I","Rev14.8 staged platform idle qualification identity");
+static int p127149_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=149;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127149_revision,"I","Rev14.9 conditional bus plan and presenter idle evidence");

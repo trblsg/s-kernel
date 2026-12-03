@@ -154,6 +154,11 @@ static bool acpm_ready, acpm_tried;
 /* A timed-out DVFS queue send can be executed later; do not admit a
  * new experimental clock owner in that boot. Protected by acpm_lock. */
 static bool p545_dvfs_uncertain;
+static uint32_t p149_dvfs_timeouts,p149_dvfs_first[4];
+static uint64_t p149_dvfs_first_at;
+static void p149_dvfs_timeout(const uint32_t cmd[4]){
+    if(!p149_dvfs_timeouts++){memcpy(p149_dvfs_first,cmd,sizeof(p149_dvfs_first));p149_dvfs_first_at=mach_absolute_time();}
+}
 
 /* a moment `us` microseconds from now, by the clock: a loop bounded by it ends on time, however long delay() takes */
 static uint64_t
@@ -397,7 +402,7 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 		if (take_answer(c, id, c->seq, cmd)) {
 			return 0;
 		}
-		if(id==HAKIOS_ACPM_CH_DVFS)p545_dvfs_uncertain=true;
+		if(id==HAKIOS_ACPM_CH_DVFS){p545_dvfs_uncertain=true;p149_dvfs_timeout(sent);}
 	}
 	return ETIMEDOUT;
 }
@@ -416,6 +421,7 @@ static bool p545_dvfs_once(uint32_t cmd[4],bool *submitted){
     uint32_t next=(front+1)%c->len;
     c->seq=c->seq%63+1;
     cmd[0]=(cmd[0]&~SEQ_MASK)|(c->seq<<SEQ_SHIFT);
+    uint32_t sent_cmd[4];memcpy(sent_cmd,cmd,sizeof(sent_cmd));
     for(uint32_t w=0;w<4;w++)swr(c->in_base+front*c->elem+4*w,cmd[w]);
     __builtin_arm_dsb(15);swr(c->in_front,next);__builtin_arm_dsb(15);
     *submitted=true;
@@ -427,7 +433,7 @@ static bool p545_dvfs_once(uint32_t cmd[4],bool *submitted){
         if(answer && srd(c->in_rear)==next && srd(c->in_front)==next)return true;
         delay(POLL_US);
     }while(mach_absolute_time()<until);
-    p545_dvfs_uncertain=true;
+    p545_dvfs_uncertain=true;p149_dvfs_timeout(sent_cmd);
     return false;
 }
 
@@ -813,6 +819,60 @@ static int p127143_bus_plan(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_bus_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_bus_plan,"A","FVMAP metadata and workload proxy; INT/MIF writes not qualified");
+
+#include "hakios.p127149_bounds.h"
+/* Rev14.9 separates hypothetical capped feasibility from live proof.
+ * Report the exact missing rows, never alias 2094 MHz to 2093 MHz. */
+static int p149_bus_plan(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    struct p545_ect_snapshot ect;
+    struct p545_int_fv f={0},again={0};
+    bool valid=p545_ect_get(&ect),stable=false;
+    lck_mtx_lock(&acpm_lock);
+    if(acpm_ready && p545_int_fv_snapshot(&f)){
+        __builtin_arm_dsb(15);
+        stable=p545_int_fv_snapshot(&again) && !memcmp(&f,&again,sizeof(f));
+    }
+    lck_mtx_unlock(&acpm_lock);
+    char out[1536];
+    unsigned held=336000; /* exact FVMAP candidate, NOT measured FSYS */
+    unsigned missing=0,first=0;
+    if(valid && stable)for(unsigned i=0;i<f.nm;i++){
+        uint32_t v=0;
+        if(!p545_int_lookup(ect.mif,ect.mif_n,f.mif[i],&v) || !p545_int_has(f.intr,f.ni,v)){
+            if(!missing)first=f.mif[i];
+            missing++;
+        }
+    }
+    /* Pinned starlte_eur_open_26 DTS freq_info[4]=2093000;
+     * Samsung exynos-devfreq.c parses that as max_freq and bus_mif
+     * filters before MINLOCK lookup. A reference cap, not runtime proof. */
+    struct p149_bound stock={0};
+    if(valid && stable)stock=p149_bound_cap(&ect,f.mif,f.nm,f.intr,f.ni,f.fsys,f.nf,2093000u,held);
+    int used=snprintf(out,sizeof(out),"version=1 ect=%u fv_stable=%u missing=%u first_missing=%u assumed_fsys=%u stock_ref_cap=2093000 stock_ref_valid=%u stock_ref_floor=%u stock_ref_mask=%x cap_enforced=0 live_verified=0 ownership_verified=0 fvp_writes=0 write_allowed=0 rows=",
+        valid,stable,missing,first,held,stock.valid,stock.floor,stock.mask);
+    if(used<0 || (size_t)used>=sizeof(out))return EOVERFLOW;
+    if(!valid || !stable){out[used++]='-';out[used]=0;}
+    else for(unsigned i=0;i<f.nm;i++){
+        struct p149_bound r=p149_bound_cap(&ect,f.mif,f.nm,f.intr,f.ni,f.fsys,f.nf,f.mif[i],held);
+        int n=snprintf(out+used,sizeof(out)-(size_t)used,"%s%u:%u:%x:%u:%u",i?",":"",f.mif[i],r.floor,r.mask,r.valid,r.missing);
+        if(n<0 || (size_t)n>=sizeof(out)-(size_t)used)return EOVERFLOW;
+        used+=n;
+    }
+    return SYSCTL_OUT(req,out,(size_t)used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_bus_plan,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_bus_plan,"A","Hypothetical cap:INT floor:mask:valid:missing; no live or write authority");
+
+static int p149_transport_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[320];
+    lck_mtx_lock(&acpm_lock);
+    const struct channel *c=&channels[HAKIOS_ACPM_CH_DVFS];
+    snprintf(out,sizeof(out),"version=1 ready=%u usable=%u buffer=%u owner=%u type=%u len=%u uncertain=%u timeouts=%u first_at=%llu first_cmd=%x/%x/%x/%x write_allowed=0",
+        acpm_ready,c->usable,c->buffer,c->owner,c->type,c->len,p545_dvfs_uncertain,p149_dvfs_timeouts,
+        (unsigned long long)p149_dvfs_first_at,p149_dvfs_first[0],p149_dvfs_first[1],p149_dvfs_first[2],p149_dvfs_first[3]);
+    lck_mtx_unlock(&acpm_lock);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_transport_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_transport_stats,"A","First DVFS transport timeout raw command; no new transaction");
 
 /* Rev14.8 Stage0: build the exact FVP candidate from the loader's
  * validated ECT MINLOCK and two matching FVMAP snapshots. No channel1

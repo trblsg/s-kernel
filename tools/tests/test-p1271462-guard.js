@@ -42,6 +42,19 @@ static void clock_interval_to_deadline(unsigned t,unsigned, uint64_t *v){*v=now+
 static uint64_t mach_absolute_time(){return now;}
 static void absolutetime_to_nanoseconds(uint64_t v,uint64_t *ns){*ns=v;}
 static void IOSleep(unsigned ms){assert(!psr_lock);now+=ms;if(sleep_hook)sleep_hook();}
+typedef void *event_t;
+typedef int wait_result_t;
+#define FALSE false
+#define THREAD_AWAKENED 0
+#define THREAD_WAITING 1
+#define THREAD_TIMED_OUT 2
+#define THREAD_UNINT 0
+static uint64_t deadline;
+static bool awakened;
+bool hakios_p148_guarded_off(){return requested==0;}
+static wait_result_t assert_wait_deadline(event_t,int,uint64_t until){assert(!psr_lock);deadline=until;awakened=false;return THREAD_WAITING;}
+static void thread_wakeup_prim(event_t,bool,int){awakened=true;}
+static wait_result_t thread_block(void*){assert(!psr_lock);if(sleep_hook)sleep_hook();if(awakened)return THREAD_AWAKENED;now=deadline;return THREAD_TIMED_OUT;}
 static bool p145_valid_locked(){return valid&&!p1278_hold_fault;}
 static bool p1278_dpu_transfer_idle(){return idle;}
 static uint32_t rd(int,int reg){assert(psr_lock);return reg==TRIG_CONTROL?trig:reg==SHADOW_REQ?shadow:frame;}
@@ -78,6 +91,7 @@ static void reset(){
  p1462_present_seen=false;p1464_present_notified=false;present_hints=0;p1462_present_owner=0;psr_lock=p1278_transition_lock=0;
  p1278_hold=p1278_hold_fault=p145_quiet_wait=false;valid=idle=true;psr_owner=requested=writes=0;me=1;now=0;sleep_hook=nullptr;
  p1465_awake_aborts=p1465_awake_abort_faults=0;
+ p149_present_opt=p149_present_gen=0;p149_present_waits=p149_present_timeouts=p149_present_ticks=p149_present_signals=0;
  trig=p1278_saved_trigger;shadow=0;frame=4300;
 }
 static void seen(){ {P1462PresentLease l;assert(l.allowed()&&p1462_scan_allowed());}assert(p1462_gate==0&&present_hints==1);}
@@ -110,7 +124,15 @@ int main(){
  reset();parked();assert(hakios_p1271462_adopt());assert(!hakios_p1271462_finish(false)&&p1462_phase==4&&p1462_gate==P1462_CLOSED&&!p1278_transition_lock&&writes==0);
  reset();seen();assert(hakios_p1271462_prepare());held();assert(!hakios_p1271462_park(frame,false)&&p1462_phase==4&&!p1278_transition_lock&&writes==0);
  reset();parked();p1278_transition_lock=1;assert(!hakios_p1271462_adopt()&&p1462_phase==4&&p1462_refusal==6&&writes==0);
- puts("Rev1462/1465 actual gate/guard + safe awake abort: admission race, awake failure reopens scanout, deep faults stay fail-closed PASS (mock)");
+ reset();parked();p149_present_opt=1;auto gen=hakios_p149_present_token();
+ assert(hakios_p149_present_wait(gen)&&now==1000&&p149_present_timeouts==1);
+ gen=hakios_p149_present_token();hakios_p149_present_signal();assert(!hakios_p149_present_wait(gen)); // enqueue before assert
+ gen=hakios_p149_present_token();sleep_hook=[](){hakios_p149_present_signal();sleep_hook=nullptr;};
+ assert(hakios_p149_present_wait(gen)&&now==1000&&p149_present_timeouts==1); // enqueue during wait
+ gen=hakios_p149_present_token();sleep_hook=[](){assert(hakios_p1271462_adopt());assert(hakios_p1271462_finish(true));sleep_hook=nullptr;};
+ assert(hakios_p149_present_wait(gen)&&p1462_gate==0&&p149_present_timeouts==1);
+ assert(!hakios_p149_present_wait(hakios_p149_present_token()));
+ puts("Rev1462/1465/149 actual gate/guard + idle event wait: admission, enqueue race, timeout, wake, fail-closed PASS (mock)");
  return 0;
 }
 `;

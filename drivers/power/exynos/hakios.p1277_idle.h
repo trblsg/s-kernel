@@ -25,6 +25,9 @@ static uint64_t p13_floor_ticks,p13_suspend_ticks;
 static uint32_t p12_abort_cpu,p12_abort_ufs,p12_abort_input,p12_abort_thermal;
 static uint64_t p14_guard_claim,p14_guard_ready,p14_guard_at,p14_guard_sums;
 static uint64_t p12710_backoff_until;
+static uint64_t p149_backoff_ticks,p149_thermal_ticks,p149_ufs_ticks,p149_cpu_ticks,p149_quiet_ticks,p149_admission_ticks;
+static uint32_t p149_retry_opt,p149_retry_budget,p149_retry_count;
+static uint64_t p149_retry_quiet;
 /* Split BASE+LITTLE598 from ABOX. Same qualified OPP and all original
  * thermal/IO guards. No warm-voltage experiment is authorized. */
 static unsigned p143_cpu_only;
@@ -59,6 +62,38 @@ static int p127142_burst_ctl(__unused struct sysctl_oid *o,__unused void *a,__un
     __atomic_store_n(&hakios_p127142_burst_enabled,(unsigned)v,__ATOMIC_RELEASE);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_burst,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127142_burst_ctl,"I","Bounded completed recount witness during Composite69");
+/* Retain bounded PID/task identities for post-wake name resolution.
+ * The governor only copies integers; proc lookup is outside its mutex. */
+struct p149_owner_key {uint64_t task;uint32_t pid;};
+static struct p149_owner_key p149_owners[32];
+static uint32_t p149_owner_next;
+extern bool hakios_p149_owner_name(uint32_t,uint64_t,char *,unsigned);
+static void p149_owner_note(uint32_t pid,uint64_t task){
+    if(!pid || !task)return;
+    for(unsigned i=0;i<32;i++)if(p149_owners[i].pid==pid && p149_owners[i].task==task)return;
+    p149_owners[p149_owner_next++%32]=(struct p149_owner_key){task,pid};
+}
+static int p149_owner_names(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(hakios_display_requested_on()!=1)return EBUSY;
+    struct p149_owner_key keys[32];
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    memcpy(keys,p149_owners,sizeof(keys));
+    lck_mtx_unlock(&p1277_auto_lock);
+    char out[2048];
+    int used=snprintf(out,sizeof(out),"version=1 scope=live_identity_match rows=");
+    bool any=false;
+    for(unsigned i=0;i<32;i++){
+        if(!keys[i].pid)continue;
+        char name[32]={0};
+        bool ok=hakios_p149_owner_name(keys[i].pid,keys[i].task,name,sizeof(name));
+        int n=snprintf(out+used,sizeof(out)-(size_t)used,"%s%u:%llu:%s",any?",":"",keys[i].pid,(unsigned long long)keys[i].task,ok?name:"?");
+        if(n<0 || (size_t)n>=sizeof(out)-(size_t)used)return EOVERFLOW;
+        used+=n;any=true;
+    }
+    if(!any){out[used++]='-';out[used]=0;}
+    return SYSCTL_OUT(req,out,(size_t)used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_owner_names,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_owner_names,"A","Bounded post-wake PID/task checked names; no lookup in recount");
 static void p142_burst_report(uint64_t lease,uint64_t at){
     uint64_t span=p1274_ticks_ms(100),lo=at>span?at-span:0;
     for(unsigned cpu=0;cpu<8;cpu++){
@@ -90,6 +125,7 @@ static void p142_burst_report(uint64_t lease,uint64_t at){
             if(!owners[best].ticks)break;
             say("p127142-owner: lease=%llu cpu=%u rank=%u pid=%u tid=%llu task=%llu kind=%u ticks=%llu\n",
                 (unsigned long long)lease,cpu,rank+1,owners[best].pid,(unsigned long long)owners[best].tid,(unsigned long long)owners[best].task,owners[best].kind,(unsigned long long)owners[best].ticks);
+            p149_owner_note(owners[best].pid,owners[best].task);
             owners[best].ticks=0;
         }
     }
@@ -164,6 +200,7 @@ static bool p12710_transient(unsigned reason,unsigned subreason){
 static void p12710_backoff(uint64_t now){
     p12710_backoff_s=p12710_backoff_s==0?15u:p12710_backoff_s==15?30u:60u;
     p12710_backoff_until=now+p1274_ticks_ms(p12710_backoff_s*1000u);
+    p149_retry_quiet=0;
     p12710_transient_aborts++;
 }
 static void p12710_backoff_reset(void){p12710_backoff_s=0;p12710_backoff_until=0;}
@@ -652,7 +689,27 @@ static void p1277_auto_tick_locked(uint64_t now){
     if(p1277_auto_table_ok && (p1273_gate_faults()!=p1277_auto_fault_mark || !hakios_p124_ufs_safe())){
         p1277_auto_fail(2);return;
     }
-    if(p1279_profile && now<p12710_backoff_until){p1277_auto_quiet=0;return;}
+    if(p1279_profile && now<p12710_backoff_until){
+        p1277_auto_quiet=0;
+        /* Optional early retry only after a fully restored CPU/UFS abort,
+         * with five seconds continuously quiet and <=2 per guarded OFF.
+         * The original full three-second admission remains below.
+         * Never shorten thermal/input/fault backoff or qualification. */
+        bool candidate=p149_retry_opt && p149_retry_budget &&
+            p1277_auto_stage>=5 && p1277_auto_state==P77_READY &&
+            p1277_auto_last_reason==8 && p12710_last_subreason &&
+            !(p12710_last_subreason&~3u) &&
+            !p1277_auto_fault && p1273_gate_idle() && p1277_l2_restored() &&
+            !p13_ufs_block_floor() && !hakios_p124_ufs_busy() &&
+            clusters[0].sum_now+clusters[1].sum_now<150u &&
+            !p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+        if(!candidate)p149_retry_quiet=0;
+        else if(!p149_retry_quiet)p149_retry_quiet=now;
+        if(!p149_retry_quiet || now-p149_retry_quiet<p1274_ticks_ms(5000))return;
+        p149_retry_budget--;p149_retry_count++;p149_retry_quiet=0;
+        p12710_backoff_until=now;
+        say("p127149-retry: quiet5s restored CPU/UFS transient; remaining=%u; full admission still required\n",p149_retry_budget);
+    }
     unsigned mode=p1277_auto_stage<5?p1277_auto_modes[p1277_auto_stage]:
         (p1277_auto_abox_ok && !p143_cpu_only?P127545_COMPOSITE:65u);
     uint64_t hypothetical=((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|mode;
@@ -686,6 +743,18 @@ static void p1277_auto_tick(uint64_t now){
             if(clusters[0].cur==598000u && !p13_ufs_block_floor())p13_floor_ticks+=delta;
         }
         if(quiet && active)p12_eligible_active_ticks+=delta;
+        /* Nonexclusive observed blockers, no relaxed guard. Measure only
+         * while an explicit Auto Idle owner is enabled and not active. */
+        if(__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) && !active){
+            p149_admission_ticks+=delta;
+            if(now<p12710_backoff_until)p149_backoff_ticks+=delta;
+            int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1);
+            int g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
+            if(b<0 || l<0 || g<0 || bat<=0 || hakios_exynos_tmu_age_ms()>2000 || p143_thermal_mask(b,l,g,bat))p149_thermal_ticks+=delta;
+            if(hakios_p124_ufs_busy() || !hakios_p124_ufs_safe())p149_ufs_ticks+=delta;
+            if(clusters[0].sum_now+clusters[1].sum_now>=150u)p149_cpu_ticks+=delta;
+            if(quiet)p149_quiet_ticks+=delta;
+        }
     }
     if(p1277_auto_blocks())p1277_auto_tick_locked(now);
     lck_mtx_unlock(&p1277_auto_lock);
@@ -896,6 +965,17 @@ static int p12713_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__un
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12713_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12713_idle_stats,"A","Rev13 sampled effective requested LITTLE598 vs suspended and BIG cap decisions");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12712_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12712_idle_stats,"A","Rev12 sampled idle residency and abort attribution, quiet candidate not full admission");
+static int p149_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t t[]={p149_admission_ticks,p149_backoff_ticks,p149_thermal_ticks,p149_ufs_ticks,p149_cpu_ticks,p149_quiet_ticks};
+    unsigned retries=p149_retry_count;
+    lck_mtx_unlock(&p1277_auto_lock);
+    for(unsigned i=0;i<6;i++){uint64_t ns=0;absolutetime_to_nanoseconds(t[i],&ns);t[i]=ns/NSEC_PER_MSEC;}
+    char out[400];snprintf(out,sizeof(out),"version=1 waiting_ms=%llu backoff_ms=%llu thermal_or_stale_ms=%llu ufs_ms=%llu cpu_ms=%llu quiet_candidate_ms=%llu nonexclusive=1 ufs_hold_available=0 retry_count=%u",
+        (unsigned long long)t[0],(unsigned long long)t[1],(unsigned long long)t[2],(unsigned long long)t[3],(unsigned long long)t[4],(unsigned long long)t[5],retries);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_idle_stats,"A","Sampled overlapping blockers to Auto Idle admission");
 static int p12710_auto_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     char out[220];

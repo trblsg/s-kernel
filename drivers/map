@@ -134,6 +134,7 @@ soc/exynos bsd/dev/hakios.p127545_disp.h
 soc/exynos bsd/dev/hakios.p127545_ect.h
 soc/exynos bsd/dev/hakios.p127545_ect_abi.h
 soc/exynos bsd/dev/hakios.p127545_int_bounds.h
+soc/exynos bsd/dev/hakios.p127149_bounds.h
 soc/exynos bsd/dev/hakios.soc_runtime.c
 soc/exynos bsd/dev/hakios.exynos_m3.c
 soc/exynos bsd/dev/hakios.p8_soc_snapshot.h

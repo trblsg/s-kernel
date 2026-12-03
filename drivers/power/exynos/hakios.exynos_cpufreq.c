@@ -2104,6 +2104,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         !p1277_l2_state && !p12_mfc_request && !p12_mfc_owned;
     if(ok){
         p148_auto_owned=1;p148_auto_starts++;
+        p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
         p1277_auto_quiet=0;
         __atomic_store_n(&p1277_auto_enabled,1,__ATOMIC_RELEASE);
         say("p127148-auto: guarded OFF owner granted; existing staged OPP/ABOX qualification\n");
@@ -2121,6 +2122,19 @@ static int p148_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_auto_stats,"A","Guarded OFF Auto Idle ownership and pre-wake restore");
+static int p149_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e;
+    lck_mtx_lock(&p1277_auto_lock);v=(int)p149_retry_opt;lck_mtx_unlock(&p1277_auto_lock);
+    e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=!p148_auto_owned && !p1277_auto_blocks();
+    if(ok)p149_retry_opt=(uint32_t)v;
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_retry_ctl,"I","Opt-in bounded early CPU/UFS retry after complete restore and quiet; thermal guard unchanged");
 static int p148_window_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p148_gov_window,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);

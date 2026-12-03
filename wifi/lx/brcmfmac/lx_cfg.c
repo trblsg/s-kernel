@@ -49,6 +49,12 @@
 #include "lx_brcmf.h"
 #include "lx_rsn.h"
 #include "lx_wpa.h"
+#include <brcmu_wifi.h>
+#include "core.h"
+#include "fwil.h"
+extern unsigned lx_os_p149_pm_begin(unsigned *,unsigned *);
+extern void lx_os_p149_pm_invalidate(void);
+extern void lx_os_p149_pm_end(unsigned,unsigned,unsigned,int,int,unsigned,unsigned);
 
 #ifndef WLAN_AKM_SUITE_PSK			/* (LinuxKPI has it in net/mac80211.h, which brcmfmac does not include) */
 #define WLAN_AKM_SUITE_PSK	0x000fac02
@@ -425,6 +431,7 @@ station_up(void)
 static void
 station_leave(void)
 {
+    lx_os_p149_pm_invalidate();
 	if (!c.joined && !c.joining) {
 		return;
 	}
@@ -485,6 +492,7 @@ lx_cfg80211_disconnected(struct net_device *ndev, uint16_t reason, bool locally_
 		c.joined = false;
 	}
 	c.connected = -1;
+    lx_os_p149_pm_invalidate();
 	c.last_error = lost ? ECONNRESET : c.last_error;
 	lx_os_wakeup(&c.connected);
 	lx_os_wakeup(&c.handshake);
@@ -751,10 +759,18 @@ station_join(const struct hakios_sta_join *what)
 	    1000000ull);
 	/* Rev14.8 explicit next-join PM; never alter a live association
 	 * from the sysctl context. A failure leaves connectivity intact. */
-	unsigned pm=lx_os_option("p148_wifi_pm");
+	unsigned gen=0,join=0;
+    lx_os_lock();
+    unsigned pm=c.joined && c.connected>0 && !c.leaving?lx_os_p149_pm_begin(&gen,&join):0;
+    lx_os_unlock();
 	if(pm){
 		int e=c.ops->set_power_mgmt?c.ops->set_power_mgmt(c.wiphy,c.ndev,pm==1,200):-EOPNOTSUPP;
-		(void)lx_os_option(e==0?"p148_wifi_pm_ok":"p148_wifi_pm_fail");
+		u32 actual=0;
+        int geterr=brcmf_fil_cmd_int_get(netdev_priv(c.ndev),BRCMF_C_GET_PM,&actual);
+        bool match=!geterr && actual==(pm==1?PM_FAST:PM_OFF);
+        lx_os_p149_pm_end(gen,join,pm,e,geterr,actual,match);
+        (void)lx_os_option(!e && match?"p148_wifi_pm_ok":"p148_wifi_pm_fail");
+        lx_tell("lx: p127149 PM gen=%u join=%u mode=%u set=%d get=%d actual=%u match=%u\n",gen,join,pm,e,geterr,actual,match);
 		lx_tell("lx: p127148 PM request=%u result=%d\n",pm,e);
 	}
 	return (0);

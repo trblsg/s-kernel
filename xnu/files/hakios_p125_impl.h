@@ -1,6 +1,7 @@
 /* Included exactly once by the iOS 16.5 cpu.c overlay. */
 #include <kern/hakios_p125.h>
 #include <kern/task.h>
+#include <sys/proc.h>
 #include <mach/vm_param.h>
 uint64_t hakios_p125_counts[P125_CPUS][P125_NCOUNT];
 struct p125_row hakios_p125_rows[P125_CPUS][P125_SLOTS];
@@ -127,6 +128,27 @@ void hakios_p1273_identity(uint64_t *tid,uint64_t *task_id,uint32_t *pid)
     *tid=th->thread_id;
     *task_id=task?task->task_uniqueid:0;
     *pid=task && task!=kernel_task?(uint32_t)task_pid(task):0;
+}
+/* Sysctl/report context ONLY, never the scheduler recount hook.
+ * Resolve a recorded PID only when the same task identity is still live. */
+bool hakios_p149_owner_name(uint32_t pid,uint64_t identity,char *out,unsigned size);
+bool hakios_p149_owner_name(uint32_t pid,uint64_t identity,char *out,unsigned size){
+    if(!out || size<2 || !pid)return false;
+    proc_t p=proc_find((int)pid);
+    if(!p)return false;
+    task_t t=proc_task(p);
+    bool ok=t && t->task_uniqueid==identity;
+    if(ok){
+        const char *s=proc_best_name(p);
+        unsigned i=0;
+        if(s)for(;i+1<size && s[i];i++){
+            unsigned char c=(unsigned char)s[i];
+            out[i]=(c>32 && c<127 && c!=':' && c!=',' && c!='=')?(char)c:'_';
+        }
+        out[i]=0;
+        ok=i!=0 && proc_task(p)==t && t->task_uniqueid==identity;
+    }
+    proc_rele(p);return ok;
 }
 /* Completed recount intervals only; no allocation or locks in hook. */
 uint32_t hakios_p127142_burst_enabled;

@@ -87,6 +87,7 @@ static inline void hakios_p127_metric(unsigned group,unsigned index,uint64_t val
 #endif
 #include <kern/thread_call.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
@@ -457,6 +458,44 @@ bool hakios_p148_dpu_parked(void){return __atomic_load_n(&p148_park_valid,__ATOM
 static uint64_t p1462_park_at,p1462_sleep_ms;
 static uint32_t p1462_refusal,p1462_parks,p1462_adopts,p1462_releases,p1462_samples,p1462_violations,p1462_deferred,p1462_cancelled;
 static uintptr_t p1462_present_owner;
+/* Rev14.9: only the idle flip poll waits here, never a queued swap or
+ * a held presenter transaction. Enqueue and gate reopen both notify. */
+static uint32_t p149_present_opt,p149_present_gen;
+static uint64_t p149_present_waits,p149_present_timeouts,p149_present_ticks,p149_present_signals;
+extern bool hakios_p148_guarded_off(void);
+unsigned hakios_p149_present_token(void);
+void hakios_p149_present_signal(void);
+bool hakios_p149_present_wait(unsigned gen);
+unsigned hakios_p149_present_token(void){
+    return __atomic_load_n(&p149_present_gen,__ATOMIC_ACQUIRE);
+}
+void hakios_p149_present_signal(void){
+    if(!__atomic_load_n(&p149_present_opt,__ATOMIC_ACQUIRE))return;
+    __atomic_fetch_add(&p149_present_gen,1,__ATOMIC_RELEASE);
+    __atomic_fetch_add(&p149_present_signals,1,__ATOMIC_RELAXED);
+    (void)thread_wakeup_prim((event_t)&p149_present_gen,FALSE,THREAD_AWAKENED);
+}
+static bool p149_present_waitable(unsigned gen){
+    return __atomic_load_n(&p149_present_opt,__ATOMIC_ACQUIRE) &&
+        hakios_p148_guarded_off() &&
+        __atomic_load_n(&p1462_gate,__ATOMIC_ACQUIRE)==P1462_CLOSED &&
+        gen==hakios_p149_present_token();
+}
+bool hakios_p149_present_wait(unsigned gen){
+    if(!p149_present_waitable(gen))return false;
+    uint64_t at=mach_absolute_time(),until;
+    clock_interval_to_deadline(1000,NSEC_PER_MSEC,&until);
+    __atomic_fetch_add(&p149_present_waits,1,__ATOMIC_RELAXED);
+    wait_result_t w=assert_wait_deadline((event_t)&p149_present_gen,THREAD_UNINT,until);
+    if(w==THREAD_WAITING){
+        if(!p149_present_waitable(gen))
+            (void)thread_wakeup_prim((event_t)&p149_present_gen,FALSE,THREAD_AWAKENED);
+        w=thread_block(NULL);
+    }
+    if(w==THREAD_TIMED_OUT)__atomic_fetch_add(&p149_present_timeouts,1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p149_present_ticks,mach_absolute_time()-at,__ATOMIC_RELAXED);
+    return true;
+}
 int hakios_p1271462_present_enter(unsigned abi);
 void hakios_p1271462_present_exit(void);
 int hakios_p1271462_present_enter(unsigned abi){
@@ -497,6 +536,7 @@ static void p1462_open_locked(void){
     __atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);
     p1462_phase=0;
     __atomic_fetch_and(&p1462_gate,~P1462_CLOSED,__ATOMIC_RELEASE);
+    hakios_p149_present_signal();
 }
 static bool p1462_prepare_for(bool off){
     if(!__atomic_load_n(&p1462_present_seen,__ATOMIC_ACQUIRE))return false;
@@ -876,6 +916,27 @@ bool hakios_p1271462_finish(bool commands_ok){
     return ok;
 }
 SYSCTL_DECL(_kern_hakios);
+static int p149_present_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p149_present_opt,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(hakios_display_requested_on()!=1 || !hakios_p1271463_present_available())return EBUSY;
+    __atomic_store_n(&p149_present_opt,(uint32_t)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_present_wait,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_present_ctl,"I","Opt-in guarded idle flip poll event wait");
+static int p149_present_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[300];uint64_t ns=0;
+    absolutetime_to_nanoseconds(__atomic_load_n(&p149_present_ticks,__ATOMIC_RELAXED),&ns);
+    snprintf(out,sizeof(out),"version=1 enabled=%u gen=%u waits=%llu timeouts=%llu wait_ms=%llu signals=%llu deferred=%u cancelled=%u",
+        __atomic_load_n(&p149_present_opt,__ATOMIC_ACQUIRE),hakios_p149_present_token(),
+        (unsigned long long)__atomic_load_n(&p149_present_waits,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p149_present_timeouts,__ATOMIC_RELAXED),(unsigned long long)(ns/1000000u),
+        (unsigned long long)__atomic_load_n(&p149_present_signals,__ATOMIC_RELAXED),
+        __atomic_load_n(&p1462_deferred,__ATOMIC_RELAXED),__atomic_load_n(&p1462_cancelled,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_present_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_present_stats,"A","Idle flip event wait evidence");
 static int p1462_guard_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[480];lck_spin_lock(&psr_lock);
     snprintf(out,sizeof(out),"version=1 phase=%u gate=%x epoch=%u parks=%u adopts=%u releases=%u samples=%u violations=%u reason=%u start_frame=%u end_frame=%u start_shadow=%x end_shadow=%x start_trig=%x end_trig=%x deferred=%u cancelled=%u seen=%u sleep_ms=%llu awake_aborts=%u awake_abort_faults=%u",
