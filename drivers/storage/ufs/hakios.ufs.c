@@ -67,6 +67,12 @@
 #include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
+#if __has_include(<kern/hakios_p125.h>)
+#include <kern/hakios_p125.h>
+#define P150_UFS_IDENTITY 1
+#else
+#define P150_UFS_IDENTITY 0
+#endif
 #include <os/atomic_private.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -294,6 +300,81 @@ static bool ufs_write_out, ufs_write_was_native;        /* the list is out for w
 static uint64_t ufs_writes, ufs_write_bytes, ufs_write_errors, ufs_write_refused;
 static uint32_t p124_native_inflight,p12_read_inflight,p12_write_inflight,p13_ufs_untracked;
 static uint64_t p13_ufs_io_seq[2];
+/* Rev15: bounded, best-effort native submission attribution. Slot locks
+ * are try-only, never held across I/O, logging or owner callbacks.
+ * Missing/overwritten rows are not fabricated as causal evidence. */
+#define P150_UFS_ROWS 128u
+struct p150_ufs_row {
+    uint64_t gen,begin,end,tid,task,bytes;
+    uint32_t pid,part,op;
+    int error;
+};
+static struct {uint32_t lock;struct p150_ufs_row row;} p150_ufs_rows[P150_UFS_ROWS];
+static uint64_t p150_ufs_next,p150_ufs_activity,p150_ufs_drops,p150_ufs_reports,p150_ufs_matches;
+extern bool hakios_p148_guarded_off(void);
+uint64_t hakios_p150_ufs_generation(void);
+void hakios_p150_ufs_report(uint64_t,uint64_t,void (*)(uint32_t,uint64_t));
+uint64_t hakios_p150_ufs_generation(void){
+    return __atomic_load_n(&p150_ufs_activity,__ATOMIC_ACQUIRE);
+}
+static uint64_t p150_ufs_begin(uint32_t op,uint32_t part,uint64_t len,uint64_t began){
+    __atomic_fetch_add(&p150_ufs_activity,1,__ATOMIC_RELEASE);
+    if(!hakios_p148_guarded_off())return 0;
+    uint64_t gen=__atomic_add_fetch(&p150_ufs_next,1,__ATOMIC_RELAXED);
+    unsigned i=(unsigned)(gen%P150_UFS_ROWS);
+    uint64_t tid=0,task=0;uint32_t pid=0;
+#if P150_UFS_IDENTITY
+    hakios_p1273_identity(&tid,&task,&pid);
+#else
+    pid=(uint32_t)proc_selfpid();
+#endif
+    if(__atomic_exchange_n(&p150_ufs_rows[i].lock,1,__ATOMIC_ACQUIRE)){
+        __atomic_fetch_add(&p150_ufs_drops,1,__ATOMIC_RELAXED);return 0;
+    }
+    /* Reclaim even an unclosed old slot; its eventual completion
+     * must match generation, otherwise it is counted as lost. */
+    if(p150_ufs_rows[i].row.gen && !p150_ufs_rows[i].row.end)
+        __atomic_fetch_add(&p150_ufs_drops,1,__ATOMIC_RELAXED);
+    p150_ufs_rows[i].row=(struct p150_ufs_row){gen,began,0,tid,task,len,pid,part,op,0};
+    __atomic_store_n(&p150_ufs_rows[i].lock,0,__ATOMIC_RELEASE);
+    return gen;
+}
+static void p150_ufs_end(uint64_t gen,uint64_t end,int error){
+    __atomic_fetch_add(&p150_ufs_activity,1,__ATOMIC_RELEASE);
+    if(!gen)return;
+    unsigned i=(unsigned)(gen%P150_UFS_ROWS);
+    /* Completion never waits on a reporting reader. An unclosed row
+     * is explicitly uncertain, and cannot be reused as a completed one. */
+    if(__atomic_exchange_n(&p150_ufs_rows[i].lock,1,__ATOMIC_ACQUIRE)){
+        __atomic_fetch_add(&p150_ufs_drops,1,__ATOMIC_RELAXED);return;
+    }
+    if(p150_ufs_rows[i].row.gen==gen){
+        p150_ufs_rows[i].row.end=end;p150_ufs_rows[i].row.error=error;
+    }else __atomic_fetch_add(&p150_ufs_drops,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&p150_ufs_rows[i].lock,0,__ATOMIC_RELEASE);
+}
+void hakios_p150_ufs_report(uint64_t lease,uint64_t at,void (*owner)(uint32_t,uint64_t)){
+    unsigned matches=0,unstable=0,open=0;
+    __atomic_fetch_add(&p150_ufs_reports,1,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<P150_UFS_ROWS;i++){
+        if(__atomic_exchange_n(&p150_ufs_rows[i].lock,1,__ATOMIC_ACQUIRE)){unstable++;continue;}
+        struct p150_ufs_row r=p150_ufs_rows[i].row;
+        __atomic_store_n(&p150_ufs_rows[i].lock,0,__ATOMIC_RELEASE);
+        if(!r.gen || r.begin>at)continue;
+        if(!r.end){open++;continue;} /* unfinished or dropped completion is NOT proof */
+        if(r.end<at)continue;
+        if(owner)owner(r.pid,r.task);
+        if(matches<8)nufs_say("p150-ufs-owner: lease=%llu at=%llu gen=%llu pid=%u tid=%llu task=%llu op=%u part=%u bytes=%llu begin=%llu end=%llu error=%d scope=native_submit_overlap\n",
+            (unsigned long long)lease,(unsigned long long)at,(unsigned long long)r.gen,r.pid,
+            (unsigned long long)r.tid,(unsigned long long)r.task,r.op,r.part,(unsigned long long)r.bytes,
+            (unsigned long long)r.begin,(unsigned long long)r.end,r.error);
+        matches++;
+    }
+    __atomic_fetch_add(&p150_ufs_matches,matches,__ATOMIC_RELAXED);
+    nufs_say("p150-ufs-attribution: lease=%llu at=%llu matches=%u unstable=%u open=%u drops=%llu scope=bounded_completed_native_rows\n",
+        (unsigned long long)lease,(unsigned long long)at,matches,unstable,open,
+        (unsigned long long)__atomic_load_n(&p150_ufs_drops,__ATOMIC_RELAXED));
+}
 bool hakios_p12713_ufs_untracked(void);
 bool hakios_p12713_ufs_untracked(void){return __atomic_load_n(&p13_ufs_untracked,__ATOMIC_ACQUIRE)!=0;}
 extern bool hakios_p12713_ufs_enter(void);
@@ -307,6 +388,14 @@ static bool ufs_data_used;                      /* opened for writing this run: 
 static LCK_MTX_DECLARE(ufs_data_mtx, &ufs_lck_grp);     /* one write of the data volume at a time */
 
 SYSCTL_DECL(_kern_hakios);
+static int p150_ufs_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[256];snprintf(out,sizeof(out),"version=1 capacity=128 generation=%llu recorded=%llu drops=%llu reports=%llu matches=%llu scope=guarded_off_native_submit",
+        (unsigned long long)hakios_p150_ufs_generation(),(unsigned long long)__atomic_load_n(&p150_ufs_next,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p150_ufs_drops,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p150_ufs_reports,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p150_ufs_matches,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p150_ufs_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p150_ufs_stats,"A","Bounded UFS submission coverage and completed overlap evidence");
 /* P12.3.1: only observe ownership and I/O counters. Native switch alone
  * does not prove loader core handoff or authorize a LITTLE floor change. */
 /* Only called by the guarded CPU trial; no storage transactions or locks.
@@ -747,14 +836,17 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		/* ufs=3: this kernel's own driver has the controller; the loader is not asked while it does */
 		bool floor_ref=hakios_p12713_ufs_enter(); /* before controller locks */
         if(!floor_ref)__atomic_fetch_add(&p13_ufs_untracked,1,__ATOMIC_ACQ_REL);
+        uint64_t p150_gen=p150_ufs_begin(0,part,len,mach_absolute_time());
 		__atomic_fetch_add(&p12_read_inflight,1,__ATOMIC_ACQ_REL);
 		__atomic_fetch_add(&p124_native_inflight,1,__ATOMIC_ACQ_REL);
-		uint64_t began=mach_absolute_time();
+        uint64_t began=mach_absolute_time();
 		int error = ufs_lun[part] == 0xff ? ENXIO : ufs_read_native(part, offset, dst, len);
-		__atomic_fetch_add(&p124_read_ticks,mach_absolute_time()-began,__ATOMIC_RELAXED);
+        uint64_t ended=mach_absolute_time();
+		__atomic_fetch_add(&p124_read_ticks,ended-began,__ATOMIC_RELAXED);
 		__atomic_fetch_add(&p124_read_n,1,__ATOMIC_RELAXED);
 		__atomic_fetch_sub(&p124_native_inflight,1,__ATOMIC_RELEASE);
 		__atomic_fetch_sub(&p12_read_inflight,1,__ATOMIC_RELEASE);
+        p150_ufs_end(p150_gen,mach_absolute_time(),error);
 		if(floor_ref)hakios_p12713_ufs_leave();
         else __atomic_fetch_sub(&p13_ufs_untracked,1,__ATOMIC_RELEASE);
 
@@ -840,14 +932,17 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
 	if (ufs_nufs_on) {
 		/* ufs=3: through this kernel's own driver, into USERDATA's window only; never the loader's way as well */
         if(!floor_ref)__atomic_fetch_add(&p13_ufs_untracked,1,__ATOMIC_ACQ_REL);
+        uint64_t p150_gen=p150_ufs_begin(1,part,len,mach_absolute_time());
 		__atomic_fetch_add(&p12_write_inflight,1,__ATOMIC_ACQ_REL);
 		__atomic_fetch_add(&p124_native_inflight,1,__ATOMIC_ACQ_REL);
-		uint64_t began=mach_absolute_time();
+        uint64_t began=mach_absolute_time();
 		error = ufs_nufs_write(part, offset, src, len);
-		__atomic_fetch_add(&p124_write_ticks,mach_absolute_time()-began,__ATOMIC_RELAXED);
+        uint64_t ended=mach_absolute_time();
+		__atomic_fetch_add(&p124_write_ticks,ended-began,__ATOMIC_RELAXED);
 		__atomic_fetch_add(&p124_write_n,1,__ATOMIC_RELAXED);
 		__atomic_fetch_sub(&p124_native_inflight,1,__ATOMIC_RELEASE);
 		__atomic_fetch_sub(&p12_write_inflight,1,__ATOMIC_RELEASE);
+        p150_ufs_end(p150_gen,mach_absolute_time(),error);
 		lck_mtx_unlock(&ufs_write_mtx);
         if(floor_ref)hakios_p12713_ufs_leave();
         else __atomic_fetch_sub(&p13_ufs_untracked,1,__ATOMIC_RELEASE);

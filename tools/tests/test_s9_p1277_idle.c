@@ -71,6 +71,12 @@ static bool hakios_p123_input_quiet(uint64_t n){(void)n;return quiet;}
 static int hakios_display_requested_on(void){return display_on;}
 static bool hakios_p124_ufs_safe(void){return ufs_safe;}
 static bool hakios_p124_ufs_busy(void){return ufs_busy;}
+static bool hakios_p12713_ufs_untracked(void){return ufs_busy;}
+static uint64_t fake_ufs_gen;
+static uint64_t hakios_p150_ufs_generation(void){return fake_ufs_gen;}
+static void hakios_p150_ufs_report(uint64_t lease,uint64_t at,void (*owner)(uint32_t,uint64_t)){
+    (void)lease;(void)at;(void)owner;
+}
 static bool wifi_pending;
 static bool hakios_p12713_wifi_pending(void){return wifi_pending;}
 static int hakios_exynos_tmu_zone_mc(int z){(void)z;return temperature;}
@@ -161,6 +167,8 @@ static void reset(void){
     p1277_auto_quiet=p1277_auto_started=p1277_auto_sample_at=p1277_auto_restore_until=0;
     p1277_auto_table_ok=p1277_auto_stage_pass=p1277_auto_was_active=false;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
+    p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;
+    hakios_p12712_last_ufs_state=0;
     p1279_auto_pending=false;p1277_auto_enabled=1;p1277_auto_lease=hakios_p127_lease=0;
     p1277_l2_request=p1277_l2_module=p1277_l2_state=p1277_l2_result=p1277_l2_samples=0;
     p12_mfc_request=p12_mfc_owned=p12_mfc_fault=p12_mfc_windows=p12_mfc_probe_ok=0;p12_mfc_quiet=p12_mfc_deadline=0;
@@ -207,6 +215,25 @@ int main(void){
     advance(60000);advance(3000);assert(p1277_auto_state==P77_TRIAL);
     advance(3000);advance(3000);advance(1);advance(2000);assert(p1277_auto_stage==1 && p12710_backoff_s==0);
     puts("Rev10 transient backoff 15/30/60, lease subreason, successful stage reset PASS (mock)");
+    /* Model an actual completed rollback, not simply an enabled flag. */
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=1;
+    hakios_p12712_last_ufs_state=10;p150_fast_opt=1;p150_fast_budget=4;
+    p12710_backoff(tick);
+    advance(1);advance(1000);assert(!p150_fast_count && !hakios_p127_lease);
+    fake_ufs_gen++;advance(500);advance(1499);assert(!p150_fast_count && !hakios_p127_lease);
+    advance(1);assert(p150_fast_count==1 && p150_fast_budget==3 && !hakios_p127_lease);
+    advance(2999);assert(!hakios_p127_lease);
+    advance(1);assert(p1277_auto_state==P77_ACTIVE && hakios_p127_mode()==65);
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=3;
+    hakios_p12712_last_ufs_state=10;p150_fast_opt=1;p150_fast_budget=4;p12710_backoff(tick);
+    advance(1);advance(2000);assert(!p150_fast_count && !hakios_p127_lease);
+    p12710_last_subreason=1;hakios_p12712_last_ufs_state=9;
+    advance(2000);assert(!p150_fast_count && !hakios_p127_lease);
+    hakios_p12712_last_ufs_state=10;temperature=68000;
+    advance(2000);assert(!p150_fast_count && !hakios_p127_lease);temperature=61000;
+    puts("Rev15 UFS short retry: generation reset, full admission, mixed/read/hot refusal PASS (mock)");
     reset();start_trial();uint64_t stale=p1277_auto_lease;hakios_p127_lease=0;hakios_p1273_last_stop_lease=stale-1024;advance(1);advance(2000);assert(p1277_auto_lease==stale);advance(16000);assert(p1277_auto_fault==4 && p1277_auto_lease==stale && !p1277_auto_enabled);
     reset();bad_table=true;advance(1);advance(3000);assert(p1277_auto_fault && !hakios_p127_lease);
     reset();start_trial();pmic_error=1;advance(3000);assert(p1277_auto_fault && !hakios_p127_lease);

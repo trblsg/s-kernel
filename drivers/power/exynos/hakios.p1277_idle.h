@@ -28,6 +28,11 @@ static uint64_t p12710_backoff_until;
 static uint64_t p149_backoff_ticks,p149_thermal_ticks,p149_ufs_ticks,p149_cpu_ticks,p149_quiet_ticks,p149_admission_ticks;
 static uint32_t p149_retry_opt,p149_retry_budget,p149_retry_count;
 static uint64_t p149_retry_quiet;
+/* Only an exactly restored stage-5 UFS-only transient can shorten backoff.
+ * No hold/bypass, no change to I/O path, no thermal threshold changes. */
+static uint32_t p150_fast_opt,p150_fast_budget,p150_fast_count;
+static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
+static uint64_t p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[4];
 /* Split BASE+LITTLE598 from ABOX. Same qualified OPP and all original
  * thermal/IO guards. No warm-voltage experiment is authorized. */
 static unsigned p143_cpu_only;
@@ -178,7 +183,7 @@ static unsigned p12710_auto_guard_detail(uint64_t lease,unsigned *subreason){
     bool io=(hakios_p124_ufs_busy() && !p13_ufs_can_bypass(lease,now)) || p13_ufs_suspend_expired(now);
     unsigned mask=(io?1u:0u) | (clusters[0].sum_now+clusters[1].sum_now>=200u?2u:0u);
     if(mask){
-        if(subreason && (mask&2u) && p1277_auto_state==P77_ACTIVE &&
+        if(subreason && (mask&2u) && (p1277_auto_state==P77_ACTIVE || p1277_auto_state==P77_TRIAL) &&
            lease==__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE)){
             uint64_t seen=__atomic_load_n(&p14_guard_claim,__ATOMIC_RELAXED);
             if(seen!=lease && __atomic_compare_exchange_n(&p14_guard_claim,&seen,lease,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
@@ -200,7 +205,7 @@ static bool p12710_transient(unsigned reason,unsigned subreason){
 static void p12710_backoff(uint64_t now){
     p12710_backoff_s=p12710_backoff_s==0?15u:p12710_backoff_s==15?30u:60u;
     p12710_backoff_until=now+p1274_ticks_ms(p12710_backoff_s*1000u);
-    p149_retry_quiet=0;
+    p149_retry_quiet=0;p150_fast_quiet=0;
     p12710_transient_aborts++;
 }
 static void p12710_backoff_reset(void){p12710_backoff_s=0;p12710_backoff_until=0;}
@@ -593,6 +598,8 @@ static void p1277_auto_tick_locked(uint64_t now){
                     }
                     if(p1277_auto_last_reason==7)p12_abort_input++;
                     if(p1277_auto_last_reason==2){p12_abort_thermal++;p143_heat_report(lease);}
+                    if(p1277_auto_last_reason==8 && (p12710_last_subreason&1u))
+                        hakios_p150_ufs_report(lease,__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),p149_owner_note);
                     p12710_backoff(now);p1277_auto_samples=0;p1277_auto_stage_pass=false;
                     say("p12710-auto: transient=%u subreason=%u backoff_s=%u stage=%u\n",p1277_auto_last_reason,p12710_last_subreason,p12710_backoff_s,p1277_auto_stage);
                     uint64_t ns=0;absolutetime_to_nanoseconds(__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),&ns);
@@ -703,12 +710,37 @@ static void p1277_auto_tick_locked(uint64_t now){
             !p13_ufs_block_floor() && !hakios_p124_ufs_busy() &&
             clusters[0].sum_now+clusters[1].sum_now<150u &&
             !p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+        /* Rev15 UFS-only short re-admission: require native write witness
+         * and a stable completion generation throughout the quiet window.
+         * The previous lease was cleared only after measured stock restore.
+         * Four per owner, separated by >=10s. Existing 3s admission follows. */
+        bool fast=p150_fast_opt && p150_fast_budget &&
+            p1277_auto_stage>=5 && p1277_auto_state==P77_READY &&
+            p1277_auto_last_reason==8 && p12710_last_subreason==1 &&
+            __atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED)==10u &&
+            !p1277_auto_fault && p1273_gate_idle() && p1277_l2_restored() &&
+            !p13_ufs_block_floor() && !hakios_p124_ufs_busy() &&
+            !hakios_p12713_ufs_untracked() &&
+            (!p150_fast_last || now-p150_fast_last>=p1274_ticks_ms(10000)) &&
+            clusters[0].sum_now+clusters[1].sum_now<150u &&
+            !p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+        uint64_t io_gen=hakios_p150_ufs_generation();
+        if(!fast)p150_fast_quiet=0;
+        else if(!p150_fast_quiet || p150_fast_io_gen!=io_gen){
+            p150_fast_quiet=now;p150_fast_io_gen=io_gen;
+        }
+        if(p150_fast_quiet && now-p150_fast_quiet>=p1274_ticks_ms(1500)){
+            p150_fast_budget--;p150_fast_count++;p150_fast_last=now;p150_fast_quiet=0;
+            p12710_backoff_until=now;p149_retry_quiet=0;
+            say("p150-ufs-retry: restored native write abort; quiet1500ms gen=%llu remaining=%u; full admission follows\n",(unsigned long long)io_gen,p150_fast_budget);
+        }else{
         if(!candidate)p149_retry_quiet=0;
         else if(!p149_retry_quiet)p149_retry_quiet=now;
         if(!p149_retry_quiet || now-p149_retry_quiet<p1274_ticks_ms(5000))return;
         p149_retry_budget--;p149_retry_count++;p149_retry_quiet=0;
         p12710_backoff_until=now;
         say("p127149-retry: quiet5s restored CPU/UFS transient; remaining=%u; full admission still required\n",p149_retry_budget);
+        }
     }
     unsigned mode=p1277_auto_stage<5?p1277_auto_modes[p1277_auto_stage]:
         (p1277_auto_abox_ok && !p143_cpu_only?P127545_COMPOSITE:65u);
@@ -750,7 +782,17 @@ static void p1277_auto_tick(uint64_t now){
             if(now<p12710_backoff_until)p149_backoff_ticks+=delta;
             int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1);
             int g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
-            if(b<0 || l<0 || g<0 || bat<=0 || hakios_exynos_tmu_age_ms()>2000 || p143_thermal_mask(b,l,g,bat))p149_thermal_ticks+=delta;
+            bool invalid=b<0 || l<0 || g<0 || bat<=0;
+            bool stale=hakios_exynos_tmu_age_ms()>2000;
+            unsigned heat=p143_thermal_mask(b,l,g,bat);
+            if(invalid || stale || heat)p149_thermal_ticks+=delta;
+            /* Mutually exclusive validity reasons; zone counters overlap. */
+            if(invalid)p150_invalid_ticks+=delta;
+            else if(stale)p150_stale_ticks+=delta;
+            else if(heat){
+                p150_hot_ticks+=delta;
+                for(unsigned i=0;i<4;i++)if(heat&(1u<<i))p150_zone_ticks[i]+=delta;
+            }
             if(hakios_p124_ufs_busy() || !hakios_p124_ufs_safe())p149_ufs_ticks+=delta;
             if(clusters[0].sum_now+clusters[1].sum_now>=150u)p149_cpu_ticks+=delta;
             if(quiet)p149_quiet_ticks+=delta;
@@ -976,6 +1018,17 @@ static int p149_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_idle_stats,"A","Sampled overlapping blockers to Auto Idle admission");
+static int p150_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t t[]={p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[0],p150_zone_ticks[1],p150_zone_ticks[2],p150_zone_ticks[3]};
+    unsigned enabled=p150_fast_opt,count=p150_fast_count,budget=p150_fast_budget;
+    lck_mtx_unlock(&p1277_auto_lock);
+    for(unsigned i=0;i<7;i++){uint64_t ns=0;absolutetime_to_nanoseconds(t[i],&ns);t[i]=ns/NSEC_PER_MSEC;}
+    char out[400];snprintf(out,sizeof(out),"version=1 fast_enabled=%u fast_count=%u budget=%u hot_ms=%llu stale_ms=%llu invalid_ms=%llu big_hot_ms=%llu little_hot_ms=%llu gpu_hot_ms=%llu battery_hot_ms=%llu zone_overlap=1 ufs_hold_available=0",
+        enabled,count,budget,(unsigned long long)t[0],(unsigned long long)t[1],(unsigned long long)t[2],(unsigned long long)t[3],(unsigned long long)t[4],(unsigned long long)t[5],(unsigned long long)t[6]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p150_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p150_idle_stats,"A","Post-restore UFS retry and split thermal admission evidence");
 static int p12710_auto_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     char out[220];

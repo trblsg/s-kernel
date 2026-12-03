@@ -381,6 +381,10 @@ unsigned hakios_p12712_ufs_state(void);
 unsigned hakios_p12712_ufs_state(void){return 0x80000000u;}
 bool hakios_p12713_ufs_untracked(void);
 bool hakios_p12713_ufs_untracked(void){return true;}
+uint64_t hakios_p150_ufs_generation(void);
+uint64_t hakios_p150_ufs_generation(void){return 0;}
+void hakios_p150_ufs_report(uint64_t,uint64_t,void (*)(uint32_t,uint64_t));
+void hakios_p150_ufs_report(__unused uint64_t lease,__unused uint64_t at,__unused void (*owner)(uint32_t,uint64_t)) {}
 void hakios_ufs_init(void) {}
 void hakios_ufs_report(__unused const char *when) {}
 bool hakios_ufs_dev(__unused dev_t dev) { return false; }

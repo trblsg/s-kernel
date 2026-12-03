@@ -460,7 +460,8 @@ static uint32_t p1462_refusal,p1462_parks,p1462_adopts,p1462_releases,p1462_samp
 static uintptr_t p1462_present_owner;
 /* Rev14.9: only the idle flip poll waits here, never a queued swap or
  * a held presenter transaction. Enqueue and gate reopen both notify. */
-static uint32_t p149_present_opt,p149_present_gen;
+/* Rev15: hardware-qualified guarded wait is the default. */
+static uint32_t p149_present_opt=1,p149_present_gen;
 static uint64_t p149_present_waits,p149_present_timeouts,p149_present_ticks,p149_present_signals;
 extern bool hakios_p148_guarded_off(void);
 unsigned hakios_p149_present_token(void);

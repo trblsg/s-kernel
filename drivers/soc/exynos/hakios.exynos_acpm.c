@@ -156,6 +156,12 @@ static bool acpm_ready, acpm_tried;
 static bool p545_dvfs_uncertain;
 static uint32_t p149_dvfs_timeouts,p149_dvfs_first[4];
 static uint64_t p149_dvfs_first_at;
+/* Rev15 channel0 queue lifecycle. Under existing acpm_lock only. */
+static uint64_t p150_answers,p150_mismatch,p150_arrivals,p150_retry_ok,p150_retry_fail,p150_full,p150_stale_drained;
+static uint32_t p150_first_queue[5],p150_first_attempt,p150_first_screen,p150_first_consumed;
+static uint32_t p150_first_outcome,p150_first_reply[4];
+static uint64_t p150_first_elapsed;
+extern int hakios_display_requested_on(void);
 static void p149_dvfs_timeout(const uint32_t cmd[4]){
     if(!p149_dvfs_timeouts++){memcpy(p149_dvfs_first,cmd,sizeof(p149_dvfs_first));p149_dvfs_first_at=mach_absolute_time();}
 }
@@ -239,7 +245,10 @@ drain(struct channel *c, uint32_t id)
 {
 	uint32_t front = srd(c->out_front);
 
-	if (front < c->len && srd(c->out_rear) != front) {
+    uint32_t rear=srd(c->out_rear);
+	if (front < c->len && rear != front) {
+        if(id==HAKIOS_ACPM_CH_DVFS && rear<c->len)
+            p150_stale_drained+=(front+c->len-rear)%c->len;
 		swr(c->out_rear, front);
 	}
 	wr(mbox, MBOX_INTCR1, 1u << id);
@@ -338,7 +347,35 @@ hakios_acpm_init(int (*say)(const char *, ...))
 	return ready;
 }
 
-/* the answer with our number, if it has come: copied out, and the answer queue emptied */
+/* Consume exactly the inspected snapshot, not a freshly read front.
+ * Firmware can publish another answer between the scan and retirement.
+ * The next poll checks indices even if the interrupt was just cleared. */
+static void p150_retire_answer(struct channel *c,uint32_t id,uint32_t front){
+    __builtin_arm_dsb(15);
+    swr(c->out_rear,front);
+    __builtin_arm_dsb(15);
+    wr(mbox,MBOX_INTCR1,1u<<id);
+    if(id==HAKIOS_ACPM_CH_DVFS && srd(c->out_front)!=front)p150_arrivals++;
+}
+static void p150_timeout_context(struct channel *c,uint32_t attempt,uint32_t next){
+    if(p149_dvfs_timeouts!=1)return;
+    p150_first_queue[0]=srd(c->in_front);p150_first_queue[1]=srd(c->in_rear);
+    p150_first_queue[2]=srd(c->out_front);p150_first_queue[3]=srd(c->out_rear);
+    p150_first_queue[4]=rd(mbox,MBOX_INTSR1);
+    p150_first_attempt=attempt;p150_first_screen=(uint32_t)hakios_display_requested_on();
+    p150_first_consumed=p150_first_queue[1]==next;
+}
+static void p150_outcome(bool timed_out,bool first,bool ok,uint64_t start,const uint32_t cmd[4]){
+    if(!timed_out)return;
+    if(ok)p150_retry_ok++;else p150_retry_fail++;
+    if(first){
+        p150_first_outcome=ok?1u:2u;
+        p150_first_elapsed=mach_absolute_time()-start;
+        if(ok)memcpy(p150_first_reply,cmd,sizeof(p150_first_reply));
+    }
+}
+/* The answer with our number, if it has come: copied out, and only
+ * inspected entries retired. */
 static bool
 take_answer(struct channel *c, uint32_t id, uint32_t seq, uint32_t cmd[4])
 {
@@ -348,17 +385,20 @@ take_answer(struct channel *c, uint32_t id, uint32_t seq, uint32_t cmd[4])
 	if (rear >= c->len || front >= c->len || (rear == front && !(rd(mbox, MBOX_INTSR1) & (1u << id)))) {
 		return false;
 	}
+    __builtin_arm_dsb(15); /* published front before reading response words */
 	for (uint32_t i = rear; i != front; i = (i + 1) % c->len) {
 		uint32_t slot = c->out_base + i * c->elem;
 
-		if (((srd(slot) & SEQ_MASK) >> SEQ_SHIFT) == seq) {
+        uint32_t seen=(srd(slot)&SEQ_MASK)>>SEQ_SHIFT;
+		if (seen==seq) {
 			for (uint32_t w = 0; w < 4; w++) {
 				cmd[w] = srd(slot + 4 * w);
 			}
 			found = true;
-		}
+            if(id==HAKIOS_ACPM_CH_DVFS)p150_answers++;
+		}else if(id==HAKIOS_ACPM_CH_DVFS)p150_mismatch++;
 	}
-	drain(c, id);
+    p150_retire_answer(c,id,front);
 	return found;
 }
 
@@ -367,6 +407,8 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 {
 	uint32_t sent[4], front, next;
 	uint64_t deadline;
+    uint64_t started=mach_absolute_time();
+    bool timed_out=false,first=false;
 
 	for (uint32_t w = 0; w < 4; w++) {
 		sent[w] = cmd[w];
@@ -375,6 +417,7 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 		drain(c, id);                   /* never into a queue with stale answers in it */
 		front = srd(c->in_front);
 		if (front >= c->len) {
+            p150_outcome(timed_out,first,false,started,cmd);
 			return EIO;
 		}
 		next = (front + 1) % c->len;
@@ -382,6 +425,7 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 			delay(POLL_US);         /* the queue is full: the APM has not read our last requests yet */
 		}
 		if (srd(c->in_rear) == next) {
+            if(id==HAKIOS_ACPM_CH_DVFS)p150_full++;
 			continue;
 		}
 		c->seq = c->seq % 63 + 1;
@@ -395,15 +439,22 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 		wr(mbox, MBOX_INTGR0, 1u << (16 + id));
 		for (deadline = deadline_us(ANSWER_US); mach_absolute_time() < deadline;) {
 			if (take_answer(c, id, c->seq, cmd)) {
+                p150_outcome(timed_out,first,true,started,cmd);
 				return 0;
 			}
 			delay(POLL_US);
 		}
 		if (take_answer(c, id, c->seq, cmd)) {
+            p150_outcome(timed_out,first,true,started,cmd);
 			return 0;
 		}
-		if(id==HAKIOS_ACPM_CH_DVFS){p545_dvfs_uncertain=true;p149_dvfs_timeout(sent);}
+        if(id==HAKIOS_ACPM_CH_DVFS){
+            if(!p149_dvfs_timeouts)first=true;
+            timed_out=true;p545_dvfs_uncertain=true;p149_dvfs_timeout(sent);
+            p150_timeout_context(c,(uint32_t)send+1,next);
+        }
 	}
+    p150_outcome(timed_out,first,false,started,cmd);
 	return ETIMEDOUT;
 }
 
@@ -426,14 +477,17 @@ static bool p545_dvfs_once(uint32_t cmd[4],bool *submitted){
     __builtin_arm_dsb(15);swr(c->in_front,next);__builtin_arm_dsb(15);
     *submitted=true;
     wr(mbox,MBOX_INTGR0,1u<<(16+id));
-    uint64_t until=deadline_us(ANSWER_US);
+    uint64_t started=mach_absolute_time(),until=deadline_us(ANSWER_US);
     bool answer=false;
     do{
         if(!answer)answer=take_answer(c,id,c->seq,cmd);
         if(answer && srd(c->in_rear)==next && srd(c->in_front)==next)return true;
         delay(POLL_US);
     }while(mach_absolute_time()<until);
+    bool first=p149_dvfs_timeouts==0;
     p545_dvfs_uncertain=true;p149_dvfs_timeout(sent_cmd);
+    p150_timeout_context(c,1,next);
+    if(first){p150_first_outcome=2;p150_first_elapsed=mach_absolute_time()-started;}
     return false;
 }
 
@@ -873,6 +927,20 @@ static int p149_transport_stats(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_transport_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_transport_stats,"A","First DVFS transport timeout raw command; no new transaction");
+
+static int p150_transport_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[600];uint64_t ns=0;
+    lck_mtx_lock(&acpm_lock);
+    absolutetime_to_nanoseconds(p150_first_elapsed,&ns);
+    snprintf(out,sizeof(out),"version=1 channel=0 uncertain=%u answers=%llu mismatch=%llu arrivals_after_snapshot=%llu stale_drained=%llu queue_full=%llu retry_ok=%llu retry_fail=%llu first_attempt=%u first_screen=%u first_consumed=%u first_queue=%u/%u/%u/%u/%x first_outcome=%u first_elapsed_ms=%llu first_reply=%x/%x/%x/%x write_allowed=0",
+        p545_dvfs_uncertain,(unsigned long long)p150_answers,(unsigned long long)p150_mismatch,(unsigned long long)p150_arrivals,
+        (unsigned long long)p150_stale_drained,(unsigned long long)p150_full,(unsigned long long)p150_retry_ok,(unsigned long long)p150_retry_fail,p150_first_attempt,p150_first_screen,p150_first_consumed,
+        p150_first_queue[0],p150_first_queue[1],p150_first_queue[2],p150_first_queue[3],p150_first_queue[4],p150_first_outcome,
+        (unsigned long long)(ns/NSEC_PER_MSEC),p150_first_reply[0],p150_first_reply[1],p150_first_reply[2],p150_first_reply[3]);
+    lck_mtx_unlock(&acpm_lock);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p150_transport_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p150_transport_stats,"A","DVFS snapshot retirement, timeout queue and final request outcome; no write authority");
 
 /* Rev14.8 Stage0: build the exact FVP candidate from the loader's
  * validated ECT MINLOCK and two matching FVMAP snapshots. No channel1

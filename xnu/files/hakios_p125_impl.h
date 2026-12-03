@@ -134,15 +134,21 @@ struct p142_run hakios_p127142_runs[8][P142_RING];
 uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
 uint64_t hakios_p127143_nested[8];
 static uint32_t p143_writer[8];
+/* Rev15: include the four LITTLE qualification modes and the ABOX
+ * trial. Completed recount coverage only, not a scheduler-wide profile. */
+static bool p150_recount_mode(uint64_t lease){
+    unsigned m=(unsigned)(lease&P127_MASK);
+    return m==17u || m==33u || m==49u || m==65u || m==5u || m==69u;
+}
 bool hakios_p127142_recording(void){
     uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
     return __atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) &&
-        ((lease&P127_MASK)==69u || (lease&P127_MASK)==65u) && lease!=__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE);
+        p150_recount_mode(lease) && lease!=__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE);
 }
 static void p142_recount(unsigned cpu,void *p,void *t,uint64_t end,uint64_t ticks){
     uint64_t lease=__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE);
     if(!__atomic_load_n(&hakios_p127142_burst_enabled,__ATOMIC_RELAXED) ||
-       ((lease&P127_MASK)!=69u && (lease&P127_MASK)!=65u) || lease==__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE))return;
+       !p150_recount_mode(lease) || lease==__atomic_load_n(&hakios_p127142_frozen,__ATOMIC_ACQUIRE))return;
     thread_t th=(thread_t)p;task_t task=(task_t)t;
     unsigned kind=(th->options&TH_OPT_IDLE_THREAD)?0u:task==kernel_task?1u:2u;
     if(!kind)return;
