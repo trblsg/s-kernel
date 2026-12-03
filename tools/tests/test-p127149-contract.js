@@ -18,7 +18,12 @@ assert(!/#\s*include\s*[<"]sys\//.test(x),'BSD header in OSFMK recount overlay')
 assert(!/\bproc_(?:find|task|best_name|rele)\s*\(/.test(x),'BSD lookup in OSFMK recount overlay');
 has(x,'hakios_p125_task_id(void *p)','task_uniqueid');
 has(c,'#include <sys/proc.h>','#include <kern/hakios_p125.h>','#include "hakios.p1277_idle.h"');
-const owner=cut(idle,'static bool hakios_p149_owner_name(','static void p149_owner_note');
+const owner=cut(c,'static bool hakios_p149_owner_name(','#include "hakios.p1277_idle.h"');
+assert(!/\b(?:proc_t|task_t)\b|\bproc_(?:find|task|best_name|rele)\s*\(/.test(idle),'native BSD types/API in portable policy');
+const fixture=read('tools/tests/test_s9_p1277_idle.c');
+const adapter=cut(fixture,'static bool hakios_p149_owner_name(','#include "../../drivers/power/exynos/hakios.p1277_idle.h"');
+has(adapter,'return false;');
+assert(!/\b(?:proc_t|task_t)\b|\bproc_(?:find|task|best_name|rele)\s*\(/.test(adapter),'native BSD API in portable adapter');
 has(owner,'proc_find(','proc_task(p)','hakios_p125_task_id(t)==identity','proc_best_name(p)','proc_rele(p)');
 assert(!owner.includes('t->task_uniqueid'),'BSD code must use the existing OSFMK accessor');
 const names=cut(idle,'static int p149_owner_names(','static void p142_burst_report');

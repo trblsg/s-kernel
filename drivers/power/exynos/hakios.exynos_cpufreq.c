@@ -2041,6 +2041,27 @@ summary(uint64_t seconds)
 	}
 }
 
+/* BSD governor translation unit, sysctl/report context ONLY.
+ * Do not include sys/proc.h from OSFMK cpu.c or the recount overlay.
+ * Resolve a recorded PID only when the same task identity is still live. */
+static bool hakios_p149_owner_name(uint32_t pid,uint64_t identity,char *out,unsigned size){
+    if(!out || size<2 || !pid)return false;
+    proc_t p=proc_find((int)pid);
+    if(!p)return false;
+    task_t t=proc_task(p);
+    bool ok=t && hakios_p125_task_id(t)==identity;
+    if(ok){
+        const char *s=proc_best_name(p);
+        unsigned i=0;
+        if(s)for(;i+1<size && s[i];i++){
+            unsigned char c=(unsigned char)s[i];
+            out[i]=(c>32 && c<127 && c!=':' && c!=',' && c!='=')?(char)c:'_';
+        }
+        out[i]=0;
+        ok=i!=0 && proc_task(p)==t && hakios_p125_task_id(t)==identity;
+    }
+    proc_rele(p);return ok;
+}
 #include "hakios.p1277_idle.h"
 
 /* Rev14.8: explicitly enable the existing staged Auto Idle owner only

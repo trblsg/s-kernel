@@ -67,27 +67,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p127142_burst,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_L
 struct p149_owner_key {uint64_t task;uint32_t pid;};
 static struct p149_owner_key p149_owners[32];
 static uint32_t p149_owner_next;
-/* BSD governor translation unit, sysctl/report context ONLY.
- * Do not include sys/proc.h from OSFMK cpu.c or the recount overlay.
- * Resolve a recorded PID only when the same task identity is still live. */
-static bool hakios_p149_owner_name(uint32_t pid,uint64_t identity,char *out,unsigned size){
-    if(!out || size<2 || !pid)return false;
-    proc_t p=proc_find((int)pid);
-    if(!p)return false;
-    task_t t=proc_task(p);
-    bool ok=t && hakios_p125_task_id(t)==identity;
-    if(ok){
-        const char *s=proc_best_name(p);
-        unsigned i=0;
-        if(s)for(;i+1<size && s[i];i++){
-            unsigned char c=(unsigned char)s[i];
-            out[i]=(c>32 && c<127 && c!=':' && c!=',' && c!='=')?(char)c:'_';
-        }
-        out[i]=0;
-        ok=i!=0 && proc_task(p)==t && hakios_p125_task_id(t)==identity;
-    }
-    proc_rele(p);return ok;
-}
+/* hakios_p149_owner_name is supplied by the BSD driver or portable test adapter. */
 static void p149_owner_note(uint32_t pid,uint64_t task){
     if(!pid || !task)return;
     for(unsigned i=0;i<32;i++)if(p149_owners[i].pid==pid && p149_owners[i].task==task)return;

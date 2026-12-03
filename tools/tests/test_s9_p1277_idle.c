@@ -141,6 +141,13 @@ static int hakios_acpm_pmic_read(int i,int addr,uint8_t*v){
 }
 static uint32_t measure_mhz(struct cluster*c){return wrong_rate?0:c->cur/1000;}
 static bool p1273_rate_matches(unsigned m,unsigned c){return m*1000==c;}
+/* Portable report adapter: no native BSD proc/task APIs in this fixture.
+ * Fail closed rather than invent a process name for a recorded identity. */
+static bool hakios_p149_owner_name(uint32_t pid,uint64_t identity,char *out,unsigned size){
+    (void)pid;(void)identity;
+    if(out && size)out[0]=0;
+    return false;
+}
 #include "../../drivers/power/exynos/hakios.p1277_idle.h"
 static void advance(unsigned ms){
     tick+=p1274_ticks_ms(ms);
