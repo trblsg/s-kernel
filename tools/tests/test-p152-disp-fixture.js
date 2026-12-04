@@ -59,6 +59,9 @@ static uint64_t deadline_us(unsigned us){return fake_ticks+(uint64_t)us*1000u;}
 static void absolutetime_to_nanoseconds(uint64_t ticks,uint64_t *ns){*ns=ticks;}
 static void delay_for_interval(unsigned n,uint64_t units){assert(acpm_lock==0);fake_ticks+=n*units;if(late_demand){demand=true;display=1;}}
 static void delay(unsigned us){assert(us==20000);if(late_demand){demand=true;display=1;}}
+`;
+// Reset must follow the extracted production declarations, not precede them.
+const reset=String.raw`
 static void reset(void){
     bus_max=display=review_epoch=sets=0;epoch=1;rate=400000;
     p545_disp_fault=p545_disp_pending=p545_disp_seen=p545_disp_restored=0;
@@ -104,5 +107,10 @@ int main(void){
 }
 `;
 assert(process.argv.length===3);
-fs.writeFileSync(process.argv[2],pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+main);
+const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+reset+main;
+const resetAt=generated.indexOf('static void reset(void){');
+const holdAt=generated.indexOf('static unsigned p1522_hold_request,');
+const samplesAt=generated.indexOf('static unsigned p1522_hold_samples,');
+assert(holdAt>=0 && samplesAt>=0 && holdAt<resetAt && samplesAt<resetAt,'hold state declarations must precede reset');
+fs.writeFileSync(process.argv[2],generated);
 console.log('Rev15.2 DISP fixture generated; compile/run required');
