@@ -225,7 +225,7 @@ static void p1523_cpu_recount(unsigned cpu,thread_t th,task_t task,uint64_t end,
     uint64_t tid=th->thread_id,id=task->task_uniqueid,delta=end-begin;
     unsigned pos=(unsigned)((tid^(tid>>7)^id)&(P1523_CPU_SLOTS-1));
     bool hit=false;
-    for(unsigned i=0;i<4;i++){
+    for(unsigned i=0;i<8;i++){
         struct p1523_cpu_row *r=&b->rows[(pos+i)&(P1523_CPU_SLOTS-1)];
         uint64_t old=__atomic_load_n(&r->tid,__ATOMIC_RELAXED);
         if(old && (old!=tid || __atomic_load_n(&r->task,__ATOMIC_RELAXED)!=id))continue;

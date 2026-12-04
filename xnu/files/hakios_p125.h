@@ -187,7 +187,7 @@ extern uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
 extern uint64_t hakios_p127143_nested[8];
 bool hakios_p127142_recording(void);
 /* Rev15.2.3 bounded completed-runtime attribution, separate from OFF lease. */
-#define P1523_CPU_SLOTS 32u
+#define P1523_CPU_SLOTS 128u
 struct p1523_cpu_row {uint64_t tid,task,ticks;uint32_t pid;};
 struct p1523_cpu_bank {
     uint32_t seq,gen;

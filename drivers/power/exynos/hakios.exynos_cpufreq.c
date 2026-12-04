@@ -2228,6 +2228,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         !p1277_l2_state && !p12_mfc_request && !p12_mfc_owned;
     if(ok){
         p148_auto_owned=1;p148_auto_starts++;
+        p1525_budget=p1525_cooldown?1u:0u;
         p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
         p152_cpu_budget=p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
         p150_fast_budget=p150_fast_opt?4u:0u;p150_fast_quiet=0;p150_fast_last=0;
@@ -2302,6 +2303,27 @@ static int p152_cpu_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_ctl,"I","Stage5 CPU-only re-admission after exact rollback and 5s quiet");
+static int p1525_cooldown_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p1525_cooldown,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
+    if(v<0 || v>2)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    P1277_ADMISSION(true,false);
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=!p148_auto_owned && !p1277_auto_blocks() && !p1277_auto_fault &&
+        hakios_display_requested_on()==1 && (!v || (p1277_auto_stage>=5 &&
+        p1277_auto_table_ok && (v!=2 || p1277_auto_abox_ok)));
+    if(ok){__atomic_store_n(&p1525_cooldown,(unsigned)v,__ATOMIC_RELEASE);p1525_budget=0;}
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:EPERM;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_ctl,"I","Awake-only qualified one-shot warm cooldown 1 BASE+LITTLE598 2 BASE+ABOX");
+static int p1525_cooldown_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[256];snprintf(out,sizeof(out),"version=1 opt=%u budget=%u starts=%u restores=%u samples=%u mode=%u reason=%u stage=%u abox_qualified=%u",
+        p1525_cooldown,p1525_budget,p1525_starts,p1525_restores,p1525_samples,p1525_last_mode,p1525_last_reason,p1277_auto_stage,p1277_auto_abox_ok);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_stats,"A","Cooldown starts/restores and qualified OPP/ABOX consumer samples");
 static int p1523_ufs_quiet_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e;
     lck_mtx_lock(&p1277_auto_lock);v=(int)p1523_ufs_quiet_ms;lck_mtx_unlock(&p1277_auto_lock);

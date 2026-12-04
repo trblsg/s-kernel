@@ -39,6 +39,8 @@ static bool p545_disp_domain_on(void){return true;}
 static bool hakios_p148_guarded_off(void){return guarded && display==0;}
 static bool hakios_p152_disp_idle(void){return idle;}
 static unsigned hakios_p152_ready(void){return ready;}
+static unsigned fake_state;
+unsigned hakios_p152_state(void){return fake_state;}
 static unsigned hakios_p1271463_thermal_stopped(void){return thermal;}
 static unsigned hakios_display_requested_on(void){return display;}
 static unsigned hakios_p152_park_epoch(void){assert(closed && rate==400000);return epoch;}
@@ -74,7 +76,7 @@ static void reset(void){
     p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
     p152_disp_busy=false;
     p1522_hold_request=p1522_hold_pending=p1522_hold_qual=p1522_hold_samples=p1522_hold_elapsed=p1522_hold_last=0;
-    fake_ticks=0;p1524_stock_qual=0;stock_testing=stock_claimed=false;
+    fake_ticks=0;p1524_stock_qual=p1525_worker_qual=fake_state=0;stock_testing=stock_claimed=false;
 }
 `;
 const main=String.raw`
@@ -115,6 +117,15 @@ int main(void){
     reset();stock_testing=true;late_demand=true;
     assert(p1524_stock_control(20000)==EBUSY && !p1524_stock_qual && !sets && !closed && !stock_claimed);
     puts("Rev15.2.4 actual stock control ordering/no clock writes/early wake PASS (mock)");
+    reset();ready=false;fake_state=2;
+    assert(p1525_worker_control(60000)==EBUSY && !stock_claimed && !sets);
+    assert(p1525_worker_control(20000)==0 && p1525_worker_qual==1 && !p1524_stock_qual && !sets && !closed);
+    assert(p1525_worker_control(60000)==0 && p1525_worker_qual==3 && !p1524_stock_qual && !sets && !closed);
+    reset();fake_state=2;late_demand=true;
+    assert(p1525_worker_control(20000)==EBUSY && !p1525_worker_qual && !sets && !stock_claimed);
+    reset();fake_state=3;
+    assert(p1525_worker_control(20000)==EBUSY && !p1525_worker_qual && !sets);
+    puts("Rev15.2.5 worker-only WARM control never qualifies clocks PASS (mock)");
 }
 `;
 assert(process.argv.length===3);

@@ -264,6 +264,8 @@ static unsigned p1521_disp_reason,p1521_disp_phase;
 static unsigned p1522_hold_request,p1522_hold_pending,p1522_hold_qual;
 static unsigned p1522_hold_samples,p1522_hold_elapsed,p1522_hold_last;
 static unsigned p1524_stock_qual; /* endpoint stock control, not optical proof */
+static unsigned p1525_worker_qual; /* transport-only, never a clock prerequisite */
+extern unsigned hakios_p152_state(void);
 static unsigned p1522_hold_bit(unsigned rate,unsigned ms){
     unsigned shift=ms==5000?0:ms==20000?1:ms==60000?2:6;
     if(shift==6 || (rate!=200000 && rate!=134000))return 0;
@@ -480,9 +482,37 @@ static int p1524_stock_control(unsigned ms){
     lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();
     return ok?0:EBUSY;
 }
+/* Transport-only control: no ACPM mutex, no clock snapshot, no gate,
+ * no DVFS writes. Admission mutex prevents another owner during the wait.
+ * WARM is allowed for this non-mutating control only. */
+static int p1525_worker_control(unsigned ms){
+    unsigned reason=0;
+    if(!hakios_p152_disp_claim(&reason))return EBUSY;
+    bool ok=(ms==20000 || (ms==60000 && (__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE)&1u))) &&
+        hakios_p148_guarded_off() && hakios_p152_disp_idle() && !hakios_p1271463_thermal_stopped();
+    unsigned state=hakios_p152_state(),samples=0;
+    ok=ok && (state==0 || state==2);
+    uint64_t start=mach_absolute_time(),until=deadline_us(ms*1000u);
+    printf("p1525-worker: begin requested_ms=%u state=%u ok=%u no_mmio=1 no_gate=1 no_set=1\n",ms,state,(unsigned)ok);
+    while(ok && mach_absolute_time()<until){
+        delay_for_interval(50,NSEC_PER_MSEC);
+        state=hakios_p152_state();
+        if(!hakios_p148_guarded_off() || !hakios_p152_disp_idle() ||
+           hakios_p1271463_thermal_stopped() || (state!=0 && state!=2)){ok=false;break;}
+        samples++;
+    }
+    ok=ok && hakios_p148_guarded_off() && hakios_p152_disp_idle() && !hakios_p1271463_thermal_stopped();
+    uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    if(ok)__atomic_fetch_or(&p1525_worker_qual,ms==20000?1u:2u,__ATOMIC_RELEASE);
+    printf("p1525-worker: end requested_ms=%u elapsed_ms=%llu samples=%u ok=%u no_mmio=1 no_gate=1 no_set=1\n",
+        ms,(unsigned long long)(ns/NSEC_PER_MSEC),samples,(unsigned)ok);
+    hakios_p152_disp_release();
+    return ok?0:EBUSY;
+}
 static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
+    if(v==410020 || v==410060)return p1525_worker_control((unsigned)(v-410000)*1000u);
     if(v==400020 || v==400060)return p1524_stock_control((unsigned)(v-400000)*1000u);
     unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
     if(v!=200005 && v!=200020 && v!=200060 && v!=134005 && v!=134020 && v!=134060)return EINVAL;
@@ -502,8 +532,8 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
 }
 static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[260];lck_mtx_lock(&acpm_lock);
-    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0 stock_control=%u",
-        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault,p1524_stock_qual);
+    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0 stock_control=%u worker_control=%u",
+        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault,p1524_stock_qual,__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE));
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_DECL(_kern_hakios);

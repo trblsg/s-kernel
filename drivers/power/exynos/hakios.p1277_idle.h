@@ -34,6 +34,22 @@ static uint32_t p150_fast_opt,p150_fast_budget,p150_fast_count;
 static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
 /* Set only while awake without Auto ownership. Stock stays 1500ms. */
 static unsigned p1523_ufs_quiet_ms=1500;
+/* Explicit same-boot qualified cooldown: 1 BASE+LITTLE598, 2 BASE+ABOX.
+ * Only one bounded lease per guarded OFF. Never changes composite guard. */
+static unsigned p1525_cooldown,p1525_budget,p1525_starts,p1525_restores,p1525_samples;
+static unsigned p1525_last_mode,p1525_last_reason;
+extern unsigned hakios_p152_state(void);
+extern unsigned hakios_p1271463_thermal_stopped(void);
+extern bool hakios_p148_guarded_off(void);
+static bool p1525_warm_limits(unsigned state,int b,int l,int g,int bat){
+    return (state==0u || state==2u) && b>0 && b<76000 &&
+        l>0 && l<70000 && g>0 && g<72000 && bat>0 && bat<45;
+}
+static bool p1525_cool_mode(unsigned mode){
+    unsigned opt=__atomic_load_n(&p1525_cooldown,__ATOMIC_ACQUIRE);
+    return p1277_auto_stage>=5 && ((opt==1 && mode==65u) ||
+        (opt==2 && mode==5u && p1277_auto_abox_ok));
+}
 /* First blocking fast admission conditions, sampled only in native-write
  * stage5 backoff. Cumulative counters, not scheduler time. */
 static unsigned p1522_retry_mask,p1522_retry_guard,p1522_retry_checks,p1522_retry_resets;
@@ -182,7 +198,10 @@ static unsigned p12710_auto_guard_detail(uint64_t lease,unsigned *subreason){
     unsigned age=hakios_exynos_tmu_age_ms();
     if(b<0 || l<0 || g<0 || bat<=0 || age>2000)return 3;
     unsigned heat=p143_thermal_mask(b,l,g,bat);
-    if(heat){
+    bool cooldown=p1525_cool_mode((unsigned)(lease&P127_MASK));
+    if(cooldown && (!hakios_p148_guarded_off() || hakios_p1271463_thermal_stopped() ||
+       !p1525_warm_limits(hakios_p152_state(),b,l,g,bat)))return 2;
+    if(heat && !cooldown){
         if(subreason && lease==__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE))
             p143_heat_note(lease,now,b,l,g,bat,age,heat);
         return 2;
@@ -422,7 +441,7 @@ static int p12712_mfc_sysctl(__unused struct sysctl_oid *o,__unused void *a,__un
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;int v=(int)p12_mfc_request;lck_mtx_unlock(&p1277_auto_lock);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;if(v<0 || v>1)return EINVAL;
     P1277_ADMISSION(true,false);if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    if(v && (p143_cpu_only || !p1279_profile || !p1277_auto_permission || p1277_auto_fault || p12_mfc_fault || p1277_auto_stage<5 || !__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) || p12_mfc_request || p1277_l2_state || p1277_l2_request)){lck_mtx_unlock(&p1277_auto_lock);return EPERM;}
+    if(v && (p1525_cooldown || p143_cpu_only || !p1279_profile || !p1277_auto_permission || p1277_auto_fault || p12_mfc_fault || p1277_auto_stage<5 || !__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) || p12_mfc_request || p1277_l2_state || p1277_l2_request)){lck_mtx_unlock(&p1277_auto_lock);return EPERM;}
     p12_mfc_request=(unsigned)v;p12_mfc_quiet=0;p12_mfc_deadline=mach_absolute_time()+p1274_ticks_ms(120000);
     if(!v && p12_mfc_owned)p1277_l2_request=0;
     lck_mtx_unlock(&p1277_auto_lock);return 0;
@@ -442,7 +461,7 @@ static int p1277_layer2_sysctl(__unused struct sysctl_oid *o,__unused void *a,__
     P1277_ADMISSION(true,false);
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     uint64_t lease=__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE);
-    if(v && (p143_cpu_only || !p1277_auto_permission || p1277_auto_state!=P77_ACTIVE || !lease ||
+    if(v && (p1525_cooldown || p143_cpu_only || !p1277_auto_permission || p1277_auto_state!=P77_ACTIVE || !lease ||
        p13_ufs_block_floor() || p1277_auto_guard_reason(lease) || p1277_l2_request || p1277_l2_state ||
        !p1277_l2_restored() || (v>=P77_L2_DISP200 && hakios_p9_panel_auto_on()) ||
        !p1277_l2_qualified((unsigned)v))){
@@ -462,7 +481,9 @@ static int p1277_layer2_stats_sysctl(__unused struct sysctl_oid *o,__unused void
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1277_layer2_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1277_layer2_stats_sysctl,"A","Rev7 bounded extension and rollback witness, not power qualification");
 
 static bool p1277_auto_start(uint64_t now,unsigned mode,bool active){
-    uint64_t span=p1274_ticks_ms(active?120000u:20000u);
+    bool cool=p1525_cool_mode(mode);
+    if(cool && !p1525_budget)return false;
+    uint64_t span=p1274_ticks_ms(cool?60000u:active?120000u:20000u);
     uint64_t lease=((now+span)&~(uint64_t)P127_MASK)|mode,expect=0;
     if(!p1277_auto_legacy_idle() || p13_ufs_block_floor() || p1277_auto_guard_reason(lease) || hakios_p124_ufs_busy() ||
        clusters[0].sum_now+clusters[1].sum_now>=150u ||
@@ -483,6 +504,8 @@ static bool p1277_auto_start(uint64_t now,unsigned mode,bool active){
     else __atomic_store_n(&hakios_p127_reason,0,__ATOMIC_RELEASE);
     lck_spin_unlock(&p1273_gate_lock);
     if(!ok)return false;
+    if(cool){p1525_budget--;p1525_starts++;p1525_last_mode=mode;
+        say("p1525-cooldown: start mode=%u lease=%llu duration_ms=60000\n",mode,(unsigned long long)lease);}
     p1277_auto_started=now;p1277_auto_sample_at=now+p1274_ticks_ms(3000);
     p1277_auto_samples=0;p1277_auto_stage_pass=false;p1277_auto_was_active=active;
     p1277_auto_state=active?P77_ACTIVE:P77_TRIAL;
@@ -594,7 +617,10 @@ static void p1277_auto_tick_locked(uint64_t now){
                 /* Read stop metadata only after the exact stop lease is published. */
                 p1277_auto_last_reason=__atomic_load_n(&hakios_p1273_last_stop_reason,__ATOMIC_RELAXED);
                 p12710_last_subreason=__atomic_load_n(&hakios_p12710_last_stop_subreason,__ATOMIC_RELAXED);
-                bool transient=p1279_profile && enabled && p12710_transient(p1277_auto_last_reason,p12710_last_subreason);
+                bool cool=p1525_cool_mode((unsigned)(lease&P127_MASK));
+                if(cool){p1525_restores++;p1525_last_reason=p1277_auto_last_reason;
+                    say("p1525-cooldown: restored mode=%u reason=%u\n",(unsigned)(lease&P127_MASK),p1525_last_reason);}
+                bool transient=!cool && p1279_profile && enabled && p12710_transient(p1277_auto_last_reason,p12710_last_subreason);
                 if(transient){
                     if(p1277_auto_last_reason==8){if(p12710_last_subreason&1u)p12_abort_ufs++;if(p12710_last_subreason&2u)p12_abort_cpu++;}
                     if(p1277_auto_last_reason==8 && (p12710_last_subreason&2u) &&
@@ -654,6 +680,15 @@ static void p1277_auto_tick_locked(uint64_t now){
         if(why){(void)hakios_p12710_stop_owned(lease,why,subreason);return;}
         if(p1277_auto_state==P77_ACTIVE){
             if(p13_ufs_block_floor())return; /* do not renew/sample a suspended floor */
+            bool cool=p1525_cool_mode((unsigned)(lease&P127_MASK));
+            if(cool && (lease&P127_MASK)==5u){
+                if(now>=p1277_auto_sample_at){
+                    p1277_auto_sample_at=now+p1274_ticks_ms(3000);
+                    if(__atomic_load_n(&hakios_p127_abox[0],__ATOMIC_ACQUIRE)>p1277_auto_stop0 &&
+                       __atomic_load_n(&hakios_p127_abox[2],__ATOMIC_ACQUIRE)>p1277_auto_wait0)p1525_samples++;
+                }
+                return; /* no floor measurement or renewal for ABOX-only */
+            }
             if(p1279_profile && p12710_active_samples<2 && now>=p1277_auto_sample_at){
                 p1277_auto_sample_at=now+p1274_ticks_ms(3000);
                 if(p1277_auto_rate(598000u,false)){
@@ -661,13 +696,14 @@ static void p1277_auto_tick_locked(uint64_t now){
                     if(__atomic_load_n(&hakios_p127_lease,__ATOMIC_ACQUIRE)!=lease || p1277_auto_guard_reason(lease) || clusters[0].cur!=598000u)return;
                     p1277_auto_last_uv=err?0:300000u+6250u*v;
                     if(err || p1277_auto_last_uv!=637500u){p1277_auto_fail(1);return;}
+                    if(cool)p1525_samples++;
                     if(++p12710_active_samples==2)p12710_backoff_reset();
                     say("p12710-active: lease=%llu mhz=%u uv=%u samples=%u abox_driver_ok=%u\n",(unsigned long long)lease,p1277_auto_last_mhz,p1277_auto_last_uv,p12710_active_samples,p1277_auto_abox_ok);
                 }
             }
             /* Refresh only the exact automatic lease after live checks.
              * Legacy trials remain non-renewable. */
-            if((lease&~(uint64_t)P127_MASK)-now<p1274_ticks_ms(30000)){
+            if(!cool && (lease&~(uint64_t)P127_MASK)-now<p1274_ticks_ms(30000)){
                 uint64_t next=((now+p1274_ticks_ms(120000))&~(uint64_t)P127_MASK)|(lease&P127_MASK),expect=lease;
                 lck_spin_lock(&p1273_gate_lock);
                 if(!p1277_auto_guard_reason(lease) &&
@@ -701,10 +737,13 @@ static void p1277_auto_tick_locked(uint64_t now){
         return;
     }
     if(!enabled)return;
+    unsigned coolopt=__atomic_load_n(&p1525_cooldown,__ATOMIC_ACQUIRE);
+    if(coolopt && (!p1525_budget || p1277_auto_stage<5 || (coolopt==2 && !p1277_auto_abox_ok)))return;
     if(p12_mfc_request && p12_mfc_quiet && !p1277_l2_qualified(P77_L2_MFC))return;
     if(p1277_auto_table_ok && (p1273_gate_faults()!=p1277_auto_fault_mark || !hakios_p124_ufs_safe())){
         p1277_auto_fail(2);return;
     }
+    if(coolopt && now<p12710_backoff_until)return;
     if(p1279_profile && now<p12710_backoff_until){
         p1277_auto_quiet=0;
         /* Optional early retry only after a fully restored CPU/UFS abort,
@@ -790,7 +829,7 @@ static void p1277_auto_tick_locked(uint64_t now){
         }
     }
     unsigned mode=p1277_auto_stage<5?p1277_auto_modes[p1277_auto_stage]:
-        (p1277_auto_abox_ok && !p143_cpu_only?P127545_COMPOSITE:65u);
+        (coolopt==1?65u:coolopt==2?5u:(p1277_auto_abox_ok && !p143_cpu_only?P127545_COMPOSITE:65u));
     uint64_t hypothetical=((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|mode;
     if(!p12754_optin() || !p1273_gate_enabled() || p1277_auto_guard_reason(hypothetical) ||
        !p1273_gate_idle() || p13_ufs_block_floor() || hakios_p124_ufs_busy() || !__atomic_load_n(&touch_last,__ATOMIC_ACQUIRE) ||

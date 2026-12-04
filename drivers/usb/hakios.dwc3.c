@@ -1461,6 +1461,8 @@ p1522_hold_usb_dispatch(const char *arg)
     else if(!strcmp(v,"134060"))value=134060;
     else if(!strcmp(v,"400020"))value=400020;
     else if(!strcmp(v,"400060"))value=400060;
+    else if(!strcmp(v,"410020"))value=410020;
+    else if(!strcmp(v,"410060"))value=410060;
     if(!value && !dir_probe){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
     if(p1522_hold_usb_quiescing || want_return ||
        __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){

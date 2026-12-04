@@ -240,10 +240,11 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|
 /* Each CPU is a bounded table, not a full scheduler trace. Snapshot only
  * stable rows; report unrepresented ticks and partial capture separately. */
 static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,int cpu,struct sysctl_req *req){
-    if(cpu<0 || cpu>=8)return EINVAL;
+    if(cpu<0 || cpu>=16)return EINVAL;
+    bool task_view=cpu>=8;cpu&=7;
     struct p1523_cpu_bank *b=&hakios_p1523_cpu_banks[cpu];
     unsigned gen=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
-    struct p1523_cpu_row top[4]={{0}};
+    struct p1523_cpu_row top[4]={{0}},tasks[6]={{0}};
     uint64_t total=0,dropped=0,retained=0;
     unsigned seq=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST);
     bool valid=gen && !(seq&1u) && __atomic_load_n(&b->gen,__ATOMIC_RELAXED)==gen;
@@ -257,6 +258,20 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
             v.pid=__atomic_load_n(&r->pid,__ATOMIC_RELAXED);
             v.ticks=__atomic_load_n(&r->ticks,__ATOMIC_RELAXED);
             if(!v.tid || !v.ticks)continue;
+            /* Aggregate task identities on readout, not in scheduler hook.
+             * Top rows are from retained intervals only. No name lookup here. */
+            bool first=task_view;
+            for(unsigned j=0;first && j<i;j++)if(__atomic_load_n(&b->rows[j].tid,__ATOMIC_RELAXED) &&
+                __atomic_load_n(&b->rows[j].task,__ATOMIC_RELAXED)==v.task){first=false;break;}
+            if(first){
+                struct p1523_cpu_row t=v;
+                for(unsigned j=i+1;j<P1523_CPU_SLOTS;j++)if(__atomic_load_n(&b->rows[j].tid,__ATOMIC_RELAXED) &&
+                    __atomic_load_n(&b->rows[j].task,__ATOMIC_RELAXED)==v.task)
+                    t.ticks+=__atomic_load_n(&b->rows[j].ticks,__ATOMIC_RELAXED);
+                for(unsigned j=0;j<6;j++)if(t.ticks>tasks[j].ticks){
+                    struct p1523_cpu_row swap=tasks[j];tasks[j]=t;t=swap;
+                }
+            }
             for(unsigned j=0;j<4;j++)if(v.ticks>top[j].ticks){
                 struct p1523_cpu_row swap=top[j];top[j]=v;v=swap;
             }
@@ -264,22 +279,42 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
         valid=seq==__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) &&
               gen==__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
     }
-    char out[480];
+    char out[512];
     if(!valid){snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=0 rows=-",cpu,gen);return SYSCTL_OUT(req,out,strlen(out)+1);}
-    for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
+    if(task_view){for(unsigned i=0;i<6;i++)retained+=tasks[i].ticks;}
+    else for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
     if(dropped>total || retained>total-dropped)return EAGAIN;
     uint64_t until=__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
     size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 deadline_reached=%u total_ticks=%llu dropped_ticks=%llu omitted_ticks=%llu rows=",
         cpu,gen,(unsigned)(until && mach_absolute_time()>=until),(unsigned long long)total,(unsigned long long)dropped,(unsigned long long)(total-dropped-retained));
-    for(unsigned i=0;i<4 && top[i].tid;i++)at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%u:%llu:%llu:%llu",i?",":"",
-        top[i].pid,(unsigned long long)top[i].tid,(unsigned long long)top[i].task,(unsigned long long)top[i].ticks);
-    if(!top[0].tid)snprintf(out+at,sizeof(out)-at,"-");
+    if(task_view){
+        for(unsigned i=0;i<6 && tasks[i].ticks;i++){
+            if(at>=sizeof(out))return EOVERFLOW;
+            at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%u:%llu:%llu",i?",":"",
+                tasks[i].pid,(unsigned long long)tasks[i].task,(unsigned long long)tasks[i].ticks);
+        }
+        if(!tasks[0].ticks)at+=(size_t)snprintf(out+at,sizeof(out)-at,"-");
+    }else{
+        for(unsigned i=0;i<4 && top[i].tid;i++){
+            if(at>=sizeof(out))return EOVERFLOW;
+            at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%u:%llu:%llu:%llu",i?",":"",
+                top[i].pid,(unsigned long long)top[i].tid,(unsigned long long)top[i].task,(unsigned long long)top[i].ticks);
+        }
+        if(!top[0].tid)at+=(size_t)snprintf(out+at,sizeof(out)-at,"-");
+    }
+    if(at>=sizeof(out))return EOVERFLOW;
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 #define P23_CPU_NODE(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_cpu_wake##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1523_cpu_wake_sysctl,"A","Completed wake CPU top four pid:tid:task:ticks")
 P23_CPU_NODE(0);P23_CPU_NODE(1);P23_CPU_NODE(2);P23_CPU_NODE(3);
 P23_CPU_NODE(4);P23_CPU_NODE(5);P23_CPU_NODE(6);P23_CPU_NODE(7);
 #undef P23_CPU_NODE
+#define P25_TASK_NODE(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cpu_task##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+8,p1523_cpu_wake_sysctl,"A","Completed wake CPU top six pid:task:ticks (retained rows)")
+P25_TASK_NODE(0);P25_TASK_NODE(1);P25_TASK_NODE(2);P25_TASK_NODE(3);
+P25_TASK_NODE(4);P25_TASK_NODE(5);P25_TASK_NODE(6);P25_TASK_NODE(7);
+#undef P25_TASK_NODE
+static int p1525_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1525;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_revision,"I","Rev15.2.5 bounded cooldown and workload qualification");
 static int p1524_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1524;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1524_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1524_revision,"I","Rev15.2.4 independent unattended candidate");
 static int p1523_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1523;return SYSCTL_OUT(req,&v,sizeof(v));}

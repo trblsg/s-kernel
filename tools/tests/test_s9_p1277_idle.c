@@ -82,6 +82,10 @@ static bool hakios_p12713_wifi_pending(void){return wifi_pending;}
 static int hakios_exynos_tmu_zone_mc(int z){(void)z;return temperature;}
 static int hakios_battery_temperature(void){return 36;}
 static unsigned hakios_exynos_tmu_age_ms(void){return 10;}
+static unsigned fake_thermal_state,fake_thermal_stop;
+unsigned hakios_p152_state(void){return fake_thermal_state;}
+unsigned hakios_p1271463_thermal_stopped(void){return fake_thermal_stop;}
+bool hakios_p148_guarded_off(void){return !display_on;}
 static bool hakios_p9_panel_auto_on(void){return panel_owner;}
 bool hakios_p1277_panel_auto_compatible(void){return panel_compatible;}
 static unsigned driver_owner;
@@ -166,6 +170,8 @@ static void reset(void){
     p1277_auto_state=P77_WAIT;p1277_auto_stage=p1277_auto_fault=p1277_auto_samples=p1277_auto_retries=p1277_auto_abox_ok=0;
     p1277_auto_quiet=p1277_auto_started=p1277_auto_sample_at=p1277_auto_restore_until=0;
     p1277_auto_table_ok=p1277_auto_stage_pass=p1277_auto_was_active=false;
+    p1525_cooldown=p1525_budget=p1525_starts=p1525_restores=p1525_samples=p1525_last_mode=p1525_last_reason=0;
+    fake_thermal_state=fake_thermal_stop=0;temperature=61000;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;
     p152_cpu_opt=p152_cpu_budget=p152_cpu_count=0;p152_cpu_quiet=0;
@@ -245,6 +251,38 @@ int main(void){
     advance(2999);assert(!hakios_p127_lease);
     advance(1);assert(p1277_auto_state==P77_ACTIVE && hakios_p127_mode()==65);
     puts("Rev15.2.3 UFS 750ms candidate retains generation reset and full admission PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1525_cooldown=1;p1525_budget=1;fake_thermal_state=2;temperature=68000;
+    assert(p1525_warm_limits(2,71000,69000,68000,40));
+    assert(!p1525_warm_limits(2,76000,69000,68000,40));
+    assert(!p1525_warm_limits(2,71000,70000,68000,40));
+    assert(!p1525_warm_limits(2,71000,69000,72000,40));
+    assert(!p1525_warm_limits(2,71000,69000,68000,45));
+    assert(!p1525_warm_limits(1,71000,69000,68000,40));
+    assert(!p1525_warm_limits(4,71000,69000,68000,40));
+    advance(1);advance(3000);
+    assert(hakios_p127_mode()==65 && p1525_starts==1 && !p1525_budget);
+    uint64_t cool_lease=hakios_p127_lease;
+    advance(3000);advance(3000);assert(p1525_samples==2);
+    assert(hakios_p127_lease==cool_lease);
+    fake_thermal_state=1;advance(1);assert(!hakios_p127_lease);
+    advance(1);advance(2000);assert(!p1277_auto_lease && p1525_restores==1);
+    advance(3000);assert(!hakios_p127_lease && p1525_starts==1);
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1525_cooldown=2;p1525_budget=1;p1277_auto_abox_ok=1;
+    fake_thermal_state=2;temperature=68000;
+    advance(1);advance(3000);assert(hakios_p127_mode()==5 && p1525_starts==1);
+    hakios_p127_abox[0]++;hakios_p127_abox[2]++;
+    advance(3000);assert(p1525_samples==1);
+    hakios_p127_abox[1]++;display_on=true;advance(1);assert(!hakios_p127_lease);
+    advance(1);advance(2000);assert(!p1277_auto_lease && p1525_restores==1);
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1525_cooldown=2;p1525_budget=1;fake_thermal_state=2;temperature=68000;
+    advance(1);advance(3000);assert(!hakios_p127_lease && !p1525_starts);
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_abox_ok=1;fake_thermal_state=2;temperature=68000;
+    advance(1);advance(3000);assert(!hakios_p127_lease); /* composite strict */
+    puts("Rev15.2.5 bounded warm modes, no renewal/retry and exact restore PASS (mock)");
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1277_auto_last_reason=8;p12710_last_subreason=2;
     p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);
