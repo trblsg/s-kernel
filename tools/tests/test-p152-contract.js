@@ -13,7 +13,7 @@ const pulse=cut(a,'static bool p152_disp_pulse_locked','static int p152_disp_pro
 has(pulse,'!hakios_p152_disp_idle()','p545_disp_close()','hakios_p152_park_epoch()','hakios_p152_park_link()','p545_disp_set_locked(200000)','p545_disp_set_locked(134000)','p545_disp_set_locked(400000)','p545_disp_wait_rate(400000,true)','!p545_dvfs_uncertain','__atomic_store_n(&p152_disp_fault,1','p545_disp_open()');
 assert(!pulse.includes('hakios_p545_disp_dpu_quiesce')&&!pulse.includes('hakios_p545_disp_dpu_restore'));
 assert(pulse.indexOf('p545_disp_set_locked(400000)')<pulse.lastIndexOf('p545_disp_open()'));
-has(a,'if(!hakios_p152_disp_claim())','hakios_p152_disp_release();','hakios_p152_review_epoch()==p152_disp_epoch');
+has(a,'if(!hakios_p152_disp_claim(&reason))','hakios_p152_disp_release();','hakios_p152_review_epoch()==p152_disp_epoch');
 has(d,'p1462_phase==2 && !p1278_hold','p1462_witness_locked()','p1462_releases==p1462_epoch');
 const wake=cut(s,'hakios_s6e3ha8_power(bool on)','static const uint8_t key1_on');
 assert(wake.indexOf('hakios_p152_disp_wake()')<wake.indexOf('hakios_p148_auto_wake()')&&wake.indexOf('hakios_p148_auto_wake()')<wake.indexOf('P545_DISP_GUARD'));

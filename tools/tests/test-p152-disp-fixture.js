@@ -72,8 +72,10 @@ int main(void){
     display=0;epoch=2;assert(p152_disp_pulse_locked(134000)&&sets==5&&rate==400000);
     assert(p152_disp_pending==134000&&p152_disp_seen==134000&&!closed);
     display=1;review_epoch=2;hakios_p152_disp_review();assert(p152_disp_qual==3);
-    reset();idle=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
-    reset();link_ok=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
+    reset();ready=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed&&p1521_disp_phase==2&&p1521_disp_reason==D21_THERMAL);
+    ready=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&!closed&&!p1521_disp_reason);
+    reset();idle=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed&&p1521_disp_reason==D21_OWNER);
+    reset();link_ok=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed&&p1521_disp_phase==4&&p1521_disp_reason==D21_LINK);
     reset();thermal=true;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
     reset();fail_lower=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
     reset();late_demand=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
@@ -83,5 +85,5 @@ int main(void){
 }
 `;
 assert(process.argv.length===3);
-fs.writeFileSync(process.argv[2],pre+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+main);
+fs.writeFileSync(process.argv[2],pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+main);
 console.log('Rev15.2 DISP fixture generated; compile/run required');

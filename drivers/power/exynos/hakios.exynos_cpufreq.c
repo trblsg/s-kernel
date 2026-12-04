@@ -1079,6 +1079,9 @@ big_busy(const struct cluster *c)
 static struct p152_ramp p152_startup;
 static uint32_t p152_start_row[2],p152_top_row[2],p152_start_cap[2];
 static unsigned p152_start_rows,p152_start_done,p152_start_valid,p152_start_ready;
+static uint32_t p1521_initial_cap[2];
+static uint64_t p1521_start_at,p1521_first_release,p1521_last_release;
+static unsigned p1521_ramp_pauses;
 static uint64_t p152_start_ms(void){
     uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/NSEC_PER_MSEC;
 }
@@ -1092,18 +1095,30 @@ static void p152_start_init(void){
         p152_start_row[i]=level_at_most(c,MAX(c->floor,MIN(target[i],c->ceiling)));
         p152_top_row[i]=level_at_most(c,c->ceiling);
         if(c->levels[p152_start_row[i]]<c->floor)p152_start_row[i]=level_at_least(c,c->floor);
+        __atomic_store_n(&p1521_initial_cap[i],c->levels[p152_start_row[i]],__ATOMIC_RELAXED);
         __atomic_store_n(&p152_start_cap[i],c->levels[p152_start_row[i]],__ATOMIC_RELEASE);
     }
     p152_startup.start=p152_start_ms();
     if(!p152_startup.start)p152_startup.start=1;
+    __atomic_store_n(&p1521_start_at,p152_startup.start,__ATOMIC_RELEASE);
     __atomic_store_n(&p152_start_valid,1,__ATOMIC_RELEASE);
+    say("p1521-startup: at_ms=%llu lit=%u big=%u hold_ms=60000\n",
+        (unsigned long long)p152_startup.start,p152_start_cap[0],p152_start_cap[1]);
 }
 static void p152_start_tick(void){
     if(!__atomic_load_n(&p152_start_valid,__ATOMIC_ACQUIRE) || p152_startup.done)return;
     unsigned ready=hakios_p152_ready() && temp_fresh(&clusters[0]) && temp_fresh(&clusters[1]);
     __atomic_store_n(&p152_start_ready,ready,__ATOMIC_RELAXED);
     unsigned n=MAX(p152_start_row[0]-p152_top_row[0],p152_start_row[1]-p152_top_row[1]);
-    unsigned rows=p152_ramp_step(&p152_startup,p152_start_ms(),ready,n);
+    uint64_t now=p152_start_ms();
+    if(!ready && p152_startup.last)__atomic_fetch_add(&p1521_ramp_pauses,1,__ATOMIC_RELAXED);
+    unsigned old=p152_startup.rows;
+    unsigned rows=p152_ramp_step(&p152_startup,now,ready,n);
+    if(rows!=old || p152_startup.done){
+        if(!__atomic_load_n(&p1521_first_release,__ATOMIC_RELAXED))__atomic_store_n(&p1521_first_release,now,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1521_last_release,now,__ATOMIC_RELEASE);
+        say("p1521-startup: release at_ms=%llu rows=%u ready=%u done=%u\n",(unsigned long long)now,rows,ready,p152_startup.done);
+    }
     for(unsigned i=0;i<2;i++){
         unsigned span=p152_start_row[i]-p152_top_row[i];
         unsigned khz=p152_startup.done?0:clusters[i].levels[p152_start_row[i]-MIN(rows,span)];
@@ -1112,6 +1127,35 @@ static void p152_start_tick(void){
     __atomic_store_n(&p152_start_rows,rows,__ATOMIC_RELAXED);
     __atomic_store_n(&p152_start_done,p152_startup.done,__ATOMIC_RELEASE);
 }
+/* Governor sample only, no additional MMIO or scheduler trace changes.
+ * First 15s of requested ON after a witnessed park; raw serial timestamp
+ * aligns with TMU and existing Mali/Presenter logs. */
+extern bool hakios_p148_guarded_off(void);
+static void p1521_wake_cpu_trace(void){
+    static bool was_off;
+    static uint64_t at,last;
+    if(!p1463_repair_boot)return;
+    if(hakios_p148_guarded_off()){was_off=true;return;}
+    if(hakios_display_requested_on()!=1)return;
+    uint64_t now=p152_start_ms();
+    if(was_off){was_off=false;at=now;last=0;}
+    if(!at || now<at || now-at>=15000 || (last && now-last<1000))return;
+    last=now;
+    say("p1521-wake-cpu: at_ms=%llu elapsed_ms=%llu state=%u big_sum=%u lit_sum=%u big_khz=%u lit_khz=%u big_mhz=%u lit_mhz=%u big_mc=%d lit_mc=%d\n",
+        (unsigned long long)now,(unsigned long long)(now-at),hakios_p152_state(),
+        clusters[1].sum_now,clusters[0].sum_now,clusters[1].cur,clusters[0].cur,
+        clusters[1].measured,clusters[0].measured,clusters[1].temp_mc,clusters[0].temp_mc);
+}
+static int p1521_startup_trace(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[300];snprintf(out,sizeof(out),"version=1 start_ms=%llu first_release_ms=%llu last_release_ms=%llu initial_little=%u initial_big=%u ramp_pauses=%u done=%u",
+        (unsigned long long)__atomic_load_n(&p1521_start_at,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1521_first_release,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1521_last_release,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p1521_initial_cap[0],__ATOMIC_RELAXED),__atomic_load_n(&p1521_initial_cap[1],__ATOMIC_RELAXED),
+        __atomic_load_n(&p1521_ramp_pauses,__ATOMIC_RELAXED),__atomic_load_n(&p152_start_done,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_startup_trace,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_startup_trace,"A","Retained boot startup cap and ramp timestamps");
 static int p152_startup_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[360];snprintf(out,sizeof(out),"version=1 enabled=%u ready=%u released_rows=%u done=%u little_cap=%u big_cap=%u hold_ms=60000 release_ms=500 cached_little_khz=%u cached_big_khz=%u measured_little_mhz=%u measured_big_mhz=%u",
         __atomic_load_n(&p152_start_valid,__ATOMIC_ACQUIRE),__atomic_load_n(&p152_start_ready,__ATOMIC_RELAXED),
@@ -2231,16 +2275,19 @@ bool hakios_p152_disp_idle(void){
 /* Admission mutex spans the bounded pulse, auto mutex does not.
  * Acquire before ACPM; release only after the exclusive gate is restored
  * or fenced. Prevent a new Auto owner between the two idle observations. */
-bool hakios_p152_disp_claim(void);
+bool hakios_p152_disp_claim(unsigned *reason);
 void hakios_p152_disp_release(void);
-bool hakios_p152_disp_claim(void){
-    if(!p1463_repair_boot || !lck_mtx_try_lock(&p1277_admission_lock))return false;
-    if(!lck_mtx_try_lock(&p1277_auto_lock)){lck_mtx_unlock(&p1277_admission_lock);return false;}
-    bool ok=!p148_auto_owned && !p1277_auto_blocks() && hakios_p152_disp_idle() &&
-        !p1277_l2_state && !p1277_l2_request && p1277_auto_legacy_idle();
+bool hakios_p152_disp_claim(unsigned *reason){
+    *reason=0; /* claim-phase mask is separate from pulse-phase mask */
+    if(!p1463_repair_boot){*reason=1;return false;}
+    if(!lck_mtx_try_lock(&p1277_admission_lock)){*reason=2;return false;}
+    if(!lck_mtx_try_lock(&p1277_auto_lock)){*reason=4;lck_mtx_unlock(&p1277_admission_lock);return false;}
+    if(p148_auto_owned || p1277_auto_blocks() || !hakios_p152_disp_idle())*reason|=8;
+    if(p1277_l2_state || p1277_l2_request)*reason|=16;
+    if(!p1277_auto_legacy_idle())*reason|=32;
     lck_mtx_unlock(&p1277_auto_lock);
-    if(!ok)lck_mtx_unlock(&p1277_admission_lock);
-    return ok;
+    if(*reason)lck_mtx_unlock(&p1277_admission_lock);
+    return !*reason;
 }
 void hakios_p152_disp_release(void){lck_mtx_unlock(&p1277_admission_lock);}
 static int p152_cpu_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -2320,6 +2367,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		measure(now - then > 0 ? now - then : 1);
         p152_start_tick();
+        p1521_wake_cpu_trace();
 		p12753_guard_tick(now); /* opt-in independent boot guard, no profile ownership */
 		p1274_tick(now); /* bounded direct TMU, recorder and lower-only OFF policy */
 		p12753_audit_tick(now); /* delayed battery audit; bounded legacy policy leases */

@@ -36,7 +36,7 @@ bool hakios_p152_disp_wake(void);
 bool hakios_p152_disp_exit(void);
 void hakios_p152_disp_review(void);
 bool hakios_p152_disp_idle(void);
-bool hakios_p152_disp_claim(void);
+bool hakios_p152_disp_claim(unsigned *reason);
 void hakios_p152_disp_release(void);
 bool hakios_p152_park_link(void);
 uint32_t hakios_p152_park_epoch(void);
@@ -92,7 +92,7 @@ hakios_rtc_boot_time(uint64_t epoch)
 bool hakios_p1271463_power_idle(void){return false;}
 bool hakios_p148_auto_wake(void){return true;}
 bool hakios_p152_disp_idle(void){return false;}
-bool hakios_p152_disp_claim(void){return false;}
+bool hakios_p152_disp_claim(unsigned *reason){*reason=1;return false;}
 void hakios_p152_disp_release(void){}
 bool hakios_p12713_ufs_enter(void);
 void hakios_p12713_ufs_leave(void);

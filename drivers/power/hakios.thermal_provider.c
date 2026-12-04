@@ -87,6 +87,46 @@ static uint64_t p152_word; /* ms[63:16], valid[15], gpu[14:12], state[10:8], fps
 static uint64_t p152_samples;
 static int p152_slopes[3];
 static unsigned p152_rise_mask;
+/* One TMU writer, fixed boot buckets, retained first post-park-wake
+ * temperature series. Atomic fields are observational, not admission. */
+static struct {unsigned n,valid,peak_big,peak_lit,peak_gpu;} p1521_boot[6];
+static uint64_t p1521_wake_at;
+static unsigned p1521_wake_gen,p1521_wake_n,p1521_wake_last_off;
+static uint64_t p1521_wake_rows[16];
+extern bool hakios_p148_guarded_off(void);
+extern int hakios_display_requested_on(void);
+static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
+    if(ms<180000){
+        unsigned i=(unsigned)(ms/30000);
+        /* Record independently valid zone peaks even before battery ADC
+         * becomes usable; full-sample validity is a separate count. */
+        if(big>=1000 && big<150000 && big>(int)__atomic_load_n(&p1521_boot[i].peak_big,__ATOMIC_RELAXED))__atomic_store_n(&p1521_boot[i].peak_big,(unsigned)big,__ATOMIC_RELAXED);
+        if(lit>=1000 && lit<150000 && lit>(int)__atomic_load_n(&p1521_boot[i].peak_lit,__ATOMIC_RELAXED))__atomic_store_n(&p1521_boot[i].peak_lit,(unsigned)lit,__ATOMIC_RELAXED);
+        if(gpu>=1000 && gpu<150000 && gpu>(int)__atomic_load_n(&p1521_boot[i].peak_gpu,__ATOMIC_RELAXED))__atomic_store_n(&p1521_boot[i].peak_gpu,(unsigned)gpu,__ATOMIC_RELAXED);
+        if(valid)__atomic_fetch_add(&p1521_boot[i].valid,1,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1521_boot[i].n,1,__ATOMIC_RELEASE);
+    }
+    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;return;}
+    if(hakios_display_requested_on()!=1)return;
+    if(p1521_wake_last_off){
+        p1521_wake_last_off=0;
+        __atomic_store_n(&p1521_wake_n,0,__ATOMIC_RELEASE);
+        __atomic_fetch_add(&p1521_wake_gen,1,__ATOMIC_ACQ_REL);
+        __atomic_store_n(&p1521_wake_at,ms,__ATOMIC_RELEASE);
+    }
+    uint64_t at=__atomic_load_n(&p1521_wake_at,__ATOMIC_RELAXED);
+    unsigned n=__atomic_load_n(&p1521_wake_n,__ATOMIC_RELAXED);
+    if(at && ms>=at && ms-at<16000 && n<16){
+        /* Quantize to whole degrees; 255 denotes invalid. Upper 16 bits
+         * store elapsed ms, not inferred time of actual panel wake. */
+        unsigned b=big>=1000&&big<150000?(unsigned)big/1000:255;
+        unsigned l=lit>=1000&&lit<150000?(unsigned)lit/1000:255;
+        unsigned g=gpu>=1000&&gpu<150000?(unsigned)gpu/1000:255;
+        uint64_t row=((ms-at)<<32)|((uint64_t)state<<24)|((uint64_t)b<<16)|((uint64_t)l<<8)|g;
+        __atomic_store_n(&p1521_wake_rows[n],row,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1521_wake_n,n+1,__ATOMIC_RELEASE);
+    }
+}
 static uint64_t p152_ms(void){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/NSEC_PER_MSEC;}
 static uint64_t p152_read(void){
     uint64_t w=__atomic_load_n(&p152_word,__ATOMIC_ACQUIRE),at=w>>16,now=p152_ms();
@@ -157,6 +197,7 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
         ((uint64_t)p152_heat.gpu<<12)|((uint64_t)p152_heat.state<<8)|fps;
     __atomic_store_n(&p152_word,w,__ATOMIC_RELEASE);
     __atomic_fetch_add(&p152_samples,1,__ATOMIC_RELAXED);
+    p1521_trace_heat(ns/1000000,big,lit,gpu,p152_heat.valid,p152_heat.state);
     if(before!=fps){
         __atomic_fetch_add(&p14_transitions,1,__ATOMIC_RELAXED);
         printf("p12714-thermal: fps=%u previous=%u big=%d little=%d gpu=%d hottest=%d battery_hundredths=%d unsatisfied=%u\n",
@@ -172,6 +213,34 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     __atomic_store_n(&p14_at,now,__ATOMIC_RELEASE);
     return p14_heat.stop_reason;
 }
+static int p1521_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1521;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_revision,"I","Rev15.2.1 diagnostic and deferred pilot identity");
+static int p1521_boot_heat(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[512];size_t off=0;
+    off+=(size_t)snprintf(out+off,sizeof(out)-off,"version=1 window_ms=30000 scope=absolute_boot_time rows=");
+    for(unsigned i=0;i<6;i++){
+        off+=(size_t)snprintf(out+off,sizeof(out)-off,"%s%u:%u:%u:%u:%u",i?",":"",
+            __atomic_load_n(&p1521_boot[i].n,__ATOMIC_ACQUIRE),__atomic_load_n(&p1521_boot[i].valid,__ATOMIC_RELAXED),
+            __atomic_load_n(&p1521_boot[i].peak_big,__ATOMIC_RELAXED),__atomic_load_n(&p1521_boot[i].peak_lit,__ATOMIC_RELAXED),
+            __atomic_load_n(&p1521_boot[i].peak_gpu,__ATOMIC_RELAXED));
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_boot_heat,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_boot_heat,"A","First 180s temperature buckets n:valid:peakBIG:peakLITTLE:peakGPU");
+static int p1521_wake_heat(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[600];size_t off=0;
+    unsigned gen=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE),n=__atomic_load_n(&p1521_wake_n,__ATOMIC_ACQUIRE);
+    off+=(size_t)snprintf(out+off,sizeof(out)-off,"version=1 gen=%u at_ms=%llu n=%u scope=first_on_sample rows=",gen,
+        (unsigned long long)__atomic_load_n(&p1521_wake_at,__ATOMIC_ACQUIRE),n);
+    for(unsigned i=0;i<n && i<16;i++){
+        uint64_t v=__atomic_load_n(&p1521_wake_rows[i],__ATOMIC_RELAXED);
+        off+=(size_t)snprintf(out+off,sizeof(out)-off,"%s%u:%u:%u:%u:%u",i?",":"",(unsigned)(v>>32),
+            (unsigned)((v>>24)&255),(unsigned)((v>>16)&255),(unsigned)((v>>8)&255),(unsigned)(v&255));
+    }
+    if(gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE))return EBUSY;
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_wake_heat,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_wake_heat,"A","Retained wake samples elapsed_ms:state:BIG:LITTLE:GPU whole C, 255 invalid");
 static int p152_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=152;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_revision,"I","Rev15.2 coordinated thermal and platform qualification");
 static int p152_thermal_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){

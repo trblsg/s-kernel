@@ -1487,6 +1487,27 @@ static uint64_t hc_sleeps, hc_cleared, hc_finish_failed;
 /* Elapsed phase counters, not CPU execution time or physical NAND time.
  * Parallel slots can overlap. No new per-poll logging or IRQ mutation. */
 static uint64_t p152_spin_ticks,p152_sleep_ticks,p152_sleep_count,p152_finish_ticks;
+/* Sample every 16th hc_wait across slots; never infer CPU time from wall.
+ * Bucket by wait start relative to boot, not an application startup claim.
+ * Unsampled waits retain existing elapsed accounting. */
+static uint64_t p1521_wait_seq;
+static struct {uint64_t n,spin,sleep,cpu_n,cpu_ticks,cpu_bad;} p1521_ufs_bucket[4];
+static unsigned p1521_ufs_phase(uint64_t started){
+    uint64_t ns=0;absolutetime_to_nanoseconds(started,&ns);
+    return ns<60000000000ull?0:ns<120000000000ull?1:ns<180000000000ull?2:3;
+}
+static void p1521_wait_account(unsigned bucket,uint64_t spin,uint64_t sleep,bool sampled,uint64_t cpu0){
+    os_atomic_inc(&p1521_ufs_bucket[bucket].n,relaxed);
+    os_atomic_add(&p1521_ufs_bucket[bucket].spin,spin,relaxed);
+    os_atomic_add(&p1521_ufs_bucket[bucket].sleep,sleep,relaxed);
+    if(sampled){
+        uint64_t cpu1=thread_get_runtime_self();
+        if(cpu1>=cpu0){
+            os_atomic_inc(&p1521_ufs_bucket[bucket].cpu_n,relaxed);
+            os_atomic_add(&p1521_ufs_bucket[bucket].cpu_ticks,cpu1-cpu0,relaxed);
+        }else os_atomic_inc(&p1521_ufs_bucket[bucket].cpu_bad,relaxed);
+    }
+}
 static uint64_t p152_wait_calls,p152_wait_timeouts,p152_read_db_ticks,p152_write_db_ticks;
 static uint64_t p152_read_n,p152_write_n,p152_copy_bytes,p152_read_copy_ticks,p152_write_copy_ticks;
 static uint64_t p152_us(uint64_t ticks){uint64_t ns=0;absolutetime_to_nanoseconds(ticks,&ns);return ns/1000u;}
@@ -1626,6 +1647,9 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 {
 	uint64_t started = mach_absolute_time(), us, polls = 1;
     uint64_t spin=0,sleep=0,sleep_n=0,phase=0;
+    unsigned bucket=p1521_ufs_phase(started);
+    bool sampled=(os_atomic_inc_orig(&p1521_wait_seq,relaxed)&15u)==0;
+    uint64_t cpu0=sampled?thread_get_runtime_self():0;
 	uint32_t bit = 1u << s->number, ocs;
 	bool slept = false;
 	int by;
@@ -1660,6 +1684,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 				break;
 			}
 			hc_say("ufs: native: slot %u (%s) not waited for: this path is already off\n", s->number, what);
+            p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
             p152_wait_note(spin,sleep,sleep_n,true);
 			return ETIMEDOUT;
 		}
@@ -1670,6 +1695,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			    hc_read(UFSHC_IS), hc_read(UFSHC_HCS));
 			hc_stuck(s);
 			hc_off();
+            p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
             p152_wait_note(spin,sleep,sleep_n,true);
 			return ETIMEDOUT;
 		}
@@ -1683,6 +1709,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 		polls++;
 	}
 	s->done_at = mach_absolute_time();
+    p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
     p152_wait_note(spin,sleep,sleep_n,false);
 	__asm__ volatile ("dsb sy" ::: "memory");
 	hc_dma_sync(s->utrd, 32);
@@ -2812,6 +2839,20 @@ static int p152_ufs_latency_stats(__unused struct sysctl_oid *o,__unused void *a
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_ufs_latency_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_ufs_latency_stats,"A","Elapsed UFS phase sums; not CPU or NAND time");
+static int p1521_ufs_cpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[550];size_t off=0;
+    off+=(size_t)snprintf(out+off,sizeof(out)-off,"version=1 period_ms=60000 sample_stride=16 scope=hc_wait_entry_to_completion_observation rows=");
+    for(unsigned i=0;i<4;i++){
+#define P21_U(x) (unsigned long long)os_atomic_load(&p1521_ufs_bucket[i].x,relaxed)
+#define P21_T(x) (unsigned long long)p152_us(os_atomic_load(&p1521_ufs_bucket[i].x,relaxed))
+        off+=(size_t)snprintf(out+off,sizeof(out)-off,"%s%llu:%llu:%llu:%llu:%llu:%llu",i?",":"",
+            P21_U(n),P21_T(spin),P21_T(sleep),P21_U(cpu_n),P21_T(cpu_ticks),P21_U(cpu_bad));
+#undef P21_U
+#undef P21_T
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_ufs_cpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_ufs_cpu_stats,"A","Wait start boot buckets n:spin_us:sleep_us:cpu_samples:sampled_cpu_us:bad; last bucket >=180s");
 /* The speed line of the summary (hakios_ufs_summary): false while this kernel's driver is not in use */
 bool
 ufshc_speed(char *buf, size_t size)
