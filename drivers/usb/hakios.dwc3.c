@@ -1393,6 +1393,66 @@ console_sysctl(char *arg)
 	}
 }
 
+/* Rev15.2.2: a 5/20/60s hold must not execute inside bulk_complete().
+ * The USB event pump owns endpoint state and busy; the worker owns only the
+ * existing guarded DISP sysctl. Completion is published back to the poll,
+ * so SET (0) retains its original meaning: the handler has returned.
+ * One exact allowlisted write, no queue, no resend, no USB MMIO on worker. */
+static unsigned p1522_hold_usb_state; /* 0 idle, 1 executing, 2 completed */
+static int32_t p1522_hold_usb_value;
+static int p1522_hold_usb_error;
+static bool p1522_hold_usb_quiescing;
+static void
+p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
+{
+    int32_t value=p1522_hold_usb_value;
+    p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
+    __atomic_store_n(&p1522_hold_usb_state,2u,__ATOMIC_RELEASE);
+}
+static void
+p1522_hold_usb_complete(void)
+{
+    if(__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)!=2u)return;
+    int32_t value=p1522_hold_usb_value;
+    int error=p1522_hold_usb_error;
+    __atomic_store_n(&p1522_hold_usb_state,0u,__ATOMIC_RELEASE);
+    con("usb: p1522 hold worker complete value=%d error=%d\n",value,error);
+    con("usb: sysctl kern.hakios.p1522_disp_hold=%d: %s (%d)\n",
+        value,error==0?"set":errno_name(error),error);
+    /* Existing script reads the two independent witness sysctls after ACK.
+     * Do not make up a write readback or call the hold handler a second time. */
+}
+static bool
+p1522_hold_usb_dispatch(const char *arg)
+{
+    const char prefix[]="kern.hakios.p1522_disp_hold=";
+    if(strncmp(arg,prefix,sizeof(prefix)-1)!=0)return false;
+    const char *v=arg+sizeof(prefix)-1;
+    int32_t value=0;
+    if(!strcmp(v,"200005"))value=200005;
+    else if(!strcmp(v,"200020"))value=200020;
+    else if(!strcmp(v,"200060"))value=200060;
+    else if(!strcmp(v,"134005"))value=134005;
+    else if(!strcmp(v,"134020"))value=134020;
+    else if(!strcmp(v,"134060"))value=134060;
+    if(!value){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
+    if(p1522_hold_usb_quiescing || want_return ||
+       __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){
+        con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
+    }
+    p1522_hold_usb_value=value;
+    __atomic_store_n(&p1522_hold_usb_state,1u,__ATOMIC_RELEASE);
+    thread_t thread;
+    if(kernel_thread_start(p1522_hold_usb_worker,NULL,&thread)!=KERN_SUCCESS){
+        __atomic_store_n(&p1522_hold_usb_state,0u,__ATOMIC_RELEASE);
+        con("usb: sysctl kern.hakios.p1522_disp_hold=%d: worker unavailable (12)\n",value);
+        return true;
+    }
+    thread_deallocate(thread);
+    con("usb: p1522 hold worker queued value=%d; completion ACK follows rollback\n",value);
+    return true;
+}
+
 /*
  * swipe [l|r|u|d|lr|ud] [N] [MS] [GAP]: a finger drawn across the screen N times (default lr 6 250 1000: left, right,
  * left ..., each stroke 250 ms, a second apart), posted to the touch queue as the touch screen's driver posts its
@@ -1598,6 +1658,13 @@ console(char *line)
 		}
 	}
 	con("usb> %s%s%s\n", line, *arg ? " " : "", arg);
+    /* Never let a second console command race the isolated hold or its
+     * final ACK. Physical wake/thermal remain kernel-side safety paths. */
+    if(p1522_hold_usb_quiescing || __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){
+        con("usb: console busy: p1522 hold worker or shutdown; no command executed\n");
+        return;
+    }
+    if(!strcmp(line,"sysctl") && p1522_hold_usb_dispatch(arg))return;
 	if (strcmp(line, "help") == 0) {
 		con("usb: help, stat, uptime, sysctl NAME, sysctl NAME=N, bl (the panel's brightness), bl N (set it, 0-255), "
 		    "log (the kernel's log again from its start), shot [N] (the panel's picture, binary: tools/usb-shot.py), "
@@ -2130,6 +2197,7 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		link_watch();
 	}
 	if (!link_stopped) {
+        p1522_hold_usb_complete();
 		events();
 		pump_in();
 	}
@@ -2187,6 +2255,8 @@ hakios_usb_gadget_quiesce(void)
 	for (int i = 0; i < 1000 && !os_atomic_cmpxchg(&busy, 0, 1, acquire); i++) {
 		delay(100);     /* the poll is mid-way; after 100 ms it is taken to be gone with its processor */
 	}
+	/* Drain existing log only: no new hold or console action while the other CPUs are stopped. */
+    p1522_hold_usb_quiescing=true;
 	hold_log_until = 0;
 	if (stage >= 5 && acm.config != 0) {
 		for (uint32_t ms = 0; ms < drain_ms; ms++) {

@@ -18,4 +18,17 @@ const handler=ufs.slice(ufs.indexOf('static void p1522_irq_handler('),ufs.indexO
 assert(!handler.includes('hc_read(')&&!handler.includes('hc_write('));
 for(const s of ['p1522_gl_timing_stride','p1522-gl-timing','p12711_hash_policy'])assert(gl.includes(s),s);
 assert(gpu.includes('HakiosMaliP1522Wake'));
-console.log('PASS P1522 source boundaries (not native or hardware qualification)');
+// The USB tick must never execute the long hold synchronously.
+const usb=read('drivers/usb/hakios.dwc3.c');
+const worker=usb.slice(usb.indexOf('p1522_hold_usb_worker(__unused'),usb.indexOf('/*\n * swipe [l|r|u|d|lr|ud]'));
+assert(worker.includes('kernel_thread_start(p1522_hold_usb_worker,NULL,&thread)'));
+assert((worker.match(/kernel_sysctlbyname\("kern\.hakios\.p1522_disp_hold"/g)||[]).length===1,'exactly one hold syscall in worker');
+assert(!worker.includes('pump_in(')&&!worker.includes('events();')&&!worker.includes('start_xfer('),'worker may not touch USB endpoint state');
+assert(worker.includes('__atomic_store_n(&p1522_hold_usb_state,2u,__ATOMIC_RELEASE)'));
+assert(worker.includes('__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)!=2u'));
+assert(worker.includes('completion ACK follows rollback'));
+for(const n of ['200005','200020','200060','134005','134020','134060'])assert(worker.includes('!strcmp(v,"'+n+'")'));
+assert(usb.indexOf('p1522_hold_usb_dispatch(arg))return;')<usb.indexOf('console_sysctl(arg);'));
+assert(usb.includes('p1522_hold_usb_complete();\n\t\tevents();\n\t\tpump_in();'));
+assert(usb.includes('p1522_hold_usb_quiescing=true;'));
+console.log('PASS P1522 source boundaries and USB hold worker separation (not native or hardware qualification)');
