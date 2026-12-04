@@ -259,6 +259,20 @@ static bool p152_disp_busy;
  * stage 1 claim, 2 initial checks, 3 gate, 4 stock/park/link, 5 pulse,
  * 6 restore. Never read display MMIO merely to diagnose an early refusal. */
 static unsigned p1521_disp_reason,p1521_disp_phase;
+/* Separate reviewed hold ladder; pulse qualifications remain per boot.
+ * The sysctl caller holds admission ownership, NOT acpm_lock while asleep. */
+static unsigned p1522_hold_request,p1522_hold_pending,p1522_hold_qual;
+static unsigned p1522_hold_samples,p1522_hold_elapsed,p1522_hold_last;
+static unsigned p1522_hold_bit(unsigned rate,unsigned ms){
+    unsigned shift=ms==5000?0:ms==20000?1:ms==60000?2:6;
+    if(shift==6 || (rate!=200000 && rate!=134000))return 0;
+    return 1u<<(shift+(rate==134000?3:0));
+}
+static bool p1522_hold_order(unsigned rate,unsigned ms){
+    unsigned bit=p1522_hold_bit(rate,ms);
+    return bit && p152_disp_qual==3 && !(p1522_hold_qual&bit) &&
+        (p1522_hold_qual&(bit-1))==bit-1;
+}
 enum { D21_OPT=1u, D21_TRANSPORT=2u, D21_OWNER=4u, D21_OFF=8u,
        D21_THERMAL=16u,D21_STOP=32u,D21_ORDER=64u,D21_GATE=128u,
        D21_DEMAND=256u,D21_TABLE=512u,D21_SNAPSHOT=1024u,D21_STOCK=2048u,
@@ -283,6 +297,7 @@ bool hakios_p152_disp_wake(void);
 bool hakios_p152_disp_wake(void){
     /* Called after OFF witness is revoked and before panel_lock or
      * adoption. Serialization also covers the close-vs-wake race. */
+    if(!hakios_p152_disp_exit())return false;
     lck_mtx_lock(&acpm_lock);
     bool ok=!p152_disp_fault && !p152_disp_busy;
     lck_mtx_unlock(&acpm_lock);return ok;
@@ -293,7 +308,10 @@ void hakios_p152_disp_review(void){
     if(p152_disp_pending && !p152_disp_fault && !p545_dvfs_uncertain &&
        !p545_disp_closed() && hakios_display_requested_on()==1 &&
        hakios_p152_review_epoch()==p152_disp_epoch){
-        p152_disp_qual|=p152_disp_pending==200000?1u:2u;
+        if(p1522_hold_pending){
+            p1522_hold_qual|=p1522_hold_bit(p152_disp_pending,p1522_hold_pending);
+            p1522_hold_pending=0;
+        }else p152_disp_qual|=p152_disp_pending==200000?1u:2u;
         p152_disp_pending=0;
     }
     lck_mtx_unlock(&acpm_lock);
@@ -311,7 +329,9 @@ static bool p152_disp_pulse_locked(unsigned want){
     if(!hakios_p148_guarded_off())reason|=D21_OFF;
     if(!hakios_p152_ready())reason|=D21_THERMAL;
     if(hakios_p1271463_thermal_stopped())reason|=D21_STOP;
-    if((want==134000 && !(p152_disp_qual&1u)) ||
+    if(p1522_hold_request){
+        if(!p1522_hold_order(want,p1522_hold_request))reason|=D21_ORDER;
+    }else if((want==134000 && !(p152_disp_qual&1u)) ||
        (want==200000 && (p152_disp_qual&1u)) ||
        (want==134000 && (p152_disp_qual&2u)))reason|=D21_ORDER;
     if(reason)return p1521_refuse(2,reason);
@@ -342,14 +362,34 @@ static bool p152_disp_pulse_locked(unsigned want){
             hakios_p152_ready() && p545_disp_set_locked(134000) && p545_disp_wait_rate(134000,false);
     }
     if(low){
-        p152_disp_seen=p545_disp_seen;delay(20000);
-        low=p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_rate_match(r.disp,want) && p545_disp_others_match(r);
+        p152_disp_seen=p545_disp_seen;
+        if(p1522_hold_request){
+            uint64_t start=mach_absolute_time(),until=deadline_us(p1522_hold_request*1000u);
+            p1522_hold_last=p1522_hold_request;p1522_hold_elapsed=p1522_hold_samples=0;
+            /* No ACPM mutex held during the dwell. The admission mutex
+             * and closed reader gate still exclude other display owners.
+             * Wake revokes guarded OFF then waits for bounded rollback. */
+            do{
+                lck_mtx_unlock(&acpm_lock);
+                delay_for_interval(50,NSEC_PER_MSEC);
+                lck_mtx_lock(&acpm_lock);
+                uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+                p1522_hold_elapsed=(unsigned)(ns/NSEC_PER_MSEC);
+                if(!hakios_p148_guarded_off() || p545_disp_demand() ||
+                   !hakios_p152_ready() || hakios_p1271463_thermal_stopped() ||
+                   !hakios_p152_disp_idle() || p545_dvfs_uncertain){low=false;break;}
+                low=p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_rate_match(r.disp,want) && p545_disp_others_match(r);
+                if(low)p1522_hold_samples++;
+            }while(low && mach_absolute_time()<until);
+        }else delay(20000);
+        low=low && p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_rate_match(r.disp,want) && p545_disp_others_match(r);
     }
     reason=(!low?D21_LOW:0u);
     if(!hakios_p148_guarded_off())reason|=D21_OFF;
     if(p545_disp_demand())reason|=D21_DEMAND;
     if(!hakios_p152_ready())reason|=D21_THERMAL;
     if(hakios_p1271463_thermal_stopped())reason|=D21_STOP;
+    if(p1522_hold_request && (p1522_hold_elapsed<p1522_hold_request || !p1522_hold_samples))reason|=D21_STOP;
     bool clean=!reason;
     /* Even an unacknowledged SET could have reached firmware. Never
      * reopen on uncertainty, even if a later snapshot looks stock. */
@@ -361,13 +401,13 @@ static bool p152_disp_pulse_locked(unsigned want){
     p545_disp_touched=false;
     if(!restored){
         __atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);
-        p152_disp_qual=p152_disp_pending=0;
+        p152_disp_qual=p152_disp_pending=p1522_hold_pending=p1522_hold_qual=0;
         p1521_disp_phase=6;p1521_disp_reason=D21_RESTORE;
         if(p545_dvfs_uncertain)p1521_disp_reason|=D21_TRANSPORT;
         __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return false;
     }
     p152_disp_restored=p545_disp_restored;p545_disp_open();
-    if(clean){p152_disp_pending=want;p152_disp_pulses++;}
+    if(clean){p152_disp_pending=want;if(p1522_hold_request)p1522_hold_pending=p1522_hold_request;else p152_disp_pulses++;}
     else p1521_refuse(5,reason);
     __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
     return true;
@@ -385,6 +425,30 @@ static int p152_disp_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a
     bool ok=p152_disp_pulse_locked((unsigned)v);
     lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return ok?0:EIO;
 }
+static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
+    if(v!=200005 && v!=200020 && v!=200060 && v!=134005 && v!=134020 && v!=134060)return EINVAL;
+    unsigned reason=0;
+    if(!hakios_p152_disp_claim(&reason)){
+        lck_mtx_lock(&acpm_lock);p152_disp_attempts++;p1521_refuse(1,reason);
+        lck_mtx_unlock(&acpm_lock);return 0;
+    }
+    lck_mtx_lock(&acpm_lock);
+    p1522_hold_request=ms;
+    bool ok=p152_disp_pulse_locked(rate);
+    p1522_hold_request=0;
+    lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return ok?0:EIO;
+}
+static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[260];lck_mtx_lock(&acpm_lock);
+    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0",
+        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault);
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_disp_hold_sysctl,"I","Ordered reviewed isolated DISP hold, encoded kHz plus seconds");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_disp_hold_stats,"A","Bounded isolated park hold evidence");
 static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[400];lck_mtx_lock(&acpm_lock);
     snprintf(out,sizeof(out),"version=2 attempts=%u pulses=%u refused=%u epoch=%u target=%u seen=%u restored=%u pending=%u qual=%u fault=%u active=%u transport_uncertain=%u persistent=0 refusal_phase=%u refusal_mask=%u",

@@ -73,6 +73,9 @@ bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 void HakiosMaliReap(void);
 void HakiosMaliP12711Stats(char *out, size_t size);
 void HakiosMaliP12712Backing(unsigned page,char *out,size_t size);
+void HakiosMaliP1522Wake(char *out,size_t size);
+unsigned hakios_p1522_gpu_window(void);
+int proc_selfpid(void);
 
 void HakiosMaliStart(void);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
@@ -242,6 +245,39 @@ struct mali_buffer {
 };
 
 static IOLock * gMaliLock;
+/* Existing lock, no extra job waits. Scope: successful enqueue chains
+ * within TMU-published requested-ON window; owner is unique per boot.
+ * Does not equate a submit chain with a hardware job descriptor. */
+static unsigned p1522_gpu_gen,p1522_gpu_dropped;
+static struct {unsigned owner,pid,fragment,other;} p1522_gpu_rows[16];
+static void p1522_gpu_note(unsigned owner,bool fragment){
+    unsigned gen=hakios_p1522_gpu_window();
+    if(!gen)return;
+    if(gen!=p1522_gpu_gen){
+        bzero(p1522_gpu_rows,sizeof(p1522_gpu_rows));p1522_gpu_dropped=0;p1522_gpu_gen=gen;
+    }
+    unsigned pid=(unsigned)proc_selfpid();
+    for(unsigned i=0;i<16;i++){
+        if(!p1522_gpu_rows[i].owner){
+            p1522_gpu_rows[i].owner=owner;p1522_gpu_rows[i].pid=pid;
+        }
+        if(p1522_gpu_rows[i].owner==owner && p1522_gpu_rows[i].pid==pid){
+            if(fragment)p1522_gpu_rows[i].fragment++;else p1522_gpu_rows[i].other++;
+            return;
+        }
+    }
+    p1522_gpu_dropped++;
+}
+void HakiosMaliP1522Wake(char *out,size_t size){
+    if(!gMaliLock){snprintf(out,size,"version=1 gen=0 dropped=0 rows=-");return;}
+    IOLockLock(gMaliLock);
+    size_t at=(size_t)snprintf(out,size,"version=1 gen=%u dropped=%u scope=enqueue_chains rows=",p1522_gpu_gen,p1522_gpu_dropped);
+    for(unsigned i=0;i<16 && p1522_gpu_rows[i].owner && at<size-1;i++){
+        at+=(size_t)snprintf(out+at,size-at,"%s%u:%u:%u:%u",i?",":"",
+            p1522_gpu_rows[i].owner,p1522_gpu_rows[i].pid,p1522_gpu_rows[i].fragment,p1522_gpu_rows[i].other);
+    }
+    IOLockUnlock(gMaliLock);
+}
 /* Rev11: the buffer stays in its original handle slot, and holds its
  * user-client alive, until the exact submitted sequence is safe. */
 static struct mali_buffer *p11_deferred;
@@ -952,7 +988,7 @@ HakiosMaliUserClient::submit(struct drm_panfrost_submit * request)
             return kIOReturnBadArgument;
         }
         seq=hakios_mali_enqueue_for(request->jc,request->requirements&PANFROST_JD_REQ_FS,fOwner);
-        if(seq)break;
+        if(seq){p1522_gpu_note(fOwner,(request->requirements&PANFROST_JD_REQ_FS)!=0);break;}
         IOLockUnlock(gMaliLock);
         hakios_mali_room();
         IOLockLock(gMaliLock);

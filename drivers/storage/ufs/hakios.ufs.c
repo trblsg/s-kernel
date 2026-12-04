@@ -77,6 +77,7 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
+#include <mach/memory_object_types.h>
 #include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <sys/buf.h>
@@ -1113,6 +1114,59 @@ ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
 	return error;
 }
 
+/* Sample the existing buffer's UPL, without pinning, mapping or submitting
+ * a direct PRDT. Size bounds precede page-list indexing. Physical eligibility
+ * is not a lifetime/coherency proof. Count only actual inspected bytes. */
+extern upl_size_t upl_get_size(upl_t upl);
+static uint64_t p1522_upl_seq;
+static struct {uint64_t samples,bytes,low,high,unknown,no_upl;} p1522_upl[2];
+static void p1522_upl_audit(buf_t bp,uint64_t len){
+    if((os_atomic_inc_orig(&p1522_upl_seq,relaxed)&15u)!=0)return;
+    unsigned w=(buf_flags(bp)&B_READ)?0:1;
+    os_atomic_inc(&p1522_upl[w].samples,relaxed);
+    /* At most 256 KiB per sampled buffer: prefix coverage explicitly reported. */
+    uint64_t n=MIN(len,256ull<<10),off=buf_uploffset(bp);
+    os_atomic_add(&p1522_upl[w].bytes,n,relaxed);
+    if(!n)return;
+    upl_t upl=(upl_t)buf_upl(bp);
+    if(!upl){
+        os_atomic_inc(&p1522_upl[w].no_upl,relaxed);
+        os_atomic_add(&p1522_upl[w].unknown,n,relaxed);return;
+    }
+    uint64_t size=upl_get_size(upl);
+    upl_page_info_t *pl=upl_get_internal_page_list(upl);
+    if(!pl || off>size || n>size-off || UPL_DEVICE_PAGE(pl)){
+        os_atomic_add(&p1522_upl[w].unknown,n,relaxed);return;
+    }
+    uint64_t low=0,high=0,unknown=0;
+    while(n){
+        uint64_t page=off/PAGE_SIZE,within=off%PAGE_SIZE,take=MIN(n,PAGE_SIZE-within);
+        if(!UPL_VALID_PAGE(pl,page))unknown+=take;
+        else{
+            uint64_t pa=((uint64_t)upl_phys_page(pl,(int)page)<<PAGE_SHIFT)+within;
+            if(pa>=0x80000000ull && pa<0x100000000ull && take<=0x100000000ull-pa)low+=take;
+            else if(pa>=0x100000000ull)high+=take;
+            else unknown+=take;
+        }
+        off+=take;n-=take;
+    }
+    os_atomic_add(&p1522_upl[w].low,low,relaxed);
+    os_atomic_add(&p1522_upl[w].high,high,relaxed);
+    os_atomic_add(&p1522_upl[w].unknown,unknown,relaxed);
+}
+static int p1522_ufs_dma_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[400];size_t at=0;
+    at+=(size_t)snprintf(out+at,sizeof(out)-at,"version=1 sample_stride=16 prefix_max=262144 direct=0 rows=");
+    for(unsigned i=0;i<2;i++){
+#define D22_U(x) (unsigned long long)os_atomic_load(&p1522_upl[i].x,relaxed)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%llu:%llu:%llu:%llu:%llu:%llu",i?",":"",
+            D22_U(samples),D22_U(bytes),D22_U(low),D22_U(high),D22_U(unknown),D22_U(no_upl));
+#undef D22_U
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_dma_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_ufs_dma_stats,"A","Read/write sampled UPL prefixes samples:bytes:low:high:unknown:no_upl; no direct DMA");
 static void
 ufs_data_strategy(buf_t bp)
 {
@@ -1127,6 +1181,7 @@ ufs_data_strategy(buf_t bp)
 		return;
 	}
 	len = MIN(len, size - offset);
+    p1522_upl_audit(bp,len);
 	/* HFS Plus's cluster I/O hands over pages with no kernel address yet: buf_map() gives them one */
 	if ((error = buf_map(bp, &mapped)) == 0) {
 		error = ufs_data_io(!(buf_flags(bp) & B_READ), offset, (uint8_t *)mapped, len);
@@ -1277,6 +1332,7 @@ ufs_strategy(buf_t bp)
 	if (offset + len > size) {
 		len = size - offset;
 	}
+    p1522_upl_audit(bp,len);
 	error = ufs_read(part, offset, (uint8_t *)buf_dataptr(bp), len);
 	buf_setresid(bp, (uint32_t)(buf_count(bp) - (error ? 0 : len)));
 	if (error) {

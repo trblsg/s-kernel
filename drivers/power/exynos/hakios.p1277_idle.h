@@ -32,6 +32,11 @@ static uint64_t p149_retry_quiet;
  * No hold/bypass, no change to I/O path, no thermal threshold changes. */
 static uint32_t p150_fast_opt,p150_fast_budget,p150_fast_count;
 static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
+/* First blocking fast admission conditions, sampled only in native-write
+ * stage5 backoff. Cumulative counters, not scheduler time. */
+static unsigned p1522_retry_mask,p1522_retry_guard,p1522_retry_checks,p1522_retry_resets;
+static unsigned p1522_retry_hist[12];
+static uint64_t p1522_retry_longest,p1522_retry_deadline,p1522_retry_gen;
 static unsigned p152_cpu_opt,p152_cpu_budget,p152_cpu_count;
 static uint64_t p152_cpu_quiet;
 static uint64_t p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[4];
@@ -716,17 +721,39 @@ static void p1277_auto_tick_locked(uint64_t now){
          * and a stable completion generation throughout the quiet window.
          * The previous lease was cleared only after measured stock restore.
          * Four per owner, separated by >=10s. Existing 3s admission follows. */
-        bool fast=p150_fast_opt && p150_fast_budget &&
-            p1277_auto_stage>=5 && p1277_auto_state==P77_READY &&
-            p1277_auto_last_reason==8 && p12710_last_subreason==1 &&
-            __atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED)==10u &&
-            !p1277_auto_fault && p1273_gate_idle() && p1277_l2_restored() &&
-            !p13_ufs_block_floor() && !hakios_p124_ufs_busy() &&
-            !hakios_p12713_ufs_untracked() &&
-            (!p150_fast_last || now-p150_fast_last>=p1274_ticks_ms(10000)) &&
-            clusters[0].sum_now+clusters[1].sum_now<150u &&
-            !p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+        unsigned mask=0,guard=0;
+        /* Preserve short circuit ordering: do not call the full guard on
+         * a rejected candidate merely to fill a diagnostic field. */
+        bool event=p1277_auto_stage>=5 && p1277_auto_last_reason==8 &&
+            p12710_last_subreason==1 &&
+            __atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED)==10u;
+        if(!p150_fast_opt || !p150_fast_budget)mask|=1u;
+        if(!event || p1277_auto_state!=P77_READY)mask|=2u;
+        if(p1277_auto_fault)mask|=4u;
+        if(!mask && !p1273_gate_idle())mask|=8u;
+        if(!mask && !p1277_l2_restored())mask|=16u;
+        if(!mask && p13_ufs_block_floor())mask|=32u;
+        if(!mask && hakios_p124_ufs_busy())mask|=64u;
+        if(!mask && hakios_p12713_ufs_untracked())mask|=128u;
+        if(!mask && p150_fast_last && now-p150_fast_last<p1274_ticks_ms(10000))mask|=256u;
+        if(!mask && clusters[0].sum_now+clusters[1].sum_now>=150u)mask|=512u;
+        if(!mask){
+            guard=p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+            if(guard)mask|=1024u;
+        }
+        bool fast=!mask;
         uint64_t io_gen=hakios_p150_ufs_generation();
+        if(event){
+            p1522_retry_checks++;p1522_retry_deadline=p12710_backoff_until;p1522_retry_gen=io_gen;
+            if(fast && p150_fast_io_gen==io_gen && p150_fast_quiet && now>=p150_fast_quiet && now-p150_fast_quiet>p1522_retry_longest)
+                p1522_retry_longest=now-p150_fast_quiet;
+            if(p150_fast_quiet && (!fast || p150_fast_io_gen!=io_gen)){
+                p1522_retry_resets++;
+                if(fast)mask|=2048u;
+            }
+            p1522_retry_mask=mask;p1522_retry_guard=guard;
+            for(unsigned i=0;i<12;i++)if(mask&(1u<<i))p1522_retry_hist[i]++;
+        }
         if(!fast)p150_fast_quiet=0;
         else if(!p150_fast_quiet || p150_fast_io_gen!=io_gen){
             p150_fast_quiet=now;p150_fast_io_gen=io_gen;
@@ -1042,6 +1069,17 @@ static int p152_cpu_retry_stats(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_stats,"A","CPU-only stage5 early retry evidence");
+static int p1522_retry_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t ns=0;absolutetime_to_nanoseconds(p1522_retry_longest,&ns);
+    char out[440];
+    snprintf(out,sizeof(out),"version=1 checks=%u mask=%u guard=%u resets=%u longest_observed_ms=%llu deadline_ticks=%llu io_gen=%llu hist=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+        p1522_retry_checks,p1522_retry_mask,p1522_retry_guard,p1522_retry_resets,(unsigned long long)(ns/NSEC_PER_MSEC),
+        (unsigned long long)p1522_retry_deadline,(unsigned long long)p1522_retry_gen,
+        p1522_retry_hist[0],p1522_retry_hist[1],p1522_retry_hist[2],p1522_retry_hist[3],p1522_retry_hist[4],p1522_retry_hist[5],p1522_retry_hist[6],p1522_retry_hist[7],p1522_retry_hist[8],p1522_retry_hist[9],p1522_retry_hist[10],p1522_retry_hist[11]);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_retry_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_retry_stats,"A","Native-write fast re-admission first blocking guard and quiet resets");
 static int p150_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     uint64_t t[]={p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[0],p150_zone_ticks[1],p150_zone_ticks[2],p150_zone_ticks[3]};

@@ -8,6 +8,8 @@ enum {P9_SHARE_OK,P9_SHARE_DISABLED,P9_INVERT,P9_ALPHA,P9_FORMAT,P9_PLANE,P9_DIM
 struct s9_p1279_gl {
     uint64_t first,last,wall,max_wall,attach,zero_wall,zero_hash_bytes,zero_hash_us;
     uint64_t hash_bytes,hash_us,frame_hash_bytes,frame_hash_us,cpu,paired_wall;
+    uint64_t p1522_timed_bytes;
+    uint32_t p1522_hash_n,p1522_timed_n;
     uint64_t share_bytes[P9_SHARE_REASONS],share_us[P9_SHARE_REASONS];
     uint64_t upload_bytes,lock_us,convert_us,teximage_us;
     uint64_t p13_draw,p13_present,p13_sync,p13_copy,p13_stage_wall,p13_first_us,p13_refill_us;

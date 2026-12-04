@@ -52,6 +52,12 @@ static bool p545_disp_wait_rate(unsigned want,bool stock){
     if(stock)p545_disp_restored=rate;else p545_disp_seen=rate;
     return true;
 }
+#define NSEC_PER_MSEC 1000000ull
+static uint64_t fake_ticks;
+static uint64_t mach_absolute_time(void){return fake_ticks;}
+static uint64_t deadline_us(unsigned us){return fake_ticks+(uint64_t)us*1000u;}
+static void absolutetime_to_nanoseconds(uint64_t ticks,uint64_t *ns){*ns=ticks;}
+static void delay_for_interval(unsigned n,uint64_t units){assert(acpm_lock==0);fake_ticks+=n*units;if(late_demand){demand=true;display=1;}}
 static void delay(unsigned us){assert(us==20000);if(late_demand){demand=true;display=1;}}
 static void reset(void){
     bus_max=display=review_epoch=sets=0;epoch=1;rate=400000;
@@ -60,6 +66,8 @@ static void reset(void){
     p545_dvfs_uncertain=p545_disp_active=p545_disp_touched=closed=demand=thermal=fail_lower=fail_restore=late_demand=uncertain_lower=false;
     p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
     p152_disp_busy=false;
+    p1522_hold_request=p1522_hold_pending=p1522_hold_qual=p1522_hold_samples=p1522_hold_elapsed=p1522_hold_last=0;
+    fake_ticks=0;
 }
 `;
 const main=String.raw`
@@ -81,7 +89,18 @@ int main(void){
     reset();late_demand=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
     reset();fail_lower=uncertain_lower=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
     reset();fail_restore=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
-    puts("Rev15.2 actual park pulse, ordered visual qualification and rollback fence PASS");
+    reset();p152_disp_qual=3;p1522_hold_request=20000;
+    assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed&&p1521_disp_reason==D21_ORDER);
+    p1522_hold_request=5000;lck_mtx_lock(&acpm_lock);
+    assert(p152_disp_pulse_locked(200000)&&sets==2&&!closed&&p1522_hold_pending==5000&&p1522_hold_samples==100&&p1522_hold_elapsed==5000);
+    lck_mtx_unlock(&acpm_lock);display=1;review_epoch=1;hakios_p152_disp_review();assert(p1522_hold_qual==1&&!p1522_hold_pending);
+    display=0;epoch=2;p1522_hold_request=20000;lck_mtx_lock(&acpm_lock);
+    assert(p152_disp_pulse_locked(200000)&&sets==4&&!closed&&p1522_hold_pending==20000);
+    lck_mtx_unlock(&acpm_lock);display=1;review_epoch=2;hakios_p152_disp_review();assert(p1522_hold_qual==3);
+    display=0;epoch=3;p1522_hold_request=60000;late_demand=true;lck_mtx_lock(&acpm_lock);
+    assert(p152_disp_pulse_locked(200000)&&sets==6&&!closed&&!p1522_hold_pending&&p1522_hold_qual==3&&p1522_hold_elapsed==50);
+    lck_mtx_unlock(&acpm_lock);
+    puts("Rev15.2.2 actual park pulse/hold ladder, early wake, ordered visual qualification and rollback fence PASS");
 }
 `;
 assert(process.argv.length===3);

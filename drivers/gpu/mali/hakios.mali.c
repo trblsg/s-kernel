@@ -3800,6 +3800,11 @@ static int p12714_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12714_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12714_gpu_stats,"A","Rev14 GPU thermal policy witness");
+extern void HakiosMaliP1522Wake(char *out,size_t size);
+static int p1522_gpu_wake_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[800];HakiosMaliP1522Wake(out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gpu_wake_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_gpu_wake_stats,"A","Wake window queued chains owner:submitterPID:fragment:other");
 static int p12711_hash_policy_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p11_hash_policy,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);

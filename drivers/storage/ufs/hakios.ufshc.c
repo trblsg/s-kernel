@@ -508,6 +508,8 @@ static uint32_t hc_is_in, hc_cnr_in, hc_iacr_in; /* IS, UTRLCNR, UTRIACR when th
 static uint64_t hc_requests, hc_errors, hc_bytes, hc_wait_us, hc_refused, hc_most_in_flight, hc_proofs;
 static uint64_t hc_switch_in_count, hc_switch_out_count;
 static uint32_t hc_in_flight;
+static unsigned p1522_irq_spin;
+static void p1522_irq_mask(void);
 /* where the time goes: doorbell reads while waiting, waits for a free slot, taking hc_lock, how many in flight */
 static uint64_t hc_polls, hc_slot_waits, hc_slot_wait_ticks, hc_lock_ticks, hc_flight_hist[6];
 /* own mode */
@@ -1306,8 +1308,10 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 {
 	const struct ufshc_soc *soc = hc_soc;
 	uint32_t n = 0, back[8], entries = (bytes + soc->prd_max - 1) / soc->prd_max;
+    uint32_t dw0=c->dw0;
+    if(hc_mode==HC_OWN && __atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE))dw0|=1u<<24;
 
-	if (!ufshc_permitted(c->upiu, c->dw0)) {
+	if (!ufshc_permitted(c->upiu, dw0)) {
 		return EPERM;
 	}
 	if (bytes > s->data_size || soc->prdt_offset + entries * soc->prd_entry > hc_ucd_size) {
@@ -1331,7 +1335,7 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 			prd[w] = 0;                     /* (Exynos: the encryption's IVs and keys, unused) */
 		}
 	}
-	s->utrd[0] = c->dw0;
+	s->utrd[0] = dw0;
 	s->utrd[1] = 0;
 	s->utrd[2] = OCS_INVALID;
 	s->utrd[3] = 0;
@@ -1348,7 +1352,7 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 	for (int i = 0; i < 8; i++) {
 		back[i] = s->ucd[i];
 	}
-	if (memcmp(back, c->upiu, sizeof(back)) != 0 || s->utrd[0] != c->dw0 ||
+	if (memcmp(back, c->upiu, sizeof(back)) != 0 || s->utrd[0] != dw0 ||
 	    !ufshc_permitted((const uint8_t *)back, s->utrd[0])) {
 		hc_say("ufs: native: slot %u does not hold what was put in it: not rung\n", s->number);
 		hc_refused++;
@@ -1457,6 +1461,7 @@ hc_off(void)
 {
 	hc_dead = true;
 	lck_mtx_lock(&hc_lock);
+    p1522_irq_mask();
 	wakeup(&hc_free);
 	/* those who sleep on a slot's answer look at hc_dead now, not after their own 1 s tick */
 	for (uint32_t i = 0; i < SLOTS; i++) {
@@ -1475,6 +1480,67 @@ hc_off(void)
  */
 static void hc_stuck(struct hc_slot *s);
 static uint32_t hc_spin_us = 2000;              /* boot-arg ufs_native_spin */
+/* S9 BSP DT ufs@286392320 interrupts=<0 242 0>, SPI+32.
+ * Level completion status; no aggregation, no IRQ-side HC MMIO.
+ * Polling remains the authority and the default. */
+#define P1522_UFS_INTID (242u+32u)
+extern kern_return_t gic_v3_spi_attach(uint32_t,bool,void (*)(void *,uint32_t),void *);
+extern void gic_v3_spi_mask(uint32_t);
+extern void gic_v3_spi_unmask(uint32_t);
+extern void gic_v3_spi_detach(uint32_t);
+static bool p1522_irq_attached;
+static uint64_t p1522_irq_gen,p1522_irq_waits,p1522_irq_timeouts;
+static void p1522_irq_handler(__unused void *ctx,uint32_t intid){
+    gic_v3_spi_mask(intid);
+    if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
+        __atomic_add_fetch(&p1522_irq_gen,1,__ATOMIC_RELEASE);
+        thread_wakeup((event_t)&p1522_irq_gen);
+    }
+}
+/* Only with no requests in flight, or final quiesce. */
+static void p1522_irq_mask(void){
+    if(!p1522_irq_attached)return;
+    __atomic_store_n(&p1522_irq_spin,0,__ATOMIC_RELEASE);
+    gic_v3_spi_mask(P1522_UFS_INTID);
+    hc_write(UFSHC_IE,0);
+}
+static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=50 && v!=100 && v!=250)return EINVAL;
+    /* Slot zero control commands do not contribute to hc_in_flight. */
+    if(!lck_mtx_try_lock(&hc_ctl_lock))return EBUSY;
+    lck_mtx_lock(&hc_lock);
+    if(!hc_usable || hc_mode!=HC_OWN || !hc_in || hc_closed || hc_dead || hc_step!=5 ||
+       hc_soc->pa!=0x11120000ULL || hc_in_flight || hc_read(UFSHC_UTRLDBR) ||
+       hc_read(UFSHC_UTRLBA)!=hc_list_lo || hc_read(UFSHC_UTRLBAU)!=hc_list_hi ||
+       (hc_read(UFSHC_UTRIACR)&(1u<<31)) ||
+       hc_read(UFSHC_IE)!=(p1522_irq_spin?IS_UTRCS:0)){
+        lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return EBUSY;
+    }
+    if(!v){
+        p1522_irq_mask();
+        if(p1522_irq_attached){gic_v3_spi_detach(P1522_UFS_INTID);p1522_irq_attached=false;}
+    }else{
+        if(!p1522_irq_attached){
+            if(gic_v3_spi_attach(P1522_UFS_INTID,false,p1522_irq_handler,NULL)!=KERN_SUCCESS){
+                lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return ENOTSUP;
+            }
+            p1522_irq_attached=true;
+        }
+        hc_write(UFSHC_IS,IS_UTRCS);
+        __atomic_store_n(&p1522_irq_spin,(unsigned)v,__ATOMIC_RELEASE);
+        hc_write(UFSHC_IE,IS_UTRCS);
+        if(hc_read(UFSHC_IE)!=IS_UTRCS){
+            p1522_irq_mask();gic_v3_spi_detach(P1522_UFS_INTID);p1522_irq_attached=false;
+            lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return EIO;
+        }
+        gic_v3_spi_unmask(P1522_UFS_INTID);
+    }
+    lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_irq,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_irq_ctl,"I","S9 isolated hybrid IRQ spin 50/100/250us or zero polling");
 /*
  * The S9's slot buffers: every byte of a read is copied out of one, since the controller reaches only below 4 GB and XNU's
  * RAM is above it. Write-combined memory is not cached, so that copy reads it a load at a time; cached, it streams, and
@@ -1653,10 +1719,12 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 	uint32_t bit = 1u << s->number, ocs;
 	bool slept = false;
 	int by;
+    unsigned irq_spin=__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
+    unsigned spin_us=irq_spin?irq_spin:hc_spin_us;
 
 	for (;;) {
         phase=mach_absolute_time();
-		while ((by = hc_done_sign(s)) == 0 && hc_us_since(started) < hc_spin_us) {
+		while ((by = hc_done_sign(s)) == 0 && hc_us_since(started) < spin_us) {
 			polls++;
 			__builtin_arm_yield();
 		}
@@ -1669,6 +1737,8 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			}
 			lck_mtx_lock(&hc_lock);
 			ok = hc_finish(s, by - 1);
+            if(ok && __atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE) && !hc_dead && !hc_closed)
+                gic_v3_spi_unmask(P1522_UFS_INTID);
 			lck_mtx_unlock(&hc_lock);
 			if (ok) {
 				break;
@@ -1704,7 +1774,15 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			os_atomic_inc(&hc_sleeps, relaxed);
 		}
         phase=mach_absolute_time();
-		IOSleep(1);
+        if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
+            uint64_t gen=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE),deadline;
+            clock_interval_to_deadline(1000,NSEC_PER_USEC,&deadline);
+            assert_wait_deadline((event_t)&p1522_irq_gen,THREAD_UNINT,deadline);
+            if(hc_dead || hc_closed || gen!=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE) ||
+               (!by && hc_done_sign(s)))clear_wait(current_thread(),THREAD_AWAKENED);
+            os_atomic_inc(&p1522_irq_waits,relaxed);
+            if(thread_block(THREAD_CONTINUE_NULL)==THREAD_TIMED_OUT)os_atomic_inc(&p1522_irq_timeouts,relaxed);
+        }else IOSleep(1);
         sleep+=mach_absolute_time()-phase;sleep_n++;
 		polls++;
 	}
@@ -2839,6 +2917,16 @@ static int p152_ufs_latency_stats(__unused struct sysctl_oid *o,__unused void *a
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_ufs_latency_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_ufs_latency_stats,"A","Elapsed UFS phase sums; not CPU or NAND time");
+static int p1522_ufs_irq_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[280];lck_mtx_lock(&hc_lock);
+    snprintf(out,sizeof(out),"version=1 spin_us=%u attached=%u intid=274 aggr=0 irq=%llu waits=%llu deadline_wakes=%llu prdt_entry=%u prdt_max=%u dma32=%u",
+        __atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE),p1522_irq_attached,
+        (unsigned long long)__atomic_load_n(&p1522_irq_gen,__ATOMIC_RELAXED),
+        (unsigned long long)os_atomic_load(&p1522_irq_waits,relaxed),(unsigned long long)os_atomic_load(&p1522_irq_timeouts,relaxed),
+        hc_soc?hc_soc->prd_entry:0,hc_soc?hc_soc->prd_max:0,hc_soc?hc_soc->dma32:0);
+    lck_mtx_unlock(&hc_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_irq_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_ufs_irq_stats,"A","Optional IRQ witness and runtime PRDT layout");
 static int p1521_ufs_cpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[550];size_t off=0;
     off+=(size_t)snprintf(out+off,sizeof(out)-off,"version=1 period_ms=60000 sample_stride=16 scope=hc_wait_entry_to_completion_observation rows=");
@@ -4106,6 +4194,7 @@ hc_quiesce(void)
 		return;
 	}
 	hc_closed = true;
+    p1522_irq_mask(); /* no detach/lock after other processors stopped */
 	__asm__ volatile ("dsb sy" ::: "memory");
 	hc_say_late("ufs: native: at the end: entered with doorbell %08x, %u requests of this kernel's in flight, its list %s\n",
 	    hc_read(UFSHC_UTRLDBR), hc_in_flight, hc_in ? "in" : "out");

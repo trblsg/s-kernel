@@ -93,6 +93,9 @@ static struct {unsigned n,valid,peak_big,peak_lit,peak_gpu;} p1521_boot[6];
 static uint64_t p1521_wake_at;
 static unsigned p1521_wake_gen,p1521_wake_n,p1521_wake_last_off;
 static uint64_t p1521_wake_rows[16];
+static unsigned p1522_gpu_window;
+unsigned hakios_p1522_gpu_window(void);
+unsigned hakios_p1522_gpu_window(void){return __atomic_load_n(&p1522_gpu_window,__ATOMIC_ACQUIRE);}
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
 static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
@@ -106,8 +109,8 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         if(valid)__atomic_fetch_add(&p1521_boot[i].valid,1,__ATOMIC_RELAXED);
         __atomic_fetch_add(&p1521_boot[i].n,1,__ATOMIC_RELEASE);
     }
-    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;return;}
-    if(hakios_display_requested_on()!=1)return;
+    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);return;}
+    if(hakios_display_requested_on()!=1){__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);return;}
     if(p1521_wake_last_off){
         p1521_wake_last_off=0;
         __atomic_store_n(&p1521_wake_n,0,__ATOMIC_RELEASE);
@@ -116,6 +119,8 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
     }
     uint64_t at=__atomic_load_n(&p1521_wake_at,__ATOMIC_RELAXED);
     unsigned n=__atomic_load_n(&p1521_wake_n,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1522_gpu_window,at && ms>=at && ms-at<16000?
+        __atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED):0,__ATOMIC_RELEASE);
     if(at && ms>=at && ms-at<16000 && n<16){
         /* Quantize to whole degrees; 255 denotes invalid. Upper 16 bits
          * store elapsed ms, not inferred time of actual panel wake. */
@@ -213,6 +218,17 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     __atomic_store_n(&p14_at,now,__ATOMIC_RELEASE);
     return p14_heat.stop_reason;
 }
+static unsigned p1522_gl_stride=1;
+static int p1522_gl_timing_stride(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p1522_gl_stride,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=1 && v!=16 && v!=256)return EINVAL;
+    __atomic_store_n(&p1522_gl_stride,(unsigned)v,__ATOMIC_RELEASE);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_gl_timing_stride,"I","EAGL diagnostic-only hash timing sample stride");
+static int p1522_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1522;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_revision,"I","Rev15.2.2 isolated holds and qualification identity");
 static int p1521_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1521;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_revision,"I","Rev15.2.1 diagnostic and deferred pilot identity");
 static int p1521_boot_heat(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){

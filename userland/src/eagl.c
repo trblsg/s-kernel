@@ -366,6 +366,7 @@ struct eagl {
     struct s9_p1279_gl p1279;
     uint64_t p11_poll_us;
     unsigned p11_mode,p12_epoch;
+    unsigned p1522_hash_stride,p1522_hash_serial;
     GLenum p12_saved_error;
     uint64_t p1279_delete_seen,p1279_cpu_wall_start,p1279_cpu_thread;
     bool p1279_sample;
@@ -830,6 +831,12 @@ static void p11_policy_poll(struct eagl *e){
     bool retired=__atomic_load_n(&p11_sampling_retired,__ATOMIC_ACQUIRE)!=0;
     if(!(retired && e->p11_mode==2) && e->p11_poll_us && now>=e->p11_poll_us && now-e->p11_poll_us<250000u)return;
     e->p11_poll_us=now;
+    /* Timing only: never sample the freshness decision, fence deadlines,
+     * generation checks, or actual byte comparisons. */
+    int stride=1;size_t sn=sizeof(stride);
+    if(sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)!=0 ||
+       sn!=sizeof(stride) || (stride!=1 && stride!=16 && stride!=256))stride=1;
+    e->p1522_hash_stride=(unsigned)stride;
     int mode=0;size_t n=sizeof(mode);
     if(sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)!=0 ||
        n!=sizeof(mode) || mode<0 || mode>2)mode=0;
@@ -1324,7 +1331,10 @@ surface_changed(struct eagl *e, struct image *image)
 	    (e->p122_mode_seen==3?s9_gl_diag_sample16_rotating(&e->diag.hash_serial):s9_gl_diag_sample16(&e->diag.hash_serial));
 	bool p611_sample = __atomic_load_n(&p611_mode_cached,__ATOMIC_RELAXED) &&
 	    s9_gl_diag_sample16(&e->p611_hash_serial);
-	uint64_t hash_began = (hash_sample || p611_sample || p1279_gl_on) ? now_us() : 0;
+    unsigned stride=e->p1522_hash_stride?e->p1522_hash_stride:1u;
+    bool p1522_timed=hash_sample || p611_sample ||
+        (p1279_gl_on && (e->p1522_hash_serial++%stride)==0);
+	uint64_t hash_began = p1522_timed ? now_us() : 0;
     uint32_t p10_seed_before=p1279_gl_on?IOSurfaceGetSeed(surface):0;
     size_t hash_bytes=hash4?size:size&~(size_t)7;
 	if (hash4) {
@@ -1370,7 +1380,7 @@ surface_changed(struct eagl *e, struct image *image)
 			sum ^= sum >> 29;
 		}
 	}
-	uint64_t elapsed_hash_us = (hash_sample || p611_sample || p1279_gl_on) ? now_us()-hash_began : 0;
+	uint64_t elapsed_hash_us = p1522_timed ? now_us()-hash_began : 0;
     if(p12_candidate){
         bool same=sum==image->sum && !p0_force_dirty && !image->p12710_baseline_stale &&
             IOSurfaceGetSeed(surface)==p12_seed && p12_seed==image->seed;
@@ -1384,6 +1394,8 @@ surface_changed(struct eagl *e, struct image *image)
         if(!same)s9_p11_reset(&image->p11_history);
     }
     if(p1279_gl_on){
+        e->p1279.p1522_hash_n++;
+        if(p1522_timed){e->p1279.p1522_timed_n++;e->p1279.p1522_timed_bytes+=hash_bytes;}
         s9_p1279_hash(&e->p1279,hash_bytes,elapsed_hash_us,sum==image->sum && !p0_force_dirty);
         image->p12710_hash_bytes+=hash_bytes;image->p12710_hash_us+=elapsed_hash_us;image->p12710_hash_n++;
         unsigned group;
@@ -2579,6 +2591,9 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
                     p->zero_frames,(unsigned long long)p->zero_wall,(unsigned long long)p->zero_hash_bytes,(unsigned long long)p->zero_hash_us,
                     (unsigned long long)p->hash_bytes,(unsigned long long)p->hash_us,p->hash_same,p->hash_dirty,
                     p->cpu_n,(unsigned long long)p->cpu,(unsigned long long)p->paired_wall);
+                say("p1522-gl-timing: ctx=%p last_stride=%u hashes=%u timed=%u timed_bytes=%llu timed_us=%llu scope=observed_not_scaled\n",
+                    (void*)e,e->p1522_hash_stride?e->p1522_hash_stride:1u,p->p1522_hash_n,p->p1522_timed_n,
+                    (unsigned long long)p->p1522_timed_bytes,(unsigned long long)p->hash_us);
                 say("p12713-gl-stage: ctx=%p n=%u invalid=%u wall_us=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu first_upload_n=%u first_upload_us=%llu refill_n=%u refill_us=%llu nested_upload=1\n",
                     (void*)e,p->p13_stage_n,p->p13_stage_invalid,(unsigned long long)p->p13_stage_wall,(unsigned long long)p->p13_draw,
                     (unsigned long long)p->p13_present,(unsigned long long)p->p13_sync,(unsigned long long)p->p13_copy,
