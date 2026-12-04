@@ -167,7 +167,7 @@ static void reset(void){
     p1277_auto_quiet=p1277_auto_started=p1277_auto_sample_at=p1277_auto_restore_until=0;
     p1277_auto_table_ok=p1277_auto_stage_pass=p1277_auto_was_active=false;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
-    p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;
+    p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;
     p152_cpu_opt=p152_cpu_budget=p152_cpu_count=0;p152_cpu_quiet=0;
     hakios_p12712_last_ufs_state=0;
     p1279_auto_pending=false;p1277_auto_enabled=1;p1277_auto_lease=hakios_p127_lease=0;
@@ -235,6 +235,16 @@ int main(void){
     hakios_p12712_last_ufs_state=10;temperature=68000;
     advance(2000);assert(!p150_fast_count && !hakios_p127_lease);temperature=61000;
     puts("Rev15 UFS short retry: generation reset, full admission, mixed/read/hot refusal PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=1;
+    hakios_p12712_last_ufs_state=10;p150_fast_opt=1;p150_fast_budget=4;
+    p1523_ufs_quiet_ms=750;p12710_backoff(tick);
+    advance(1);advance(749);assert(!p150_fast_count && !hakios_p127_lease);
+    fake_ufs_gen++;advance(1);advance(749);assert(!p150_fast_count && !hakios_p127_lease);
+    advance(1);assert(p150_fast_count==1 && p150_fast_budget==3 && !hakios_p127_lease);
+    advance(2999);assert(!hakios_p127_lease);
+    advance(1);assert(p1277_auto_state==P77_ACTIVE && hakios_p127_mode()==65);
+    puts("Rev15.2.3 UFS 750ms candidate retains generation reset and full admission PASS (mock)");
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1277_auto_last_reason=8;p12710_last_subreason=2;
     p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);

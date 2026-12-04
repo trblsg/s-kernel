@@ -186,6 +186,17 @@ extern struct p142_run hakios_p127142_runs[8][P142_RING];
 extern uint64_t hakios_p127142_head[8],hakios_p127142_frozen;
 extern uint64_t hakios_p127143_nested[8];
 bool hakios_p127142_recording(void);
+/* Rev15.2.3 bounded completed-runtime attribution, separate from OFF lease. */
+#define P1523_CPU_SLOTS 32u
+struct p1523_cpu_row {uint64_t tid,task,ticks;uint32_t pid;};
+struct p1523_cpu_bank {
+    uint32_t seq,gen;
+    uint64_t dropped,total;
+    struct p1523_cpu_row rows[P1523_CPU_SLOTS];
+};
+extern struct p1523_cpu_bank hakios_p1523_cpu_banks[8];
+extern uint64_t hakios_p1523_cpu_start,hakios_p1523_cpu_until;
+extern uint32_t hakios_p1523_cpu_gen;
 void hakios_p1273_recount(void *thread,void *task,uint64_t end,uint64_t ticks,bool from_user,bool switched);
 bool hakios_p1273_trace_read_begin(void);
 void hakios_p1273_identity(uint64_t *tid,uint64_t *task,uint32_t *pid);

@@ -1402,6 +1402,7 @@ static unsigned p1522_hold_usb_state; /* 0 idle, 1 executing, 2 completed */
 static int32_t p1522_hold_usb_value;
 static int p1522_hold_usb_error;
 static bool p1522_hold_usb_quiescing;
+static uint64_t p1523_hold_usb_progress;
 static void
 p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
 {
@@ -1412,7 +1413,17 @@ p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
 static void
 p1522_hold_usb_complete(void)
 {
-    if(__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)!=2u)return;
+    unsigned state=__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE);
+    if(state==1u){
+        uint64_t now=mach_absolute_time(),ns=0;
+        absolutetime_to_nanoseconds(now-p1523_hold_usb_progress,&ns);
+        if(ns>=2ull*NSEC_PER_SEC){
+            p1523_hold_usb_progress=now;
+            con("usb: p1523 hold worker running value=%d; transport live, not clock proof\n",p1522_hold_usb_value);
+        }
+        return;
+    }
+    if(state!=2u)return;
     int32_t value=p1522_hold_usb_value;
     int error=p1522_hold_usb_error;
     __atomic_store_n(&p1522_hold_usb_state,0u,__ATOMIC_RELEASE);
@@ -1441,6 +1452,7 @@ p1522_hold_usb_dispatch(const char *arg)
         con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
     }
     p1522_hold_usb_value=value;
+    p1523_hold_usb_progress=mach_absolute_time();
     __atomic_store_n(&p1522_hold_usb_state,1u,__ATOMIC_RELEASE);
     thread_t thread;
     if(kernel_thread_start(p1522_hold_usb_worker,NULL,&thread)!=KERN_SUCCESS){

@@ -20,6 +20,7 @@
 #include "hakios.p12714_policy.h"
 #include "hakios.p152_policy.h"
 #include <kern/clock.h>
+#include <kern/hakios_p125.h>
 
 SYSCTL_DECL(_kern_hakios);
 
@@ -109,15 +110,24 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         if(valid)__atomic_fetch_add(&p1521_boot[i].valid,1,__ATOMIC_RELAXED);
         __atomic_fetch_add(&p1521_boot[i].n,1,__ATOMIC_RELEASE);
     }
-    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);return;}
-    if(hakios_display_requested_on()!=1){__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);return;}
+    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
+    if(hakios_display_requested_on()!=1){__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
     if(p1521_wake_last_off){
         p1521_wake_last_off=0;
         __atomic_store_n(&p1521_wake_n,0,__ATOMIC_RELEASE);
         __atomic_fetch_add(&p1521_wake_gen,1,__ATOMIC_ACQ_REL);
         __atomic_store_n(&p1521_wake_at,ms,__ATOMIC_RELEASE);
+        /* Publish one fixed 16s completed-recount window. No scheduling
+         * policy, no OFF lease and no USB-driven tracing. */
+        uint64_t start=mach_absolute_time(),span=0;
+        nanoseconds_to_absolutetime(16ull*NSEC_PER_SEC,&span);
+        __atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1523_cpu_start,start,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1523_cpu_until,start+span,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1523_cpu_gen,__atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED),__ATOMIC_RELEASE);
     }
     uint64_t at=__atomic_load_n(&p1521_wake_at,__ATOMIC_RELAXED);
+    if(at && ms>=at && ms-at>=18000)__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);
     unsigned n=__atomic_load_n(&p1521_wake_n,__ATOMIC_RELAXED);
     __atomic_store_n(&p1522_gpu_window,at && ms>=at && ms-at<16000?
         __atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED):0,__ATOMIC_RELEASE);
@@ -227,6 +237,51 @@ static int p1522_gl_timing_stride(__unused struct sysctl_oid *o,__unused void *a
     __atomic_store_n(&p1522_gl_stride,(unsigned)v,__ATOMIC_RELEASE);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_gl_timing_stride,"I","EAGL diagnostic-only hash timing sample stride");
+/* Each CPU is a bounded table, not a full scheduler trace. Snapshot only
+ * stable rows; report unrepresented ticks and partial capture separately. */
+static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,int cpu,struct sysctl_req *req){
+    if(cpu<0 || cpu>=8)return EINVAL;
+    struct p1523_cpu_bank *b=&hakios_p1523_cpu_banks[cpu];
+    unsigned gen=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
+    struct p1523_cpu_row top[4]={{0}};
+    uint64_t total=0,dropped=0,retained=0;
+    unsigned seq=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST);
+    bool valid=gen && !(seq&1u) && __atomic_load_n(&b->gen,__ATOMIC_RELAXED)==gen;
+    if(valid){
+        total=__atomic_load_n(&b->total,__ATOMIC_RELAXED);
+        dropped=__atomic_load_n(&b->dropped,__ATOMIC_RELAXED);
+        for(unsigned i=0;i<P1523_CPU_SLOTS;i++){
+            struct p1523_cpu_row *r=&b->rows[i],v;
+            v.tid=__atomic_load_n(&r->tid,__ATOMIC_RELAXED);
+            v.task=__atomic_load_n(&r->task,__ATOMIC_RELAXED);
+            v.pid=__atomic_load_n(&r->pid,__ATOMIC_RELAXED);
+            v.ticks=__atomic_load_n(&r->ticks,__ATOMIC_RELAXED);
+            if(!v.tid || !v.ticks)continue;
+            for(unsigned j=0;j<4;j++)if(v.ticks>top[j].ticks){
+                struct p1523_cpu_row swap=top[j];top[j]=v;v=swap;
+            }
+        }
+        valid=seq==__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) &&
+              gen==__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
+    }
+    char out[480];
+    if(!valid){snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=0 rows=-",cpu,gen);return SYSCTL_OUT(req,out,strlen(out)+1);}
+    for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
+    if(dropped>total || retained>total-dropped)return EAGAIN;
+    uint64_t until=__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
+    size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 deadline_reached=%u total_ticks=%llu dropped_ticks=%llu omitted_ticks=%llu rows=",
+        cpu,gen,(unsigned)(until && mach_absolute_time()>=until),(unsigned long long)total,(unsigned long long)dropped,(unsigned long long)(total-dropped-retained));
+    for(unsigned i=0;i<4 && top[i].tid;i++)at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%u:%llu:%llu:%llu",i?",":"",
+        top[i].pid,(unsigned long long)top[i].tid,(unsigned long long)top[i].task,(unsigned long long)top[i].ticks);
+    if(!top[0].tid)snprintf(out+at,sizeof(out)-at,"-");
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P23_CPU_NODE(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_cpu_wake##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1523_cpu_wake_sysctl,"A","Completed wake CPU top four pid:tid:task:ticks")
+P23_CPU_NODE(0);P23_CPU_NODE(1);P23_CPU_NODE(2);P23_CPU_NODE(3);
+P23_CPU_NODE(4);P23_CPU_NODE(5);P23_CPU_NODE(6);P23_CPU_NODE(7);
+#undef P23_CPU_NODE
+static int p1523_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1523;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_revision,"I","Rev15.2.3 integrated candidate identity");
 static int p1522_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1522;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_revision,"I","Rev15.2.2 isolated holds and qualification identity");
 static int p1521_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1521;return SYSCTL_OUT(req,&v,sizeof(v));}

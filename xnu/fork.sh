@@ -43,6 +43,7 @@ fork_checkout() {
 		node "$HERE/p12714-vsync.mjs" iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
 		if [ "$branch" = s9/p1271462-sleep-guard ]; then
 			node "$HERE/p127149-present.mjs" iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
+			node "$HERE/p1523-apfs-cursor.mjs" . || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

@@ -1154,6 +1154,43 @@ static void p1522_upl_audit(buf_t bp,uint64_t len){
     os_atomic_add(&p1522_upl[w].high,high,relaxed);
     os_atomic_add(&p1522_upl[w].unknown,unknown,relaxed);
 }
+/* Address observation only, while the caller's mapping is live. Never
+ * retain a VA/PA or infer pin/coherency/ownership from this measurement. */
+extern uint64_t kvtophys(vm_offset_t va);
+static uint64_t p1523_map_seq;
+static struct {uint64_t n,bytes,low,high,unknown;} p1523_map[2];
+static void p1523_mapped_audit(buf_t bp,const void *ptr,uint64_t len){
+    if((os_atomic_inc_orig(&p1523_map_seq,relaxed)&15u)!=0)return;
+    unsigned w=(buf_flags(bp)&B_READ)?0:1;
+    uint64_t n=MIN(len,256ull<<10),low=0,high=0,unknown=0;
+    uintptr_t va=(uintptr_t)ptr;
+    os_atomic_inc(&p1523_map[w].n,relaxed);
+    os_atomic_add(&p1523_map[w].bytes,n,relaxed);
+    if(!va || n>UINTPTR_MAX-va)unknown=n;
+    else while(n){
+        uint64_t take=MIN(n,(uint64_t)PAGE_SIZE-(va&PAGE_MASK));
+        uint64_t pa=kvtophys((vm_offset_t)va);
+        if(!pa || (pa&PAGE_MASK)!=(va&PAGE_MASK))unknown+=take;
+        else if(pa>=0x80000000ull && pa<0x100000000ull && take<=0x100000000ull-pa)low+=take;
+        else if(pa>=0x100000000ull)high+=take;
+        else unknown+=take;
+        va+=take;n-=take;
+    }
+    os_atomic_add(&p1523_map[w].low,low,relaxed);
+    os_atomic_add(&p1523_map[w].high,high,relaxed);
+    os_atomic_add(&p1523_map[w].unknown,unknown,relaxed);
+}
+static int p1523_ufs_map_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[360];size_t at=0;
+    at+=(size_t)snprintf(out+at,sizeof(out)-at,"version=1 stride=16 prefix_max=262144 direct=0 rows=");
+    for(unsigned i=0;i<2;i++){
+#define M23_U(x) (unsigned long long)os_atomic_load(&p1523_map[i].x,relaxed)
+        at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%llu:%llu:%llu:%llu:%llu",i?",":"",
+            M23_U(n),M23_U(bytes),M23_U(low),M23_U(high),M23_U(unknown));
+#undef M23_U
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
 static int p1522_ufs_dma_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[400];size_t at=0;
     at+=(size_t)snprintf(out+at,sizeof(out)-at,"version=1 sample_stride=16 prefix_max=262144 direct=0 rows=");
@@ -1166,6 +1203,7 @@ static int p1522_ufs_dma_stats(__unused struct sysctl_oid *o,__unused void *a,__
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_map_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_ufs_map_stats,"A","Mapped prefix read/write samples:bytes:low:high:unknown; no direct DMA");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_dma_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_ufs_dma_stats,"A","Read/write sampled UPL prefixes samples:bytes:low:high:unknown:no_upl; no direct DMA");
 static void
 ufs_data_strategy(buf_t bp)
@@ -1184,6 +1222,7 @@ ufs_data_strategy(buf_t bp)
     p1522_upl_audit(bp,len);
 	/* HFS Plus's cluster I/O hands over pages with no kernel address yet: buf_map() gives them one */
 	if ((error = buf_map(bp, &mapped)) == 0) {
+        p1523_mapped_audit(bp,mapped,len);
 		error = ufs_data_io(!(buf_flags(bp) & B_READ), offset, (uint8_t *)mapped, len);
 		buf_unmap(bp);
 	}
@@ -1333,6 +1372,7 @@ ufs_strategy(buf_t bp)
 		len = size - offset;
 	}
     p1522_upl_audit(bp,len);
+    p1523_mapped_audit(bp,(const void *)buf_dataptr(bp),len);
 	error = ufs_read(part, offset, (uint8_t *)buf_dataptr(bp), len);
 	buf_setresid(bp, (uint32_t)(buf_count(bp) - (error ? 0 : len)));
 	if (error) {
@@ -2892,6 +2932,37 @@ nufs_fnv(const uint8_t *p, uint64_t n)
 {
 	return ufs_fnv(0xcbf29ce484222325ULL, p, n);
 }
+/* Read-only integrity sentinel: three independently requested fixed 16KiB
+ * SYSTEM ranges, using the ordinary native path. No writes, no raw contents
+ * exported, no user-selected LBA. A match proves only the sampled reads. */
+extern int hakios_display_requested_on(void);
+static int p1523_ufs_read_probe(__unused struct sysctl_oid *o,__unused void *a,int which,struct sysctl_req *req){
+    if(req->newptr || which<0 || which>2)return EINVAL;
+    if(!ufs_ready || ufs_dead || !(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1)return EBUSY;
+    uint32_t part=ufs_entry("SYSTEM");
+    const uint64_t bytes=16384;
+    if(part>=ufs_parts || ufs_page->part[part].block_size!=4096 ||
+       part==(uint32_t)ufs_own_write_part || part==(uint32_t)ufs_write_part)return ENOTSUP;
+    uint64_t size=ufs_part_bytes(part);
+    if(size<bytes*3)return ENOTSUP;
+    uint64_t off=which==0?0:which==1?((size/2)&~4095ull):size-bytes;
+    if(off>size || bytes>size-off)return EINVAL;
+    uint8_t *buf=kalloc_data((vm_size_t)bytes,Z_WAITOK);
+    if(!buf)return ENOMEM;
+    memset(buf,0xa5,(size_t)bytes);
+    int error=ufs_read(part,off,buf,bytes);
+    if(!error && (!(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1))error=EIO;
+    uint64_t hash=error?0:nufs_fnv(buf,bytes);
+    kfree_data(buf,(vm_size_t)bytes);
+    if(error)return error;
+    char out[160];
+    snprintf(out,sizeof(out),"version=1 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx",
+        part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read0,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_ufs_read_probe,"A","Read-only SYSTEM first 16KiB fingerprint");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read1,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,1,p1523_ufs_read_probe,"A","Read-only SYSTEM middle 16KiB fingerprint");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read2,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,2,p1523_ufs_read_probe,"A","Read-only SYSTEM last 16KiB fingerprint");
 
 static void
 nufs_free_units(void)

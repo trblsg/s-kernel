@@ -32,6 +32,8 @@ static uint64_t p149_retry_quiet;
  * No hold/bypass, no change to I/O path, no thermal threshold changes. */
 static uint32_t p150_fast_opt,p150_fast_budget,p150_fast_count;
 static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
+/* Set only while awake without Auto ownership. Stock stays 1500ms. */
+static unsigned p1523_ufs_quiet_ms=1500;
 /* First blocking fast admission conditions, sampled only in native-write
  * stage5 backoff. Cumulative counters, not scheduler time. */
 static unsigned p1522_retry_mask,p1522_retry_guard,p1522_retry_checks,p1522_retry_resets;
@@ -772,10 +774,12 @@ static void p1277_auto_tick_locked(uint64_t now){
             p152_cpu_budget--;p152_cpu_count++;p152_cpu_quiet=0;
             p12710_backoff_until=now;p149_retry_quiet=0;p150_fast_quiet=0;
             say("p152-cpu-retry: exact CPU-only rollback, quiet5s remaining=%u; full admission follows\n",p152_cpu_budget);
-        }else if(p150_fast_quiet && now-p150_fast_quiet>=p1274_ticks_ms(1500)){
+        }else if(fast && p150_fast_quiet && p150_fast_io_gen==io_gen &&
+                 now-p150_fast_quiet>=p1274_ticks_ms(p1523_ufs_quiet_ms) &&
+                 io_gen==hakios_p150_ufs_generation()){
             p150_fast_budget--;p150_fast_count++;p150_fast_last=now;p150_fast_quiet=0;
             p12710_backoff_until=now;p149_retry_quiet=0;
-            say("p150-ufs-retry: restored native write abort; quiet1500ms gen=%llu remaining=%u; full admission follows\n",(unsigned long long)io_gen,p150_fast_budget);
+            say("p150-ufs-retry: restored native write abort; quiet%ums gen=%llu remaining=%u; full admission follows\n",p1523_ufs_quiet_ms,(unsigned long long)io_gen,p150_fast_budget);
         }else{
         if(!candidate)p149_retry_quiet=0;
         else if(!p149_retry_quiet)p149_retry_quiet=now;

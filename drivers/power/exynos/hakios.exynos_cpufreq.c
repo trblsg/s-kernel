@@ -2302,6 +2302,19 @@ static int p152_cpu_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_ctl,"I","Stage5 CPU-only re-admission after exact rollback and 5s quiet");
+static int p1523_ufs_quiet_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e;
+    lck_mtx_lock(&p1277_auto_lock);v=(int)p1523_ufs_quiet_ms;lck_mtx_unlock(&p1277_auto_lock);
+    e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=750 && v!=1000 && v!=1500)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=!p148_auto_owned && !p1277_auto_blocks() && hakios_display_requested_on()==1;
+    if(ok){p1523_ufs_quiet_ms=(unsigned)v;p150_fast_quiet=0;}
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_quiet_ms,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_ufs_quiet_ctl,"I","Awake-only UFS retry quiet 750/1000/1500ms; full admission unchanged");
 static int p150_fast_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e;
     lck_mtx_lock(&p1277_auto_lock);v=(int)p150_fast_opt;lck_mtx_unlock(&p1277_auto_lock);

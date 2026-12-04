@@ -1,0 +1,16 @@
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const root=path.resolve(__dirname,'../..');
+const read=p=>fs.readFileSync(path.join(root,p),'utf8');
+const has=(s,...v)=>v.forEach(x=>assert(s.includes(x),x));
+const idle=read('drivers/power/exynos/hakios.p1277_idle.h');
+has(idle,'p1523_ufs_quiet_ms=1500','p1274_ticks_ms(p1523_ufs_quiet_ms)','io_gen==hakios_p150_ufs_generation()','p1274_ticks_ms(3000)');
+const ufs=read('drivers/storage/ufs/hakios.ufs.c');
+has(ufs,'p1523_ufs_map_stats','p1523_mapped_audit','kvtophys','ufs_entry("SYSTEM")','part==(uint32_t)ufs_own_write_part','ufs_own || ufs_nufs_on','p1523_ufs_read0','p1523_ufs_read2');
+const a=ufs.indexOf('static int p1523_ufs_read_probe'),b=ufs.indexOf('SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read0',a);
+assert(a>=0&&b>a);assert(!ufs.slice(a,b).includes('ufshc_write('));
+has(read('xnu/files/hakios_p125_impl.h'),'p1523_cpu_recount','p1523_cpu_writer','if(begin<start)begin=start','if(end>until)end=until','&b->dropped');
+has(read('drivers/power/hakios.thermal_provider.c'),'p1523_cpu_wake','p1523_revision','ms-at>=18000');
+has(read('xnu/p1523-apfs-cursor.mjs'),'MNT_RDONLY','integrity_meta_oid','old->offset==rc.rd_start','old->xid==xid','n<128u','rc.rd_full && !rc.rd_error','p1523_apfs_cursor_free(an)','apfs_readdir_resume');
+has(read('xnu/fork.sh'),'p1523-apfs-cursor.mjs');
+has(read('drivers/usb/hakios.dwc3.c'),'p1523 hold worker running','transport live, not clock proof');
+console.log('PASS P1523 retry, read-only audits, bounded attribution, sealed cursor and USB progress contracts');
