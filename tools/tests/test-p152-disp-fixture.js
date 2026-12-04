@@ -8,6 +8,8 @@ const pre=String.raw`
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#define P545_NREG 2
 #define HAKIOS_ACPM_CH_DVFS 0
 struct channel{bool usable,buffer;} channels[1]={{true,false}};
 struct p545_cmu_rates{unsigned disp;};
@@ -15,7 +17,7 @@ static unsigned bus_max,display,epoch,review_epoch,rate,sets;
 static unsigned p545_disp_fault,p545_disp_pending,p545_disp_seen,p545_disp_restored;
 static uint32_t p545_disp_base[2],p545_disp_live_raw[2];
 static bool acpm_ready,p545_dvfs_uncertain,p545_disp_active,p545_disp_touched;
-static bool closed,demand,guarded,idle,thermal,ready,link_ok,fail_lower,fail_restore,late_demand,uncertain_lower;
+static bool closed,demand,guarded,idle,thermal,ready,link_ok,fail_lower,fail_restore,late_demand,uncertain_lower,stock_testing,stock_claimed;
 static unsigned p152_disp_fault,p152_disp_qual,p152_disp_pending,p152_disp_epoch;
 static unsigned p152_disp_attempts,p152_disp_pulses,p152_disp_refused,p152_disp_last,p152_disp_seen,p152_disp_restored;
 static bool p152_disp_busy;
@@ -28,7 +30,9 @@ static bool p545_disp_close(void){if(closed)return false;closed=true;return true
 static void p545_disp_open(void){closed=false;}
 static bool p545_disp_demand(void){return demand;}
 static bool p545_disp_table(void){return true;}
-static bool p545_disp_snap(uint32_t *a,struct p545_cmu_rates *r){assert(closed);a[0]=rate;r->disp=rate;return true;}
+static bool p545_disp_snap(uint32_t *a,struct p545_cmu_rates *r){assert(closed || stock_testing);a[0]=rate;a[1]=0;r->disp=rate;return true;}
+static bool hakios_p152_disp_claim(unsigned *reason){assert(!stock_claimed);*reason=0;stock_claimed=true;return true;}
+static void hakios_p152_disp_release(void){assert(stock_claimed);stock_claimed=false;}
 static bool p545_disp_rate_match(unsigned a,unsigned b){return a==b;}
 static bool p545_disp_others_match(struct p545_cmu_rates r){return r.disp!=0;}
 static bool p545_disp_domain_on(void){return true;}
@@ -70,7 +74,7 @@ static void reset(void){
     p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
     p152_disp_busy=false;
     p1522_hold_request=p1522_hold_pending=p1522_hold_qual=p1522_hold_samples=p1522_hold_elapsed=p1522_hold_last=0;
-    fake_ticks=0;
+    fake_ticks=0;p1524_stock_qual=0;stock_testing=stock_claimed=false;
 }
 `;
 const main=String.raw`
@@ -104,10 +108,17 @@ int main(void){
     assert(p152_disp_pulse_locked(200000)&&sets==6&&!closed&&!p1522_hold_pending&&p1522_hold_qual==3&&p1522_hold_elapsed==50);
     lck_mtx_unlock(&acpm_lock);
     puts("Rev15.2.2 actual park pulse/hold ladder, early wake, ordered visual qualification and rollback fence PASS");
+    reset();stock_testing=true;
+    assert(p1524_stock_control(60000)==EBUSY && !stock_claimed && !sets && !closed);
+    assert(p1524_stock_control(20000)==0 && p1524_stock_qual==1 && !sets && !closed && !stock_claimed);
+    assert(p1524_stock_control(60000)==0 && p1524_stock_qual==3 && !sets && !closed && !stock_claimed);
+    reset();stock_testing=true;late_demand=true;
+    assert(p1524_stock_control(20000)==EBUSY && !p1524_stock_qual && !sets && !closed && !stock_claimed);
+    puts("Rev15.2.4 actual stock control ordering/no clock writes/early wake PASS (mock)");
 }
 `;
 assert(process.argv.length===3);
-const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+reset+main;
+const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+cut('static int p1524_stock_control','static int p1522_disp_hold_sysctl')+reset+main;
 const resetAt=generated.indexOf('static void reset(void){');
 const holdAt=generated.indexOf('static unsigned p1522_hold_request,');
 const samplesAt=generated.indexOf('static unsigned p1522_hold_samples,');

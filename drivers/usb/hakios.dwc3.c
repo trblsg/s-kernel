@@ -1403,11 +1403,18 @@ static int32_t p1522_hold_usb_value;
 static int p1522_hold_usb_error;
 static bool p1522_hold_usb_quiescing;
 static uint64_t p1523_hold_usb_progress;
+static char p1524_dir_usb_result[256];
 static void
 p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
 {
     int32_t value=p1522_hold_usb_value;
-    p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
+    if(value==0){
+        size_t n=sizeof(p1524_dir_usb_result);
+        memset(p1524_dir_usb_result,0,n);
+        p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1524_apfs_dir_probe",p1524_dir_usb_result,&n,NULL,0);
+        if(!p1522_hold_usb_error && (n==0 || n>sizeof(p1524_dir_usb_result) ||
+           !memchr(p1524_dir_usb_result,0,n)))p1522_hold_usb_error=EIO;
+    }else p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
     __atomic_store_n(&p1522_hold_usb_state,2u,__ATOMIC_RELEASE);
 }
 static void
@@ -1427,6 +1434,11 @@ p1522_hold_usb_complete(void)
     int32_t value=p1522_hold_usb_value;
     int error=p1522_hold_usb_error;
     __atomic_store_n(&p1522_hold_usb_state,0u,__ATOMIC_RELEASE);
+    if(value==0){
+        if(error)con("usb: sysctl kern.hakios.p1524_apfs_dir_probe: %s (%d)\n",errno_name(error),error);
+        else con("usb: kern.hakios.p1524_apfs_dir_probe = %s\n",p1524_dir_usb_result);
+        return;
+    }
     con("usb: p1522 hold worker complete value=%d error=%d\n",value,error);
     con("usb: sysctl kern.hakios.p1522_disp_hold=%d: %s (%d)\n",
         value,error==0?"set":errno_name(error),error);
@@ -1437,8 +1449,9 @@ static bool
 p1522_hold_usb_dispatch(const char *arg)
 {
     const char prefix[]="kern.hakios.p1522_disp_hold=";
-    if(strncmp(arg,prefix,sizeof(prefix)-1)!=0)return false;
-    const char *v=arg+sizeof(prefix)-1;
+    bool dir_probe=!strcmp(arg,"kern.hakios.p1524_apfs_dir_probe");
+    if(!dir_probe && strncmp(arg,prefix,sizeof(prefix)-1)!=0)return false;
+    const char *v=dir_probe?"":arg+sizeof(prefix)-1;
     int32_t value=0;
     if(!strcmp(v,"200005"))value=200005;
     else if(!strcmp(v,"200020"))value=200020;
@@ -1446,10 +1459,13 @@ p1522_hold_usb_dispatch(const char *arg)
     else if(!strcmp(v,"134005"))value=134005;
     else if(!strcmp(v,"134020"))value=134020;
     else if(!strcmp(v,"134060"))value=134060;
-    if(!value){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
+    else if(!strcmp(v,"400020"))value=400020;
+    else if(!strcmp(v,"400060"))value=400060;
+    if(!value && !dir_probe){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
     if(p1522_hold_usb_quiescing || want_return ||
        __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){
-        con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
+        if(dir_probe)con("usb: sysctl kern.hakios.p1524_apfs_dir_probe: EBUSY (16)\n");
+        else con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
     }
     p1522_hold_usb_value=value;
     p1523_hold_usb_progress=mach_absolute_time();
@@ -1457,7 +1473,8 @@ p1522_hold_usb_dispatch(const char *arg)
     thread_t thread;
     if(kernel_thread_start(p1522_hold_usb_worker,NULL,&thread)!=KERN_SUCCESS){
         __atomic_store_n(&p1522_hold_usb_state,0u,__ATOMIC_RELEASE);
-        con("usb: sysctl kern.hakios.p1522_disp_hold=%d: worker unavailable (12)\n",value);
+        if(dir_probe)con("usb: sysctl kern.hakios.p1524_apfs_dir_probe: worker unavailable (12)\n");
+        else con("usb: sysctl kern.hakios.p1522_disp_hold=%d: worker unavailable (12)\n",value);
         return true;
     }
     thread_deallocate(thread);

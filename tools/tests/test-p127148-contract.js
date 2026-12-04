@@ -5,7 +5,7 @@ function cut(s,a,b){let i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);re
 function has(s,...terms){for(const x of terms)assert(s.includes(x),x)}
 function before(s,a,b){assert(s.indexOf(a)>=0&&s.indexOf(b)>s.indexOf(a),a+' before '+b)}
 const rearm=cut(p,'static int p148_rearm_sysctl','static int p148_panel_stats_sysctl');
-has(rearm,'p147_selector!=P147_GUARDED_SHALLOW','p1278_review_cycle!=p1278_clean_cycles','p144_visual_pass!=p1278_clean_cycles','p147_sleep_in_attempts','p146_rx_fenced','!hakios_p1271463_power_idle()','p148_rearms>=63','__atomic_store_n(&p1463_attempted,false');
+has(rearm,'p147_selector!=P147_GUARDED_SHALLOW','p1278_review_cycle!=p1278_clean_cycles','p144_visual_pass+p1524_host_reviews!=p1278_clean_cycles','p147_sleep_in_attempts','p146_rx_fenced','!hakios_p1271463_power_idle()','p148_rearms>=63','__atomic_store_n(&p1463_attempted,false');
 assert(!/p1278_clean_cycles\s*=|p144_visual_pass\s*=|p147_dcs28\s*=/.test(rearm),'no counter resets');
 const power=cut(p,'int\nhakios_s6e3ha8_power(bool on)','static int p1278_panel_mode_sysctl');
 before(power,'__atomic_store_n(&p148_off_live,0','hakios_p148_auto_wake()');

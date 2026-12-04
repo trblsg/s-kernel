@@ -263,6 +263,7 @@ static unsigned p1521_disp_reason,p1521_disp_phase;
  * The sysctl caller holds admission ownership, NOT acpm_lock while asleep. */
 static unsigned p1522_hold_request,p1522_hold_pending,p1522_hold_qual;
 static unsigned p1522_hold_samples,p1522_hold_elapsed,p1522_hold_last;
+static unsigned p1524_stock_qual; /* endpoint stock control, not optical proof */
 static unsigned p1522_hold_bit(unsigned rate,unsigned ms){
     unsigned shift=ms==5000?0:ms==20000?1:ms==60000?2:6;
     if(shift==6 || (rate!=200000 && rate!=134000))return 0;
@@ -302,6 +303,14 @@ bool hakios_p152_disp_wake(void){
     bool ok=!p152_disp_fault && !p152_disp_busy;
     lck_mtx_unlock(&acpm_lock);return ok;
 }
+/* Host-only panel closure may never authorize a clock experiment. */
+bool hakios_p1524_disp_no_attempt(void);
+bool hakios_p1524_disp_no_attempt(void){
+    if(!lck_mtx_try_lock(&acpm_lock))return false;
+    bool ok=!p152_disp_attempts && !p152_disp_pending && !p1522_hold_pending &&
+        !p152_disp_busy && !p152_disp_fault && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain;
+    lck_mtx_unlock(&acpm_lock);return ok;
+}
 void hakios_p152_disp_review(void);
 void hakios_p152_disp_review(void){
     lck_mtx_lock(&acpm_lock);
@@ -317,6 +326,7 @@ void hakios_p152_disp_review(void){
     lck_mtx_unlock(&acpm_lock);
 }
 static bool p152_disp_pulse_locked(unsigned want){
+    printf("p1524-disp: phase=entry target=%u hold_ms=%u\n",want,p1522_hold_request);
     struct p545_cmu_rates r;
     p152_disp_attempts++;
     unsigned reason=0;
@@ -336,7 +346,9 @@ static bool p152_disp_pulse_locked(unsigned want){
        (want==134000 && (p152_disp_qual&2u)))reason|=D21_ORDER;
     if(reason)return p1521_refuse(2,reason);
     __atomic_store_n(&p152_disp_busy,true,__ATOMIC_RELEASE);
+    printf("p1524-disp: phase=gate_close\n");
     if(!p545_disp_close()){__atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return p1521_refuse(3,D21_GATE);}
+    printf("p1524-disp: phase=gate_closed\n");
     uint32_t epoch=0;
     if(!hakios_p148_guarded_off())reason|=D21_OFF;
     if(!hakios_p152_disp_idle())reason|=D21_OWNER;
@@ -356,13 +368,16 @@ static bool p152_disp_pulse_locked(unsigned want){
     }
     p152_disp_epoch=epoch;p152_disp_last=want;p152_disp_seen=p152_disp_restored=0;
     p545_disp_touched=false;
+    printf("p1524-disp: phase=set200_begin epoch=%u\n",epoch);
     bool low=p545_disp_set_locked(200000) && p545_disp_wait_rate(200000,false);
+    printf("p1524-disp: phase=set200_end ok=%u\n",(unsigned)low);
     if(low && want==134000){
         low=hakios_p148_guarded_off() && !p545_disp_demand() && !hakios_p1271463_thermal_stopped() &&
             hakios_p152_ready() && p545_disp_set_locked(134000) && p545_disp_wait_rate(134000,false);
     }
     if(low){
         p152_disp_seen=p545_disp_seen;
+        printf("p1524-disp: phase=low_verified seen=%u\n",p152_disp_seen);
         if(p1522_hold_request){
             uint64_t start=mach_absolute_time(),until=deadline_us(p1522_hold_request*1000u);
             p1522_hold_last=p1522_hold_request;p1522_hold_elapsed=p1522_hold_samples=0;
@@ -370,9 +385,12 @@ static bool p152_disp_pulse_locked(unsigned want){
              * and closed reader gate still exclude other display owners.
              * Wake revokes guarded OFF then waits for bounded rollback. */
             do{
+                if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_unlock\n");
                 lck_mtx_unlock(&acpm_lock);
                 delay_for_interval(50,NSEC_PER_MSEC);
+                if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_relock_begin\n");
                 lck_mtx_lock(&acpm_lock);
+                if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_relock_end\n");
                 uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
                 p1522_hold_elapsed=(unsigned)(ns/NSEC_PER_MSEC);
                 if(!hakios_p148_guarded_off() || p545_disp_demand() ||
@@ -393,6 +411,7 @@ static bool p152_disp_pulse_locked(unsigned want){
     bool clean=!reason;
     /* Even an unacknowledged SET could have reached firmware. Never
      * reopen on uncertainty, even if a later snapshot looks stock. */
+    printf("p1524-disp: phase=restore_begin clean=%u\n",(unsigned)clean);
     bool restored=(!p545_disp_touched || p545_disp_set_locked(400000)) &&
         p545_disp_wait_rate(400000,true) && p545_disp_domain_on() &&
         p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_others_match(r) &&
@@ -407,6 +426,7 @@ static bool p152_disp_pulse_locked(unsigned want){
         __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return false;
     }
     p152_disp_restored=p545_disp_restored;p545_disp_open();
+    printf("p1524-disp: phase=restore_end rate=%u\n",p152_disp_restored);
     if(clean){p152_disp_pending=want;if(p1522_hold_request)p1522_hold_pending=p1522_hold_request;else p152_disp_pulses++;}
     else p1521_refuse(5,reason);
     __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
@@ -425,9 +445,45 @@ static int p152_disp_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a
     bool ok=p152_disp_pulse_locked((unsigned)v);
     lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return ok?0:EIO;
 }
+/* Worker/admission control only. No gate closure, no DVFS SET, no low
+ * clock qualification. Stock CMU witness at endpoints only. */
+static int p1524_stock_control(unsigned ms){
+    unsigned reason=0;
+    if(!hakios_p152_disp_claim(&reason))return EBUSY;
+    lck_mtx_lock(&acpm_lock);
+    struct p545_cmu_rates r;
+    uint32_t base[P545_NREG],last[P545_NREG];
+    bool ok=(ms==20000 || (ms==60000 && (p1524_stock_qual&1u))) &&
+        hakios_p148_guarded_off() && hakios_p152_disp_idle() && hakios_p152_ready() &&
+        !hakios_p1271463_thermal_stopped() && !p545_disp_closed() && !p545_dvfs_uncertain &&
+        !p152_disp_busy && !p152_disp_fault && !p152_disp_pending && !p545_disp_active &&
+        p545_disp_snap(base,&r) && p545_disp_rate_match(r.disp,400000);
+    unsigned samples=0;
+    uint64_t start=mach_absolute_time(),until=deadline_us(ms*1000u);
+    printf("p1524-stock: begin ms=%u stock=%u no_set=1 no_gate=1\n",ms,(unsigned)ok);
+    lck_mtx_unlock(&acpm_lock);
+    while(ok && mach_absolute_time()<until){
+        delay_for_interval(50,NSEC_PER_MSEC);
+        if(!hakios_p148_guarded_off() || !hakios_p152_ready() ||
+           hakios_p1271463_thermal_stopped()){ok=false;break;}
+        samples++;
+    }
+    lck_mtx_lock(&acpm_lock);
+    ok=ok && hakios_p148_guarded_off() && hakios_p152_disp_idle() &&
+        !p545_disp_closed() && !p545_dvfs_uncertain &&
+        p545_disp_snap(last,&r) && p545_disp_rate_match(r.disp,400000) &&
+        !memcmp(base,last,sizeof(base));
+    uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    printf("p1524-stock: end requested_ms=%u elapsed_ms=%llu samples=%u ok=%u no_set=1 no_gate=1\n",
+        ms,(unsigned long long)(ns/NSEC_PER_MSEC),samples,(unsigned)ok);
+    if(ok)p1524_stock_qual|=ms==20000?1u:2u;
+    lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();
+    return ok?0:EBUSY;
+}
 static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
+    if(v==400020 || v==400060)return p1524_stock_control((unsigned)(v-400000)*1000u);
     unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
     if(v!=200005 && v!=200020 && v!=200060 && v!=134005 && v!=134020 && v!=134060)return EINVAL;
     unsigned reason=0;
@@ -436,6 +492,9 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
         lck_mtx_unlock(&acpm_lock);return 0;
     }
     lck_mtx_lock(&acpm_lock);
+    if((ms==20000 && !(p1524_stock_qual&1u)) || (ms==60000 && !(p1524_stock_qual&2u))){
+        lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return EPERM;
+    }
     p1522_hold_request=ms;
     bool ok=p152_disp_pulse_locked(rate);
     p1522_hold_request=0;
@@ -443,8 +502,8 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
 }
 static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[260];lck_mtx_lock(&acpm_lock);
-    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0",
-        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault);
+    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0 stock_control=%u",
+        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault,p1524_stock_qual);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_DECL(_kern_hakios);

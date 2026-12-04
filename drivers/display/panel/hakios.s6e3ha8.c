@@ -2345,14 +2345,24 @@ static int p1278_panel_mode_sysctl(__unused struct sysctl_oid *o,__unused void *
     lck_mtx_unlock(panel_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_mode_sysctl,"I","Rev8 1 DCS28 only; 2 full WQHD sleep with checked decoder restore (requires visual review)");
-static uint32_t p1278_review_command;
+static uint32_t p1278_review_command,p1524_host_reviews;
+extern bool hakios_p1524_disp_no_attempt(void);
 static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p1278_review_command;
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
-    if(v!=1 && v!=2)return EINVAL;
+    if(v!=1 && v!=2 && v!=3)return EINVAL;
     if(!p1278_permission || !panel_lock)return ENODEV;
+    /* Host-only closure never approves a clock pilot. Check before panel_lock
+     * to preserve ACPM -> panel ordering. Guarded OFF is already revoked. */
+    if(v==3 && (hakios_display_requested_on()!=1 || !hakios_p1524_disp_no_attempt()))return EPERM;
     lck_mtx_lock(panel_lock);
+    if(v==3 && (p147_selector!=P147_GUARDED_SHALLOW || p1278_off_mode!=P147_OFF_GUARDED_SHALLOW ||
+       p144_post_result!=1 || p144_post_gen || p144_visual_fail || p146_rx_fenced ||
+       p147_sleep_in_attempts || p147_sleep_out_attempts || p147_decoder_attempts || p147_replay_attempts ||
+       p147_dcs28!=p1278_clean_cycles || p147_dcs29!=p1278_clean_cycles ||
+       p147_shallow_blocked || p1278_refusal || p1465_direct_disabled ||
+       hakios_p1271462_present_phase()!=0 || hakios_p1271463_thermal_stopped())){lck_mtx_unlock(panel_lock);return EPERM;}
     if(v==2){
         if(p144_post_gen)p144_post_finish(3);
         if(p143_review_pending)p144_visual_fail++;
@@ -2362,7 +2372,7 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
     }
     /* Repeated acceptance of the exact already-reviewed clean cycle
      * is an idempotent no-op, not a new visual pass or owner release. */
-    if(p1278_review_command==1 && !p143_review_pending && p1278_clean_cycles &&
+    if(p1278_review_command==(uint32_t)v && !p143_review_pending && p1278_clean_cycles &&
        p1278_clean_cycles==p1278_review_cycle && p1278_off_mode>=1 && p1278_off_mode<=P147_OFF_GUARDED_SHALLOW &&
        (p1278_reviewed&(1u<<(p1278_off_mode-1u))) && hakios_display_requested_on()==1 &&
        !panel_asleep && !fresh_ready && !p1277_panel_wake_uncertain &&
@@ -2375,13 +2385,15 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
        (p1278_off_mode==2 && p146_applied!=p146_profile) || p144_ddic_fenced){
         lck_mtx_unlock(panel_lock);return EPERM;
     }
-    p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=1;
-    p144_visual_pass++;p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
+    p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=(uint32_t)v;
+    if(v==3)p1524_host_reviews++;else p144_visual_pass++;
+    p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
     lck_mtx_unlock(panel_lock);
     /* Actual kernel visual approval, outside panel_lock. */
-    hakios_p152_disp_review();return 0;
+    if(v==1){hakios_p152_disp_review();return 0;}
+    return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","Rev8 1 physical operator acceptance of new clean wake, 2 reject/retire");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","1 optical accept, 2 reject, 3 guarded host-only closure (no DISP attempt)");
 static int p1278_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     lck_mtx_lock(panel_lock);
@@ -2762,9 +2774,9 @@ static int p148_rearm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__un
     if(p147_selector!=P147_GUARDED_SHALLOW || !p1463_attempted || p1467_direct_armed ||
        p1278_off_mode!=P147_OFF_GUARDED_SHALLOW || !p146_awake_idle() ||
        p143_review_pending || p144_post_gen || p144_post_result!=1 ||
-       p1278_review_command!=1 || p1278_review_cycle!=p1278_clean_cycles ||
+       (p1278_review_command!=1 && p1278_review_command!=3) || p1278_review_cycle!=p1278_clean_cycles ||
        !p1278_clean_cycles || p1278_clean_cycles!=p1278_off_count ||
-       p144_visual_pass!=p1278_clean_cycles || p144_visual_fail ||
+       p144_visual_pass+p1524_host_reviews!=p1278_clean_cycles || p144_visual_fail ||
        p147_dcs28!=p1278_clean_cycles || p147_dcs29!=p1278_clean_cycles ||
        p147_sleep_in_attempts || p147_sleep_out_attempts || p147_decoder_attempts ||
        p147_replay_attempts || p147_shallow_blocked || p1278_reason || p1278_refusal ||
@@ -2786,8 +2798,8 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_rearm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_L
 static int p148_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     char out[256];lck_mtx_lock(panel_lock);
-    snprintf(out,sizeof(out),"version=1 rearms=%u cycles=%u reviewed=%u attempted=%u armed=%u fenced=%u pending=%u",
-        p148_rearms,p1278_clean_cycles,p1278_review_cycle,p1463_attempted,p1467_direct_armed,p144_ddic_fenced,p143_review_pending);
+    snprintf(out,sizeof(out),"version=1 rearms=%u cycles=%u reviewed=%u attempted=%u armed=%u fenced=%u pending=%u host_reviews=%u",
+        p148_rearms,p1278_clean_cycles,p1278_review_cycle,p1463_attempted,p1467_direct_armed,p144_ddic_fenced,p143_review_pending,p1524_host_reviews);
     lck_mtx_unlock(panel_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_panel_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_panel_stats_sysctl,"A","Cumulative Guarded Shallow rearm witness");

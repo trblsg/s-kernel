@@ -366,7 +366,11 @@ struct eagl {
     struct s9_p1279_gl p1279;
     uint64_t p11_poll_us;
     unsigned p11_mode,p12_epoch;
-    unsigned p1522_hash_stride,p1522_hash_serial;
+    unsigned p1522_hash_stride,p1522_hash_serial,p1524_gl_epoch;
+    struct {
+        uint64_t hash_n,hash_bytes,timed_n,timed_bytes,timed_us,mandatory,stride_hits;
+        uint64_t compares,equal,compare_bytes,compare_us,snapshots,snapshot_bytes,snapshot_us;
+    } p1524_gl;
     GLenum p12_saved_error;
     uint64_t p1279_delete_seen,p1279_cpu_wall_start,p1279_cpu_thread;
     bool p1279_sample;
@@ -825,6 +829,21 @@ static void p11_shadow_release(struct image *image){
     image->p11_shadow=NULL;image->p11_shadow_bytes=0;image->p11_shadow_valid=false;
     s9_p11_reset(&image->p11_history);
 }
+/* Independent epoch counters: do not relabel a legacy mixed frame window
+ * or reset the frame/safety accounting when only the diagnostic policy changes. */
+static void p1524_gl_flush(struct eagl *e,const char *why){
+    if(!e->p1524_gl.hash_n && !e->p1524_gl.compares && !e->p1524_gl.snapshots)return;
+    say("p1524-gl-epoch: ctx=%p epoch=%u mode=%u stride=%u why=%s hashes=%llu hash_bytes=%llu timed=%llu timed_bytes=%llu timed_us=%llu mandatory=%llu stride_hits=%llu compares=%llu equal=%llu compare_bytes=%llu compare_us=%llu snapshots=%llu snapshot_bytes=%llu snapshot_us=%llu\n",
+        (void*)e,e->p1524_gl_epoch,e->p11_mode,e->p1522_hash_stride?e->p1522_hash_stride:1u,why,
+        (unsigned long long)e->p1524_gl.hash_n,(unsigned long long)e->p1524_gl.hash_bytes,
+        (unsigned long long)e->p1524_gl.timed_n,(unsigned long long)e->p1524_gl.timed_bytes,
+        (unsigned long long)e->p1524_gl.timed_us,(unsigned long long)e->p1524_gl.mandatory,
+        (unsigned long long)e->p1524_gl.stride_hits,(unsigned long long)e->p1524_gl.compares,
+        (unsigned long long)e->p1524_gl.equal,(unsigned long long)e->p1524_gl.compare_bytes,
+        (unsigned long long)e->p1524_gl.compare_us,(unsigned long long)e->p1524_gl.snapshots,
+        (unsigned long long)e->p1524_gl.snapshot_bytes,(unsigned long long)e->p1524_gl.snapshot_us);
+    memset(&e->p1524_gl,0,sizeof(e->p1524_gl));
+}
 static void p11_policy_poll(struct eagl *e){
     if(!p1279_gl_on)return;
     uint64_t now=now_us();
@@ -836,11 +855,17 @@ static void p11_policy_poll(struct eagl *e){
     int stride=1;size_t sn=sizeof(stride);
     if(sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)!=0 ||
        sn!=sizeof(stride) || (stride!=1 && stride!=16 && stride!=256))stride=1;
-    e->p1522_hash_stride=(unsigned)stride;
     int mode=0;size_t n=sizeof(mode);
     if(sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)!=0 ||
        n!=sizeof(mode) || mode<0 || mode>2)mode=0;
     if(mode==2 && __atomic_load_n(&p11_sampling_retired,__ATOMIC_ACQUIRE))mode=0;
+    if(!e->p1524_gl_epoch || e->p11_mode!=(unsigned)mode ||
+       e->p1522_hash_stride!=(unsigned)stride){
+        p1524_gl_flush(e,"transition");
+        e->p1524_gl_epoch++;
+        e->p1522_hash_stride=(unsigned)stride;
+        say("p1524-gl-applied: ctx=%p epoch=%u mode=%u stride=%u\n",(void*)e,e->p1524_gl_epoch,(unsigned)mode,(unsigned)stride);
+    }
     if(e->p11_mode==(unsigned)mode)return;
     e->p11_mode=(unsigned)mode;e->p12_epoch++;e->p1279.p12_switches++;
     for(unsigned i=0;i<e->image_count;i++){
@@ -884,8 +909,10 @@ static uint8_t *p11_shadow_capture(struct eagl *e,struct image *image,uint8_t *b
     }
     uint64_t began=now_us();
     memcpy(image->p11_shadow,base,(size_t)span);
-    e->p1279.p11_snapshot_bytes+=span;e->p1279.p11_snapshot_us+=now_us()-began;
+    uint64_t elapsed=now_us()-began;
+    e->p1279.p11_snapshot_bytes+=span;e->p1279.p11_snapshot_us+=elapsed;
     e->p1279.p11_snapshots++;
+    e->p1524_gl.snapshots++;e->p1524_gl.snapshot_bytes+=span;e->p1524_gl.snapshot_us+=elapsed;
     image->p11_shadow_valid=false;
     s9_p11_reset(&image->p11_history);image->unchanged=0;
     return image->p11_shadow;
@@ -1309,7 +1336,10 @@ surface_changed(struct eagl *e, struct image *image)
         }
         bool same=memcmp(base,image->p11_shadow,size)==0 && IOSurfaceGetSeed(surface)==p11_seed;
         e->p1279.p11_compare_n++;e->p1279.p11_compare_bytes+=size;
-        e->p1279.p11_compare_us+=now_us()-now;
+        uint64_t elapsed=now_us()-now;
+        e->p1279.p11_compare_us+=elapsed;
+        e->p1524_gl.compares++;e->p1524_gl.equal+=(unsigned)same;
+        e->p1524_gl.compare_bytes+=size;e->p1524_gl.compare_us+=elapsed;
         bool audit_dirty=s9_p11_observe(&image->p11_history,image->looked,now,same);
         if(same){
             e->p1279.p11_equal++;
@@ -1332,8 +1362,11 @@ surface_changed(struct eagl *e, struct image *image)
 	bool p611_sample = __atomic_load_n(&p611_mode_cached,__ATOMIC_RELAXED) &&
 	    s9_gl_diag_sample16(&e->p611_hash_serial);
     unsigned stride=e->p1522_hash_stride?e->p1522_hash_stride:1u;
-    bool p1522_timed=hash_sample || p611_sample ||
-        (p1279_gl_on && (e->p1522_hash_serial++%stride)==0);
+    bool mandatory=hash_sample || p611_sample;
+    /* Keep old mandatory timing samples for their consumers. Count the
+     * disjoint reason; advance regular sampling on every hash. */
+    bool stride_hit=p1279_gl_on && (e->p1522_hash_serial++%stride)==0;
+    bool p1522_timed=mandatory || stride_hit;
 	uint64_t hash_began = p1522_timed ? now_us() : 0;
     uint32_t p10_seed_before=p1279_gl_on?IOSurfaceGetSeed(surface):0;
     size_t hash_bytes=hash4?size:size&~(size_t)7;
@@ -1394,6 +1427,11 @@ surface_changed(struct eagl *e, struct image *image)
         if(!same)s9_p11_reset(&image->p11_history);
     }
     if(p1279_gl_on){
+        e->p1524_gl.hash_n++;e->p1524_gl.hash_bytes+=hash_bytes;
+        if(p1522_timed){
+            e->p1524_gl.timed_n++;e->p1524_gl.timed_bytes+=hash_bytes;e->p1524_gl.timed_us+=elapsed_hash_us;
+            if(mandatory)e->p1524_gl.mandatory++;else e->p1524_gl.stride_hits++;
+        }
         e->p1279.p1522_hash_n++;
         if(p1522_timed){e->p1279.p1522_timed_n++;e->p1279.p1522_timed_bytes+=hash_bytes;}
         s9_p1279_hash(&e->p1279,hash_bytes,elapsed_hash_us,sum==image->sum && !p0_force_dirty);
@@ -2630,6 +2668,7 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
                     top->p12710_hash_bytes=0;
                 }
                 for(unsigned j=0;j<e->image_count;j++){e->images[j].p12710_hash_bytes=0;e->images[j].p12710_hash_us=0;e->images[j].p12710_hash_n=0;}
+                p1524_gl_flush(e,"periodic");
                 s9_p1279_reset(p,after);
             }
             e->p1279_sample=false;

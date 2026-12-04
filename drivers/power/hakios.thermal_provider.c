@@ -280,6 +280,8 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
 P23_CPU_NODE(0);P23_CPU_NODE(1);P23_CPU_NODE(2);P23_CPU_NODE(3);
 P23_CPU_NODE(4);P23_CPU_NODE(5);P23_CPU_NODE(6);P23_CPU_NODE(7);
 #undef P23_CPU_NODE
+static int p1524_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1524;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1524_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1524_revision,"I","Rev15.2.4 independent unattended candidate");
 static int p1523_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1523;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_revision,"I","Rev15.2.3 integrated candidate identity");
 static int p1522_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1522;return SYSCTL_OUT(req,&v,sizeof(v));}

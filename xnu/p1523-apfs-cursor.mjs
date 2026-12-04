@@ -9,7 +9,7 @@ const files=['apfs.h','apfs_lib.h','apfs_lib.c','apfs_vnops.c'];
 const src=Object.fromEntries(files.map(f=>[f,fs.readFileSync(path.join(base,f),'utf8').replace(/\r\n/g,'\n')]));
 function rep(f,a,b){assert.equal(src[f].split(a).length,2,f+': anchor '+a.slice(0,90));src[f]=src[f].replace(a,b);}
 if(src['apfs_vnops.c'].includes('p1523_apfs_cursor_sysctl')){
-  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume('));
+  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume(')&&src['apfs_vnops.c'].includes('p1524_apfs_dir_probe'));
   console.log('P1523 APFS cursor overlay already applied');process.exit(0);
 }
 rep('apfs.h','struct apfs_node {',`struct p1523_apfs_cursor {
@@ -59,11 +59,12 @@ apfs_readdir(struct apfs_vol *vol,uint64_t dir_id,apfs_dir_cb cb,void *ctx)
 
 `;
 src['apfs_lib.c']=src['apfs_lib.c'].slice(0,start)+section+src['apfs_lib.c'].slice(end);
-rep('apfs_vnops.c','#include <sys/errno.h>','#include <sys/errno.h>\n#include <sys/sysctl.h>');
+rep('apfs_vnops.c','#include <sys/errno.h>','#include <sys/errno.h>\n#include <sys/sysctl.h>\n#include <sys/vnode_if.h>');
 rep('apfs_vnops.c','struct apfs_rd_ctx {',`/* Runtime opt-in, sealed immutable volume only. Preserve old byte cookies.
  * No shared/exclusive lock conversion, no cache pointer surviving a call. */
 static unsigned p1523_apfs_cursor_opt,p1523_apfs_cursor_live;
 static uint64_t p1523_apfs_hits,p1523_apfs_misses,p1523_apfs_saves;
+static uint64_t p1524_apfs_calls,p1524_apfs_writable,p1524_apfs_unsealed;
 SYSCTL_DECL(_kern_hakios);
 static int p1523_apfs_cursor_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)os_atomic_load(&p1523_apfs_cursor_opt,acquire);
@@ -73,12 +74,15 @@ static int p1523_apfs_cursor_sysctl(__unused struct sysctl_oid *o,__unused void 
     os_atomic_store(&p1523_apfs_cursor_opt,(unsigned)v,release);return 0;
 }
 static int p1523_apfs_cursor_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    char out[180];
-    snprintf(out,sizeof(out),"version=1 enabled=%u live=%u hits=%llu misses=%llu saves=%llu sealed_only=1",
+    char out[320];
+    snprintf(out,sizeof(out),"version=2 enabled=%u live=%u hits=%llu misses=%llu saves=%llu sealed_only=1 calls=%llu writable=%llu unsealed=%llu",
         os_atomic_load(&p1523_apfs_cursor_opt,acquire),os_atomic_load(&p1523_apfs_cursor_live,relaxed),
         (unsigned long long)os_atomic_load(&p1523_apfs_hits,relaxed),
         (unsigned long long)os_atomic_load(&p1523_apfs_misses,relaxed),
-        (unsigned long long)os_atomic_load(&p1523_apfs_saves,relaxed));
+        (unsigned long long)os_atomic_load(&p1523_apfs_saves,relaxed),
+        (unsigned long long)os_atomic_load(&p1524_apfs_calls,relaxed),
+        (unsigned long long)os_atomic_load(&p1524_apfs_writable,relaxed),
+        (unsigned long long)os_atomic_load(&p1524_apfs_unsealed,relaxed));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_apfs_cursor,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_apfs_cursor_sysctl,"I","Sealed RO readdir resume opt-in");
@@ -94,10 +98,55 @@ static void p1523_apfs_cursor_free(struct apfs_node *an){
         os_atomic_dec(&p1523_apfs_cursor_live,relaxed);
     }
 }
+/* Fixed read-only directory workload. Compare complete returned dirent
+ * bytes and byte cookies across A/B/A. No arbitrary path or writes.
+ * Bounded calls and data; a blocked storage request is not timed out here. */
+static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EINVAL;
+    vfs_context_t ctx=vfs_context_kernel();
+    vnode_t vp=NULL;
+    int error=vnode_lookup("/System/Library/Frameworks",0,&vp,ctx);
+    uint64_t hash=0xcbf29ce484222325ULL,bytes=0;
+    unsigned calls=0,entries=0;
+    int eof=0;
+    off_t off=0;
+    if(!error){
+        if(!vnode_isdir(vp) || !(vfs_flags(vnode_mount(vp))&MNT_RDONLY))error=ENOTSUP;
+        else for(;!eof && calls<256;){
+            uint8_t buf[1024]={0};
+            uio_t uio=uio_create(1,off,UIO_SYSSPACE,UIO_READ);
+            if(!uio){error=ENOMEM;break;}
+            error=uio_addiov(uio,(user_addr_t)(uintptr_t)buf,sizeof(buf));
+            int n=0;
+            if(!error){calls++;error=VNOP_READDIR(vp,uio,0,&eof,&n,ctx);}
+            user_ssize_t resid=uio_resid(uio);
+            off_t next=uio_offset(uio);
+            uio_free(uio);
+            if(error)break;
+            if(resid<0 || resid>(user_ssize_t)sizeof(buf) || n<0 || next<off){error=EIO;break;}
+            unsigned got=(unsigned)(sizeof(buf)-resid);
+            if(!eof && (!got || next==off)){error=EIO;break;}
+            for(unsigned i=0;i<got;i++){hash^=buf[i];hash*=1099511628211ULL;}
+            hash^=(uint64_t)next;hash*=1099511628211ULL;
+            bytes+=got;entries+=(unsigned)n;off=next;
+        }
+        vnode_put(vp);
+    }
+    if(!error && !eof)error=EAGAIN;
+    char out[200];snprintf(out,sizeof(out),"version=1 error=%d eof=%u calls=%u entries=%u bytes=%llu offset=%llu hash=%016llx",
+        error,(unsigned)(eof!=0),calls,entries,(unsigned long long)bytes,(unsigned long long)off,(unsigned long long)hash);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1524_apfs_dir_probe,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1524_apfs_dir_probe,"A","Fixed RO Frameworks directory fingerprint; bounded 256 calls");
 struct apfs_rd_ctx {`);
 rep('apfs_vnops.c',`\t\tif (an->an_id < APFS_SYNTH_BASE) {
 \t\t\terror = apfs_readdir(&am->am_vol, an->an_id, apfs_readdir_cb, &rc);
 \t\t}`,`\t\tif (an->an_id < APFS_SYNTH_BASE) {
+            if(os_atomic_load(&p1523_apfs_cursor_opt,acquire)){
+                os_atomic_inc(&p1524_apfs_calls,relaxed);
+                if(!(vfs_flags(am->am_mp)&MNT_RDONLY))os_atomic_inc(&p1524_apfs_writable,relaxed);
+                else if(!am->am_vol.integrity_meta_oid)os_atomic_inc(&p1524_apfs_unsealed,relaxed);
+            }
             if(p1523_apfs_eligible(am)){
                 struct apfs_cursor cursor={0};
                 struct p1523_apfs_cursor *old=an->an_p1523_cursor;

@@ -35,6 +35,7 @@
 bool hakios_p152_disp_wake(void);
 bool hakios_p152_disp_exit(void);
 void hakios_p152_disp_review(void);
+bool hakios_p1524_disp_no_attempt(void);
 bool hakios_p152_disp_idle(void);
 bool hakios_p152_disp_claim(unsigned *reason);
 void hakios_p152_disp_release(void);
@@ -61,6 +62,7 @@ bool hakios_p545_disp_wake(void){return true;}
 bool hakios_p152_disp_wake(void){return true;}
 bool hakios_p152_disp_exit(void){return true;}
 void hakios_p152_disp_review(void){}
+bool hakios_p1524_disp_no_attempt(void){return false;}
 bool hakios_p545_disp_restored(void){return true;}
 bool hakios_p545_disp_probe(__unused uint32_t want){return false;}
 bool hakios_p545_disp_begin(__unused uint32_t want,__unused uint64_t until){return false;}
