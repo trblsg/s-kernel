@@ -1484,6 +1484,19 @@ static uint32_t hc_spin_us = 2000;              /* boot-arg ufs_native_spin */
 static bool hc_carve_cached;
 static uint64_t hc_copy_ticks, hc_flush_ticks;  /* hc_rw: time copying out of or into the slots' buffers, and flushing them */
 static uint64_t hc_sleeps, hc_cleared, hc_finish_failed;
+/* Elapsed phase counters, not CPU execution time or physical NAND time.
+ * Parallel slots can overlap. No new per-poll logging or IRQ mutation. */
+static uint64_t p152_spin_ticks,p152_sleep_ticks,p152_sleep_count,p152_finish_ticks;
+static uint64_t p152_wait_calls,p152_wait_timeouts,p152_read_db_ticks,p152_write_db_ticks;
+static uint64_t p152_read_n,p152_write_n,p152_copy_bytes,p152_read_copy_ticks,p152_write_copy_ticks;
+static uint64_t p152_us(uint64_t ticks){uint64_t ns=0;absolutetime_to_nanoseconds(ticks,&ns);return ns/1000u;}
+static void p152_wait_note(uint64_t spin,uint64_t sleep,uint64_t n,bool timeout){
+    os_atomic_add(&p152_spin_ticks,spin,relaxed);
+    os_atomic_add(&p152_sleep_ticks,sleep,relaxed);
+    os_atomic_add(&p152_sleep_count,n,relaxed);
+    os_atomic_inc(&p152_wait_calls,relaxed);
+    if(timeout)os_atomic_inc(&p152_wait_timeouts,relaxed);
+}
 enum { HC_BY_DB, HC_BY_CNR, HC_BY_OCS, HC_BY_N };
 static const char *const hc_by_name[HC_BY_N] = { "its doorbell bit clear", "its UTRLCNR bit", "its descriptor and response" };
 static uint64_t hc_done_by[HC_BY_N];
@@ -1612,15 +1625,18 @@ static int
 hc_wait(struct hc_slot *s, const char *what, bool count)
 {
 	uint64_t started = mach_absolute_time(), us, polls = 1;
+    uint64_t spin=0,sleep=0,sleep_n=0,phase=0;
 	uint32_t bit = 1u << s->number, ocs;
 	bool slept = false;
 	int by;
 
 	for (;;) {
+        phase=mach_absolute_time();
 		while ((by = hc_done_sign(s)) == 0 && hc_us_since(started) < hc_spin_us) {
 			polls++;
 			__builtin_arm_yield();
 		}
+        spin+=mach_absolute_time()-phase;
 		if (by != 0) {
 			bool ok;
 
@@ -1644,6 +1660,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 				break;
 			}
 			hc_say("ufs: native: slot %u (%s) not waited for: this path is already off\n", s->number, what);
+            p152_wait_note(spin,sleep,sleep_n,true);
 			return ETIMEDOUT;
 		}
 		us = hc_us_since(started);
@@ -1653,16 +1670,20 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			    hc_read(UFSHC_IS), hc_read(UFSHC_HCS));
 			hc_stuck(s);
 			hc_off();
+            p152_wait_note(spin,sleep,sleep_n,true);
 			return ETIMEDOUT;
 		}
 		if (!slept) {
 			slept = true;
 			os_atomic_inc(&hc_sleeps, relaxed);
 		}
+        phase=mach_absolute_time();
 		IOSleep(1);
+        sleep+=mach_absolute_time()-phase;sleep_n++;
 		polls++;
 	}
 	s->done_at = mach_absolute_time();
+    p152_wait_note(spin,sleep,sleep_n,false);
 	__asm__ volatile ("dsb sy" ::: "memory");
 	hc_dma_sync(s->utrd, 32);
 	hc_dma_sync(s->ucd, hc_soc->rsp_offset + hc_soc->rsp_length);
@@ -1672,6 +1693,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 		hc_dma_sync(s->utrd, 32);
 		ocs = s->utrd[2] & 0xff;
 	}
+    os_atomic_add(&p152_finish_ticks,mach_absolute_time()-s->done_at,relaxed);
 	os_atomic_add(&hc_polls, polls, relaxed);
 	if (count) {
 		os_atomic_add(&hc_wait_us, hc_us_since(started), relaxed);
@@ -2016,6 +2038,7 @@ hc_rw(uint8_t lun, uint64_t offset, uint8_t *buf, uint64_t len, bool write)
 				/* nothing of the buffer is left in a cache to be written back over what the controller writes */
 				FlushPoC_DcacheRegion((vm_offset_t)s->data, (size_t)blocks * BLOCK);
 				os_atomic_add(&hc_copy_ticks, t1 - t0, relaxed);
+                if(write){os_atomic_add(&p152_write_copy_ticks,t1-t0,relaxed);os_atomic_add(&p152_copy_bytes,take,relaxed);}
 				os_atomic_add(&hc_flush_ticks, mach_absolute_time() - t1, relaxed);
 			}
 			e = hc_place(s, &c, (uint32_t)blocks * BLOCK);
@@ -2060,12 +2083,19 @@ hc_rw(uint8_t lun, uint64_t offset, uint8_t *buf, uint64_t len, bool write)
 				os_atomic_inc(&hc_requests, relaxed);
 				os_atomic_add(&hc_bytes, (uint64_t)e->blocks * BLOCK, relaxed);
 				hc_speed_add(e->slot, write, (uint64_t)e->blocks * BLOCK);
+                if(e->slot->rung && e->slot->done_at>=e->slot->rung){
+                    uint64_t elapsed=e->slot->done_at-e->slot->rung;
+                    if(write){os_atomic_add(&p152_write_db_ticks,elapsed,relaxed);os_atomic_inc(&p152_write_n,relaxed);}
+                    else{os_atomic_add(&p152_read_db_ticks,elapsed,relaxed);os_atomic_inc(&p152_read_n,relaxed);}
+                }
 				if (write) {
 					os_atomic_inc(&hc_writes, relaxed);
 					os_atomic_add(&hc_write_bytes, (uint64_t)e->blocks * BLOCK, relaxed);
 				} else if (error == 0) {
 					memcpy(e->to, e->slot->data + e->skip, e->take);
-					os_atomic_add(&hc_copy_ticks, mach_absolute_time() - t1, relaxed);
+                    uint64_t copy=mach_absolute_time()-t1;
+					os_atomic_add(&hc_copy_ticks, copy, relaxed);
+                    os_atomic_add(&p152_read_copy_ticks,copy,relaxed);os_atomic_add(&p152_copy_bytes,e->take,relaxed);
 				}
 			} else if (error == 0) {
 				error = r == EAGAIN ? EIO : r;
@@ -2764,6 +2794,24 @@ hc_report(const char *when, bool late)
 	}
 }
 
+/* Cumulative snapshots; atomically sampled fields, not a transaction
+ * across concurrent slots. No read of clear-on-read controller status. */
+static int p152_ufs_latency_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[550];uint64_t slot,lock;
+    lck_mtx_lock(&hc_lock);slot=hc_slot_wait_ticks;lock=hc_lock_ticks;lck_mtx_unlock(&hc_lock);
+#define P152_U(v) (unsigned long long)os_atomic_load(&(v),relaxed)
+#define P152_T(v) (unsigned long long)p152_us(os_atomic_load(&(v),relaxed))
+    snprintf(out,sizeof(out),"version=1 waits=%llu timeouts=%llu polls=%llu sleep_n=%llu spin_us=%llu sleep_us=%llu finish_us=%llu read_n=%llu write_n=%llu read_db_us=%llu write_db_us=%llu slot_us=%llu lock_us=%llu copy_bytes=%llu read_copy_us=%llu write_copy_us=%llu flush_us=%llu cpu_runtime=0 irq=0 direct_prdt=0",
+        P152_U(p152_wait_calls),P152_U(p152_wait_timeouts),P152_U(hc_polls),P152_U(p152_sleep_count),
+        P152_T(p152_spin_ticks),P152_T(p152_sleep_ticks),P152_T(p152_finish_ticks),
+        P152_U(p152_read_n),P152_U(p152_write_n),P152_T(p152_read_db_ticks),P152_T(p152_write_db_ticks),
+        (unsigned long long)p152_us(slot),(unsigned long long)p152_us(lock),P152_U(p152_copy_bytes),
+        P152_T(p152_read_copy_ticks),P152_T(p152_write_copy_ticks),P152_T(hc_flush_ticks));
+#undef P152_U
+#undef P152_T
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_ufs_latency_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_ufs_latency_stats,"A","Elapsed UFS phase sums; not CPU or NAND time");
 /* The speed line of the summary (hakios_ufs_summary): false while this kernel's driver is not in use */
 bool
 ufshc_speed(char *buf, size_t size)

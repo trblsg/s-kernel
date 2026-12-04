@@ -152,6 +152,7 @@ power   bsd/dev/hakios.thermal.c
 power   bsd/dev/hakios.thermal_provider.c
 power   bsd/dev/hakios.thermal_provider.h
 power   bsd/dev/hakios.p12714_policy.h
+power   bsd/dev/hakios.p152_policy.h
 power   bsd/dev/hakios.pmic.c
 power   bsd/dev/hakios.s2mps18_rtc.c
 power   bsd/dev/hakios.battguard.c

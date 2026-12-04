@@ -1253,6 +1253,7 @@ extern int hakios_display_requested_on(void);
 static bool p148_capture_idle(void);
 static uint32_t p148_abox_request,p148_abox_fault,p148_abox_pauses,p148_abox_resumes,p148_abox_denied;
 static uint32_t p148_abox_qmask,p148_abox_smask;
+static uint32_t p152_abox_races;
 static uint64_t p149_abox_at,p149_abox_ticks;
 static bool p148_abox_restore_clocks(void){
     bool ok=true;
@@ -1273,6 +1274,7 @@ static bool p148_abox_restore_clocks(void){
 static bool p148_abox_release_clocks(void){
     if(!__atomic_load_n(&p148_abox_request,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE))return true;
+    const uint32_t demand=__atomic_load_n(&hakios_p127_audio_event,__ATOMIC_ACQUIRE);
     const uint32_t qmask=(QCHANNEL_ACLK|QCHANNEL_BCLK_UAIF1)&~qch_was;
     const uint32_t smask=1u&~syspower_was;
     if(!hakios_p148_guarded_off() || !p127_abox_quiet() ||
@@ -1283,12 +1285,25 @@ static bool p148_abox_release_clocks(void){
         __atomic_fetch_add(&p148_abox_denied,1,__ATOMIC_RELAXED);return true;
     }
     if(!qmask && !smask)return true;
+    if(demand!=__atomic_load_n(&hakios_p127_audio_event,__ATOMIC_ACQUIRE) || !p127_abox_quiet() || !p148_capture_idle()){
+        __atomic_fetch_add(&p152_abox_races,1,__ATOMIC_RELAXED);return true;
+    }
     /* Record both potential mutations before the first write. On an
      * uncertain response, restore both rather than guessing ownership. */
     p148_abox_qmask=qmask;p148_abox_smask=smask;
     bool ok=!qmask || !(poke_bits(&abox,"Rev14.8 QCH release",ABOX_QCHANNEL_DISABLE,qmask,0)&qmask);
     if(ok && smask)ok=!(poke_bits(&abox,"Rev14.8 SYSPOWER release",ABOX_SYSPOWER_CTRL,smask,0)&smask);
-    if(ok){__atomic_store_n(&p149_abox_at,mach_absolute_time(),__ATOMIC_RELEASE);__atomic_fetch_add(&p148_abox_pauses,1,__ATOMIC_RELAXED);return true;}
+    if(ok){
+        __atomic_store_n(&p149_abox_at,mach_absolute_time(),__ATOMIC_RELEASE);
+        __atomic_fetch_add(&p148_abox_pauses,1,__ATOMIC_RELAXED);
+        /* Worker owns hardware. Feed/capture/route publication can race
+         * with release; restore before returning to any consumer MMIO. */
+        if(demand!=__atomic_load_n(&hakios_p127_audio_event,__ATOMIC_ACQUIRE) || !p127_abox_quiet() || !hakios_p148_guarded_off()){
+            __atomic_fetch_add(&p152_abox_races,1,__ATOMIC_RELAXED);
+            return p148_abox_restore_clocks();
+        }
+        return true;
+    }
     __atomic_store_n(&p148_abox_fault,1,__ATOMIC_RELEASE);
     return p148_abox_restore_clocks();
 }
@@ -1305,10 +1320,11 @@ static int p148_abox_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_abox_clocks,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_abox_ctl,"I","Guarded OFF opt-in owned QCH/SYSPOWER release after RDMA stop");
 static int p148_abox_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     uint64_t ns=0;absolutetime_to_nanoseconds(__atomic_load_n(&p149_abox_ticks,__ATOMIC_RELAXED),&ns);
-    char out[280];snprintf(out,sizeof(out),"version=1 request=%u pauses=%u resumes=%u denied=%u fault=%u released_ms=%llu released_now=%u",
+    char out[280];snprintf(out,sizeof(out),"version=1 request=%u pauses=%u resumes=%u denied=%u fault=%u released_ms=%llu released_now=%u demand_races=%u",
         __atomic_load_n(&p148_abox_request,__ATOMIC_ACQUIRE),__atomic_load_n(&p148_abox_pauses,__ATOMIC_RELAXED),
         __atomic_load_n(&p148_abox_resumes,__ATOMIC_RELAXED),__atomic_load_n(&p148_abox_denied,__ATOMIC_RELAXED),
-        __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE),(unsigned long long)(ns/NSEC_PER_MSEC),__atomic_load_n(&p149_abox_at,__ATOMIC_ACQUIRE)!=0);
+        __atomic_load_n(&p148_abox_fault,__ATOMIC_ACQUIRE),(unsigned long long)(ns/NSEC_PER_MSEC),__atomic_load_n(&p149_abox_at,__ATOMIC_ACQUIRE)!=0,
+        __atomic_load_n(&p152_abox_races,__ATOMIC_RELAXED));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_abox_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_abox_stats,"A","ABOX owned clock release/readback evidence");

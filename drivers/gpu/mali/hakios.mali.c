@@ -3107,6 +3107,8 @@ gov_window(uint64_t now, uint64_t busy)
         unsigned stale=mc<1000 || hakios_exynos_tmu_age_ms()>2000;
         unsigned thermal=p14_gpu_cap(mc,stale,gov_cap);
         if(thermal<4)cap=MIN(cap,thermal);
+        /* Same TMU generation as the CPU/FPS coordinator, lower-only. */
+        cap=MIN(cap,hakios_p152_gpu_cap());
         if(stale || mc>=72000)p14_gpu_floor_suppressed=1;
         else if(mc<68000)p14_gpu_floor_suppressed=0;
     }

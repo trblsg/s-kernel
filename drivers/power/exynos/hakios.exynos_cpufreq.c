@@ -159,6 +159,7 @@
 #include "hakios.p12713_floor.h"
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
+#include "hakios.p152_policy.h"
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
@@ -1073,6 +1074,54 @@ big_busy(const struct cluster *c)
 #include "hakios.p1274_lab.h"
 #include "hakios.p12753.h"
 
+/* Governor owns ramp state. Atomic caps are read by all existing
+ * demand/boost paths, including the first request at governor startup. */
+static struct p152_ramp p152_startup;
+static uint32_t p152_start_row[2],p152_top_row[2],p152_start_cap[2];
+static unsigned p152_start_rows,p152_start_done,p152_start_valid,p152_start_ready;
+static uint64_t p152_start_ms(void){
+    uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/NSEC_PER_MSEC;
+}
+static void p152_start_init(void){
+    if(!p1463_repair_boot)return;
+    unsigned target[2]={1053000u,1261000u};
+    for(unsigned i=0;i<2;i++){
+        struct cluster *c=&clusters[i];
+        /* Select only exact table rows, never request an invented OPP.
+         * Do not put the boot floor below the configured loader floor. */
+        p152_start_row[i]=level_at_most(c,MAX(c->floor,MIN(target[i],c->ceiling)));
+        p152_top_row[i]=level_at_most(c,c->ceiling);
+        if(c->levels[p152_start_row[i]]<c->floor)p152_start_row[i]=level_at_least(c,c->floor);
+        __atomic_store_n(&p152_start_cap[i],c->levels[p152_start_row[i]],__ATOMIC_RELEASE);
+    }
+    p152_startup.start=p152_start_ms();
+    if(!p152_startup.start)p152_startup.start=1;
+    __atomic_store_n(&p152_start_valid,1,__ATOMIC_RELEASE);
+}
+static void p152_start_tick(void){
+    if(!__atomic_load_n(&p152_start_valid,__ATOMIC_ACQUIRE) || p152_startup.done)return;
+    unsigned ready=hakios_p152_ready() && temp_fresh(&clusters[0]) && temp_fresh(&clusters[1]);
+    __atomic_store_n(&p152_start_ready,ready,__ATOMIC_RELAXED);
+    unsigned n=MAX(p152_start_row[0]-p152_top_row[0],p152_start_row[1]-p152_top_row[1]);
+    unsigned rows=p152_ramp_step(&p152_startup,p152_start_ms(),ready,n);
+    for(unsigned i=0;i<2;i++){
+        unsigned span=p152_start_row[i]-p152_top_row[i];
+        unsigned khz=p152_startup.done?0:clusters[i].levels[p152_start_row[i]-MIN(rows,span)];
+        __atomic_store_n(&p152_start_cap[i],khz,__ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&p152_start_rows,rows,__ATOMIC_RELAXED);
+    __atomic_store_n(&p152_start_done,p152_startup.done,__ATOMIC_RELEASE);
+}
+static int p152_startup_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[360];snprintf(out,sizeof(out),"version=1 enabled=%u ready=%u released_rows=%u done=%u little_cap=%u big_cap=%u hold_ms=60000 release_ms=500 cached_little_khz=%u cached_big_khz=%u measured_little_mhz=%u measured_big_mhz=%u",
+        __atomic_load_n(&p152_start_valid,__ATOMIC_ACQUIRE),__atomic_load_n(&p152_start_ready,__ATOMIC_RELAXED),
+        __atomic_load_n(&p152_start_rows,__ATOMIC_RELAXED),__atomic_load_n(&p152_start_done,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p152_start_cap[0],__ATOMIC_ACQUIRE),__atomic_load_n(&p152_start_cap[1],__ATOMIC_ACQUIRE),
+        __atomic_load_n(&clusters[0].cur,__ATOMIC_RELAXED),__atomic_load_n(&clusters[1].cur,__ATOMIC_RELAXED),
+        __atomic_load_n(&clusters[0].measured,__ATOMIC_RELAXED),__atomic_load_n(&clusters[1].measured,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_startup_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_startup_stats,"A","Boot OPP hold and fresh-only release");
 static uint32_t
 ceiling_now(struct cluster *c)
 {
@@ -1126,6 +1175,12 @@ ceiling_now(struct cluster *c)
        max>off_cap){
         max=off_cap;
         __atomic_fetch_add(&p13_big_cap_hits,1,__ATOMIC_RELAXED);
+    }
+    if(p1463_repair_boot){
+        unsigned idx=c==&clusters[1],boot=__atomic_load_n(&p152_start_cap[idx],__ATOMIC_ACQUIRE);
+        unsigned thermal=hakios_p152_cpu_cap(idx);
+        if(boot)max=MIN(max,boot);
+        if(thermal)max=MIN(max,thermal);
     }
 	if(c==&clusters[0] && p1279_profile){
         uint32_t requested=c->levels[level_at_most(c,max)];
@@ -1881,7 +1936,8 @@ cool(struct cluster *c)
 
 	c->temp_mc = read_temp(c);
 	if (c->temp_mc == NOT_READ_MC) {
-		c->thermal = 0;
+		/* Missing data is not evidence of cooling. Rev15.2 keeps the last cap. */
+		if(!p1463_repair_boot)c->thermal = 0;
 	} else if (c->temp_mc >= HOT_CUT_MC) {
 		c->thermal = c->lowest;
 	} else if (c->temp_mc >= c->control_mc) {
@@ -2129,6 +2185,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(ok){
         p148_auto_owned=1;p148_auto_starts++;
         p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
+        p152_cpu_budget=p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
         p150_fast_budget=p150_fast_opt?4u:0u;p150_fast_quiet=0;p150_fast_last=0;
         p1277_auto_quiet=0;
         __atomic_store_n(&p1277_auto_enabled,1,__ATOMIC_RELEASE);
@@ -2160,6 +2217,44 @@ static int p149_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__unuse
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_retry_ctl,"I","Opt-in bounded early CPU/UFS retry after complete restore and quiet; thermal guard unchanged");
+/* Lock-free refusal only, called with ACPM ownership. Never take the
+ * governor/auto mutex under acpm_lock. The closed DISP gate independently
+ * prevents new Auto admission through p1277_l2_restored(). */
+bool hakios_p152_disp_idle(void);
+bool hakios_p152_disp_idle(void){
+    return !__atomic_load_n(&p1277_auto_enabled,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE) && !hakios_p127_mode() &&
+        !__atomic_load_n(&hakios_p12753_busy,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&hakios_p125_lease,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&hakios_p126_lease,__ATOMIC_ACQUIRE);
+}
+/* Admission mutex spans the bounded pulse, auto mutex does not.
+ * Acquire before ACPM; release only after the exclusive gate is restored
+ * or fenced. Prevent a new Auto owner between the two idle observations. */
+bool hakios_p152_disp_claim(void);
+void hakios_p152_disp_release(void);
+bool hakios_p152_disp_claim(void){
+    if(!p1463_repair_boot || !lck_mtx_try_lock(&p1277_admission_lock))return false;
+    if(!lck_mtx_try_lock(&p1277_auto_lock)){lck_mtx_unlock(&p1277_admission_lock);return false;}
+    bool ok=!p148_auto_owned && !p1277_auto_blocks() && hakios_p152_disp_idle() &&
+        !p1277_l2_state && !p1277_l2_request && p1277_auto_legacy_idle();
+    lck_mtx_unlock(&p1277_auto_lock);
+    if(!ok)lck_mtx_unlock(&p1277_admission_lock);
+    return ok;
+}
+void hakios_p152_disp_release(void){lck_mtx_unlock(&p1277_admission_lock);}
+static int p152_cpu_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e;lck_mtx_lock(&p1277_auto_lock);v=(int)p152_cpu_opt;lck_mtx_unlock(&p1277_auto_lock);
+    e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=!p148_auto_owned && !p1277_auto_blocks();
+    if(ok)p152_cpu_opt=(unsigned)v;
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_ctl,"I","Stage5 CPU-only re-admission after exact rollback and 5s quiet");
 static int p150_fast_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e;
     lck_mtx_lock(&p1277_auto_lock);v=(int)p150_fast_opt;lck_mtx_unlock(&p1277_auto_lock);
@@ -2224,6 +2319,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 			ramp_check(mach_absolute_time());
 		}
 		measure(now - then > 0 ? now - then : 1);
+        p152_start_tick();
 		p12753_guard_tick(now); /* opt-in independent boot guard, no profile ownership */
 		p1274_tick(now); /* bounded direct TMU, recorder and lower-only OFF policy */
 		p12753_audit_tick(now); /* delayed battery audit; bounded legacy policy leases */
@@ -2455,6 +2551,7 @@ hakios_exynos_cpufreq_gov_start(void)
 	clusters[0].scion_safe = scion_soc.lit_safe;
 	clusters[1].scion_safe = scion_soc.big_safe;
 	clusters[1].burst = true;
+    p152_start_init();
 	clusters[0].res_khz[0] = clusters[0].res_khz[1] = clusters[0].res_khz[2] = clusters[0].res_khz[3] = 1053001;
 	clusters[1].res_khz[0] = 1261000;
 	clusters[1].res_khz[1] = 1469000;
@@ -2472,7 +2569,8 @@ hakios_exynos_cpufreq_gov_start(void)
 		    "; and by M3s online: 1-2 2314000, 3-4 1794000; 1794000 without temperatures");
 		if (c->cur == 0) {
 			/* (not said: the ceiling is asked for, and from then on the rate is the one asked for) */
-			set_rate(c, c->levels[level_at_most(c, c->ceiling)], c->ceiling);
+            uint32_t cap=p1463_repair_boot?ceiling_now(c):c->ceiling;
+			set_rate(c,c->levels[level_at_most(c,cap)],cap);
 		}
 	}
 	say("cpufreq_gov: every %u ms, the busiest core %u%% busy wanted, down after %u windows; cooling from %d C (big), %d C "

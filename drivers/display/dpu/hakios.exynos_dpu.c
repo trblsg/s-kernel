@@ -865,6 +865,25 @@ static bool p1462_witness_locked(void){
     if(!ok){p1462_violations++;__atomic_store_n(&p148_park_valid,false,__ATOMIC_RELEASE);}
     return ok;
 }
+/* Exclusive DISP access gate owner only: no trigger or shadow writes.
+ * Return the exact retained park epoch, including after a wake request
+ * (adoption itself is fenced until the clock owner restores stock). */
+uint32_t hakios_p152_park_epoch(void);
+uint32_t hakios_p152_park_epoch(void){
+    lck_spin_lock(&psr_lock);
+    uint32_t epoch=0;
+    if(p1462_phase==2 && !p1278_hold && !p545_dpu_masked &&
+       __atomic_load_n(&p148_park_valid,__ATOMIC_ACQUIRE) && !p1462_violations &&
+       p1462_witness_locked())epoch=p1462_epoch;
+    lck_spin_unlock(&psr_lock);return epoch;
+}
+uint32_t hakios_p152_review_epoch(void);
+uint32_t hakios_p152_review_epoch(void){
+    lck_spin_lock(&psr_lock);
+    uint32_t e=p1462_phase==0 && !p1462_closed() && !p1462_violations &&
+        p1462_releases==p1462_epoch?p1462_epoch:0;
+    lck_spin_unlock(&psr_lock);return e;
+}
 bool hakios_p1271462_park(uint32_t frame,bool commands_ok){
     lck_spin_lock(&psr_lock);
     if(!p1278_hold){lck_spin_unlock(&psr_lock);return false;}

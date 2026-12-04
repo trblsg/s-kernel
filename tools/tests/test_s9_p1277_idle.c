@@ -168,6 +168,7 @@ static void reset(void){
     p1277_auto_table_ok=p1277_auto_stage_pass=p1277_auto_was_active=false;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;
+    p152_cpu_opt=p152_cpu_budget=p152_cpu_count=0;p152_cpu_quiet=0;
     hakios_p12712_last_ufs_state=0;
     p1279_auto_pending=false;p1277_auto_enabled=1;p1277_auto_lease=hakios_p127_lease=0;
     p1277_l2_request=p1277_l2_module=p1277_l2_state=p1277_l2_result=p1277_l2_samples=0;
@@ -234,6 +235,20 @@ int main(void){
     hakios_p12712_last_ufs_state=10;temperature=68000;
     advance(2000);assert(!p150_fast_count && !hakios_p127_lease);temperature=61000;
     puts("Rev15 UFS short retry: generation reset, full admission, mixed/read/hot refusal PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=2;
+    p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);
+    advance(1);advance(4999);assert(!p152_cpu_count && !hakios_p127_lease);
+    advance(1);assert(p152_cpu_count==1 && p152_cpu_budget==1 && !hakios_p127_lease);
+    advance(2999);assert(!hakios_p127_lease);
+    advance(1);assert(p1277_auto_state==P77_ACTIVE && hakios_p127_mode()==65);
+    reset();p1277_auto_stage=4;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=2;
+    p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);
+    advance(1);advance(6000);assert(!p152_cpu_count && !hakios_p127_lease);
+    p1277_auto_stage=5;hakios_p12712_last_ufs_state=10;
+    advance(1);advance(6000);assert(!p152_cpu_count && !hakios_p127_lease);
+    puts("Rev15.2 CPU retry: stage5 only, clean I/O state, full admission PASS (mock)");
     reset();start_trial();uint64_t stale=p1277_auto_lease;hakios_p127_lease=0;hakios_p1273_last_stop_lease=stale-1024;advance(1);advance(2000);assert(p1277_auto_lease==stale);advance(16000);assert(p1277_auto_fault==4 && p1277_auto_lease==stale && !p1277_auto_enabled);
     reset();bad_table=true;advance(1);advance(3000);assert(p1277_auto_fault && !hakios_p127_lease);
     reset();start_trial();pmic_error=1;advance(3000);assert(p1277_auto_fault && !hakios_p127_lease);

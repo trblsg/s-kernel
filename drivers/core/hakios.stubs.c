@@ -31,6 +31,16 @@
 #include <sys/hakios.sta.h>
 #include <sys/hakios.virtio_blk.h>
 
+/* Rev15.2 optional driver boundary (also built on non-Exynos targets). */
+bool hakios_p152_disp_wake(void);
+bool hakios_p152_disp_exit(void);
+void hakios_p152_disp_review(void);
+bool hakios_p152_disp_idle(void);
+bool hakios_p152_disp_claim(void);
+void hakios_p152_disp_release(void);
+bool hakios_p152_park_link(void);
+uint32_t hakios_p152_park_epoch(void);
+uint32_t hakios_p152_review_epoch(void);
 /* the ends of a run (loader_return.c, the guards), which have no header of their own */
 void hakios_adsp_stop(void);
 void hakios_adsp_quiesce(void);
@@ -48,6 +58,9 @@ bool hakios_s6e3ha8_blank(int (*say)(const char *, ...));
 bool hakios_p545_disp_enter(__unused bool demand){return true;}
 void hakios_p545_disp_leave(void){}
 bool hakios_p545_disp_wake(void){return true;}
+bool hakios_p152_disp_wake(void){return true;}
+bool hakios_p152_disp_exit(void){return true;}
+void hakios_p152_disp_review(void){}
 bool hakios_p545_disp_restored(void){return true;}
 bool hakios_p545_disp_probe(__unused uint32_t want){return false;}
 bool hakios_p545_disp_begin(__unused uint32_t want,__unused uint64_t until){return false;}
@@ -78,6 +91,9 @@ hakios_rtc_boot_time(uint64_t epoch)
 #ifndef HAKIOS_EXYNOS_CPUFREQ
 bool hakios_p1271463_power_idle(void){return false;}
 bool hakios_p148_auto_wake(void){return true;}
+bool hakios_p152_disp_idle(void){return false;}
+bool hakios_p152_disp_claim(void){return false;}
+void hakios_p152_disp_release(void){}
 bool hakios_p12713_ufs_enter(void);
 void hakios_p12713_ufs_leave(void);
 bool hakios_p12713_ufs_enter(void){return false;}
@@ -274,6 +290,7 @@ void hakios_max98512_quiesce(void) {}
 #ifndef HAKIOS_S6E3HA8
 void hakios_p1271464_present_hint(void){}
 bool hakios_p545_disp_panel_quiet(void){return false;}
+bool hakios_p152_park_link(void){return false;}
 void hakios_s6e3ha8_init(void) {}
 bool hakios_s6e3ha8_blank(__unused int (*say)(const char *, ...)) { return false; }      /* "not blanked" */
 int hakios_s6e3ha8_power(bool on);
@@ -301,6 +318,8 @@ bool hakios_p1271465_awake_abort(void){return false;}
 bool hakios_p1271466_scanout_resync(unsigned quiet_us){(void)quiet_us;return false;}
 void hakios_p1271462_cancel(void){}
 bool hakios_p148_dpu_parked(void){return false;}
+uint32_t hakios_p152_park_epoch(void){return 0;}
+uint32_t hakios_p152_review_epoch(void){return 0;}
 bool hakios_p1271462_park(__unused uint32_t frame,__unused bool commands_ok){return false;}
 bool hakios_p1271462_adopt(void){return false;}
 bool hakios_p1271462_finish(__unused bool commands_ok){return false;}

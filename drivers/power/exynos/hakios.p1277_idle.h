@@ -32,6 +32,8 @@ static uint64_t p149_retry_quiet;
  * No hold/bypass, no change to I/O path, no thermal threshold changes. */
 static uint32_t p150_fast_opt,p150_fast_budget,p150_fast_count;
 static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
+static unsigned p152_cpu_opt,p152_cpu_budget,p152_cpu_count;
+static uint64_t p152_cpu_quiet;
 static uint64_t p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[4];
 /* Split BASE+LITTLE598 from ABOX. Same qualified OPP and all original
  * thermal/IO guards. No warm-voltage experiment is authorized. */
@@ -205,7 +207,7 @@ static bool p12710_transient(unsigned reason,unsigned subreason){
 static void p12710_backoff(uint64_t now){
     p12710_backoff_s=p12710_backoff_s==0?15u:p12710_backoff_s==15?30u:60u;
     p12710_backoff_until=now+p1274_ticks_ms(p12710_backoff_s*1000u);
-    p149_retry_quiet=0;p150_fast_quiet=0;
+    p149_retry_quiet=0;p150_fast_quiet=0;p152_cpu_quiet=0;
     p12710_transient_aborts++;
 }
 static void p12710_backoff_reset(void){p12710_backoff_s=0;p12710_backoff_until=0;}
@@ -729,7 +731,21 @@ static void p1277_auto_tick_locked(uint64_t now){
         else if(!p150_fast_quiet || p150_fast_io_gen!=io_gen){
             p150_fast_quiet=now;p150_fast_io_gen=io_gen;
         }
-        if(p150_fast_quiet && now-p150_fast_quiet>=p1274_ticks_ms(1500)){
+        bool cpu=p152_cpu_opt && p152_cpu_budget &&
+            p1277_auto_stage>=5 && p1277_auto_state==P77_READY &&
+            p1277_auto_last_reason==8 && p12710_last_subreason==2 &&
+            __atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED)==0 &&
+            !p1277_auto_fault && p1273_gate_idle() && p1277_l2_restored() &&
+            !p13_ufs_block_floor() && !hakios_p124_ufs_busy() && !hakios_p12713_ufs_untracked() &&
+            clusters[0].sum_now+clusters[1].sum_now<150u &&
+            !p1277_auto_guard_reason(((now+p1274_ticks_ms(20000))&~(uint64_t)P127_MASK)|P127545_COMPOSITE);
+        if(!cpu)p152_cpu_quiet=0;
+        else if(!p152_cpu_quiet)p152_cpu_quiet=now;
+        if(p152_cpu_quiet && now-p152_cpu_quiet>=p1274_ticks_ms(5000)){
+            p152_cpu_budget--;p152_cpu_count++;p152_cpu_quiet=0;
+            p12710_backoff_until=now;p149_retry_quiet=0;p150_fast_quiet=0;
+            say("p152-cpu-retry: exact CPU-only rollback, quiet5s remaining=%u; full admission follows\n",p152_cpu_budget);
+        }else if(p150_fast_quiet && now-p150_fast_quiet>=p1274_ticks_ms(1500)){
             p150_fast_budget--;p150_fast_count++;p150_fast_last=now;p150_fast_quiet=0;
             p12710_backoff_until=now;p149_retry_quiet=0;
             say("p150-ufs-retry: restored native write abort; quiet1500ms gen=%llu remaining=%u; full admission follows\n",(unsigned long long)io_gen,p150_fast_budget);
@@ -1018,6 +1034,14 @@ static int p149_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127149_idle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p149_idle_stats,"A","Sampled overlapping blockers to Auto Idle admission");
+static int p152_cpu_retry_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned opt=p152_cpu_opt,budget=p152_cpu_budget,count=p152_cpu_count;
+    lck_mtx_unlock(&p1277_auto_lock);
+    char out[120];snprintf(out,sizeof(out),"version=1 enabled=%u budget=%u retries=%u quiet_ms=5000 admission_ms=3000",opt,budget,count);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_stats,"A","CPU-only stage5 early retry evidence");
 static int p150_idle_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     uint64_t t[]={p150_hot_ticks,p150_stale_ticks,p150_invalid_ticks,p150_zone_ticks[0],p150_zone_ticks[1],p150_zone_ticks[2],p150_zone_ticks[3]};

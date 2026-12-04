@@ -1,0 +1,87 @@
+// Compile the actual park pulse and review functions against fake ACPM/MMIO.
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const s=fs.readFileSync(path.join(__dirname,'../../drivers/soc/exynos/hakios.p127545_disp.h'),'utf8').replace(/\r\n/g,'\n');
+function cut(a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)}
+const pre=String.raw`
+#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#define HAKIOS_ACPM_CH_DVFS 0
+struct channel{bool usable,buffer;} channels[1]={{true,false}};
+struct p545_cmu_rates{unsigned disp;};
+static unsigned bus_max,display,epoch,review_epoch,rate,sets;
+static unsigned p545_disp_fault,p545_disp_pending,p545_disp_seen,p545_disp_restored;
+static uint32_t p545_disp_base[2],p545_disp_live_raw[2];
+static bool acpm_ready,p545_dvfs_uncertain,p545_disp_active,p545_disp_touched;
+static bool closed,demand,guarded,idle,thermal,ready,link_ok,fail_lower,fail_restore,late_demand,uncertain_lower;
+static unsigned p152_disp_fault,p152_disp_qual,p152_disp_pending,p152_disp_epoch;
+static unsigned p152_disp_attempts,p152_disp_pulses,p152_disp_refused,p152_disp_last,p152_disp_seen,p152_disp_restored;
+static bool p152_disp_busy;
+static int acpm_lock;
+static void lck_mtx_lock(int *m){assert(*m==0);*m=1;}
+static void lck_mtx_unlock(int *m){assert(*m==1);*m=0;}
+static bool p545_disp_optin(void){return true;}
+static bool p545_disp_closed(void){return closed;}
+static bool p545_disp_close(void){if(closed)return false;closed=true;return true;}
+static void p545_disp_open(void){closed=false;}
+static bool p545_disp_demand(void){return demand;}
+static bool p545_disp_table(void){return true;}
+static bool p545_disp_snap(uint32_t *a,struct p545_cmu_rates *r){assert(closed);a[0]=rate;r->disp=rate;return true;}
+static bool p545_disp_rate_match(unsigned a,unsigned b){return a==b;}
+static bool p545_disp_others_match(struct p545_cmu_rates r){return r.disp!=0;}
+static bool p545_disp_domain_on(void){return true;}
+static bool hakios_p148_guarded_off(void){return guarded && display==0;}
+static bool hakios_p152_disp_idle(void){return idle;}
+static unsigned hakios_p152_ready(void){return ready;}
+static unsigned hakios_p1271463_thermal_stopped(void){return thermal;}
+static unsigned hakios_display_requested_on(void){return display;}
+static unsigned hakios_p152_park_epoch(void){assert(closed && rate==400000);return epoch;}
+static unsigned hakios_p152_review_epoch(void){return review_epoch;}
+static bool hakios_p152_park_link(void){assert(closed && rate==400000);return link_ok;}
+static bool p545_disp_set_locked(unsigned want){
+    assert(closed);sets++;p545_disp_touched=true;
+    if(want==400000 && fail_restore)return false;
+    rate=want;
+    if(want!=400000 && fail_lower){if(uncertain_lower)p545_dvfs_uncertain=true;return false;}
+    return true;
+}
+static bool p545_disp_wait_rate(unsigned want,bool stock){
+    assert(closed);if(rate!=want)return false;
+    if(stock)p545_disp_restored=rate;else p545_disp_seen=rate;
+    return true;
+}
+static void delay(unsigned us){assert(us==20000);if(late_demand){demand=true;display=1;}}
+static void reset(void){
+    bus_max=display=review_epoch=sets=0;epoch=1;rate=400000;
+    p545_disp_fault=p545_disp_pending=p545_disp_seen=p545_disp_restored=0;
+    acpm_ready=guarded=idle=ready=link_ok=true;
+    p545_dvfs_uncertain=p545_disp_active=p545_disp_touched=closed=demand=thermal=fail_lower=fail_restore=late_demand=uncertain_lower=false;
+    p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
+    p152_disp_busy=false;
+}
+`;
+const main=String.raw`
+int main(void){
+    reset();assert(p152_disp_pulse_locked(134000)&&sets==0&&!closed);
+    assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed);
+    assert(p152_disp_pending==200000 && p152_disp_qual==0 && p152_disp_seen==200000);
+    display=1;review_epoch=2;hakios_p152_disp_review();assert(p152_disp_pending==200000);
+    review_epoch=1;hakios_p152_disp_review();assert(p152_disp_pending==0 && p152_disp_qual==1);
+    display=0;epoch=2;assert(p152_disp_pulse_locked(134000)&&sets==5&&rate==400000);
+    assert(p152_disp_pending==134000&&p152_disp_seen==134000&&!closed);
+    display=1;review_epoch=2;hakios_p152_disp_review();assert(p152_disp_qual==3);
+    reset();idle=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
+    reset();link_ok=false;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
+    reset();thermal=true;assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed);
+    reset();fail_lower=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
+    reset();late_demand=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
+    reset();fail_lower=uncertain_lower=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
+    reset();fail_restore=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
+    puts("Rev15.2 actual park pulse, ordered visual qualification and rollback fence PASS");
+}
+`;
+assert(process.argv.length===3);
+fs.writeFileSync(process.argv[2],pre+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+main);
+console.log('Rev15.2 DISP fixture generated; compile/run required');

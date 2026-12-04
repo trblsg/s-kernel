@@ -1034,6 +1034,15 @@ static void p1278_snapshot(const char *where,const struct p1278_link_state *l,co
     }
 }
 static bool p1278_fifo_idle(void){return p1278_fifo_drained(rd(DSIM_FIFOCTRL));}
+/* Called only with the exclusive DISP MMIO gate closed, at stock
+ * clocks. Do not acquire panel_lock beneath the ACPM owner. */
+bool hakios_p152_park_link(void);
+bool hakios_p152_park_link(void){
+    return dsim && panel_lock && panel_asleep && p1278_fifo_idle() &&
+        (rd(DSIM_FIFOCTRL)&EMPTY_RX) && p1278_phy_drained(rd(0x1c));
+}
+extern bool hakios_p152_disp_wake(void);
+extern void hakios_p152_disp_review(void);
 /* Require three consecutive observations of the same frame, drained active
  * DPU channels and stopped data lanes while our TE mask prevents transfers.
  * A queued shadow update cannot start another transfer while held. This
@@ -2026,6 +2035,8 @@ hakios_s6e3ha8_power(bool on)
      * is revoked and the original clock/audio rollback is witnessed. */
     if(on){
         __atomic_store_n(&p148_off_live,0,__ATOMIC_RELEASE);
+        /* Serialize a park-only clock pulse before any panel/DPU access. */
+        if(!hakios_p152_disp_wake())return EIO;
         if(!hakios_p148_auto_wake())return EIO;
     }
 	P545_DISP_GUARD(true,EBUSY);
@@ -2366,7 +2377,9 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
     }
     p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=1;
     p144_visual_pass++;p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
-    lck_mtx_unlock(panel_lock);return 0;
+    lck_mtx_unlock(panel_lock);
+    /* Actual kernel visual approval, outside panel_lock. */
+    hakios_p152_disp_review();return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","Rev8 1 physical operator acceptance of new clean wake, 2 reject/retire");
 static int p1278_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){

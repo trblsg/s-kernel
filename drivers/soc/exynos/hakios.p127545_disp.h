@@ -240,6 +240,126 @@ static int p545_disp_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a
         (unsigned long long)p545_disp_start,(unsigned long long)p545_disp_end);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
+/* Rev15.2 independent park-only pulse. The legacy owner is unchanged.
+ * No held panel/DPU lock across ACPM, no unmask, no persistent low rate.
+ * Host requests once after guarded OFF and before Auto owner. */
+extern bool hakios_p148_guarded_off(void);
+extern uint32_t hakios_p152_park_epoch(void);
+extern uint32_t hakios_p152_review_epoch(void);
+extern bool hakios_p152_park_link(void);
+extern bool hakios_p152_disp_idle(void);
+extern bool hakios_p152_disp_claim(void);
+extern void hakios_p152_disp_release(void);
+extern unsigned hakios_p1271463_thermal_stopped(void);
+extern unsigned hakios_p152_ready(void);
+static unsigned p152_disp_fault,p152_disp_qual,p152_disp_pending,p152_disp_epoch;
+static unsigned p152_disp_attempts,p152_disp_pulses,p152_disp_refused,p152_disp_last,p152_disp_seen,p152_disp_restored;
+static bool p152_disp_busy;
+/* A thermal stop is already latched when this is called. No new pilot
+ * can admit. Preserve emergency return even when rollback is uncertain. */
+bool hakios_p152_disp_exit(void);
+bool hakios_p152_disp_exit(void){
+    uint64_t until=deadline_us(2200000);
+    while(__atomic_load_n(&p152_disp_busy,__ATOMIC_ACQUIRE)){
+        if(mach_absolute_time()>=until)return false;
+        delay_for_interval(10,NSEC_PER_MSEC);
+    }
+    return !__atomic_load_n(&p152_disp_fault,__ATOMIC_ACQUIRE);
+}
+bool hakios_p152_disp_wake(void);
+bool hakios_p152_disp_wake(void){
+    /* Called after OFF witness is revoked and before panel_lock or
+     * adoption. Serialization also covers the close-vs-wake race. */
+    lck_mtx_lock(&acpm_lock);
+    bool ok=!p152_disp_fault && !p152_disp_busy;
+    lck_mtx_unlock(&acpm_lock);return ok;
+}
+void hakios_p152_disp_review(void);
+void hakios_p152_disp_review(void){
+    lck_mtx_lock(&acpm_lock);
+    if(p152_disp_pending && !p152_disp_fault && !p545_dvfs_uncertain &&
+       !p545_disp_closed() && hakios_display_requested_on()==1 &&
+       hakios_p152_review_epoch()==p152_disp_epoch){
+        p152_disp_qual|=p152_disp_pending==200000?1u:2u;
+        p152_disp_pending=0;
+    }
+    lck_mtx_unlock(&acpm_lock);
+}
+static bool p152_disp_pulse_locked(unsigned want){
+    struct p545_cmu_rates r;
+    p152_disp_attempts++;
+    if(!p545_disp_optin() || bus_max || !acpm_ready || p545_dvfs_uncertain ||
+       !channels[HAKIOS_ACPM_CH_DVFS].usable || channels[HAKIOS_ACPM_CH_DVFS].buffer ||
+       p545_disp_active || p545_disp_fault || p545_disp_pending || p152_disp_fault ||
+       p152_disp_pending || p152_disp_busy || !hakios_p148_guarded_off() || !hakios_p152_disp_idle() ||
+       !hakios_p152_ready() || hakios_p1271463_thermal_stopped() ||
+       (want==134000 && !(p152_disp_qual&1u)) ||
+       (want==200000 && (p152_disp_qual&1u)) ||
+       (want==134000 && (p152_disp_qual&2u))){p152_disp_refused++;return true;}
+    __atomic_store_n(&p152_disp_busy,true,__ATOMIC_RELEASE);
+    if(!p545_disp_close()){__atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);p152_disp_refused++;return true;}
+    uint32_t epoch=0;
+    bool pre=hakios_p148_guarded_off() && hakios_p152_disp_idle() && !p545_disp_demand() &&
+        p545_disp_table() && p545_disp_snap(p545_disp_base,&r) &&
+        p545_disp_rate_match(r.disp,400000) && p545_disp_others_match(r);
+    if(pre)epoch=hakios_p152_park_epoch();
+    if(!epoch || !hakios_p152_park_link() || !hakios_p148_guarded_off() ||
+       p545_disp_demand() || epoch==p152_disp_epoch || hakios_p1271463_thermal_stopped() || !hakios_p152_ready()){
+        p545_disp_open();__atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);p152_disp_refused++;return true;
+    }
+    p152_disp_epoch=epoch;p152_disp_last=want;p152_disp_seen=p152_disp_restored=0;
+    p545_disp_touched=false;
+    bool low=p545_disp_set_locked(200000) && p545_disp_wait_rate(200000,false);
+    if(low && want==134000){
+        low=hakios_p148_guarded_off() && !p545_disp_demand() && !hakios_p1271463_thermal_stopped() &&
+            p545_disp_set_locked(134000) && p545_disp_wait_rate(134000,false);
+    }
+    if(low){
+        p152_disp_seen=p545_disp_seen;delay(20000);
+        low=p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_rate_match(r.disp,want) && p545_disp_others_match(r);
+    }
+    bool clean=low && hakios_p148_guarded_off() && !p545_disp_demand() &&
+        hakios_p152_ready() && !hakios_p1271463_thermal_stopped();
+    /* Even an unacknowledged SET could have reached firmware. Never
+     * reopen on uncertainty, even if a later snapshot looks stock. */
+    bool restored=(!p545_disp_touched || p545_disp_set_locked(400000)) &&
+        p545_disp_wait_rate(400000,true) && p545_disp_domain_on() &&
+        p545_disp_snap(p545_disp_live_raw,&r) && p545_disp_others_match(r) &&
+        hakios_p152_park_epoch()==epoch && hakios_p152_park_link() &&
+        !p545_dvfs_uncertain;
+    p545_disp_touched=false;
+    if(!restored){
+        __atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);
+        p152_disp_qual=p152_disp_pending=0;
+        __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return false;
+    }
+    p152_disp_restored=p545_disp_restored;p545_disp_open();
+    if(clean){p152_disp_pending=want;p152_disp_pulses++;}
+    else p152_disp_refused++;
+    __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
+    return true;
+}
+static int p152_disp_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=200000 && v!=134000)return EINVAL;
+    if(!hakios_p152_disp_claim()){
+        lck_mtx_lock(&acpm_lock);p152_disp_attempts++;p152_disp_refused++;lck_mtx_unlock(&acpm_lock);
+        return 0;
+    }
+    lck_mtx_lock(&acpm_lock);
+    bool ok=p152_disp_pulse_locked((unsigned)v);
+    lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return ok?0:EIO;
+}
+static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[300];lck_mtx_lock(&acpm_lock);
+    snprintf(out,sizeof(out),"version=1 attempts=%u pulses=%u refused=%u epoch=%u target=%u seen=%u restored=%u pending=%u qual=%u fault=%u active=%u transport_uncertain=%u persistent=0",
+        p152_disp_attempts,p152_disp_pulses,p152_disp_refused,p152_disp_epoch,p152_disp_last,p152_disp_seen,p152_disp_restored,
+        p152_disp_pending,p152_disp_qual,p152_disp_fault,p152_disp_busy,p545_dvfs_uncertain);
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
 SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_disp_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_disp_probe_sysctl,"I","Explicit guarded parked 20ms DISP pulse; stock restored before visual review");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_disp_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_disp_stats,"A","Park epoch and isolated pulse qualification");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127545_disp_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p545_disp_stats_sysctl,"A","Isolated DISP candidate, selected clock and rollback witness");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127545_disp_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p545_disp_review_sysctl,"I","Approve same-boot DISP pilot after actual new scanout and visual review; 0 revoke");

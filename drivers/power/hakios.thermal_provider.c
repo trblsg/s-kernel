@@ -10,6 +10,7 @@
  * phone's log is what it was.
  */
 #include <stdint.h>
+#include <stdbool.h>
 #include <libkern/libkern.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -17,6 +18,7 @@
 
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
+#include "hakios.p152_policy.h"
 #include <kern/clock.h>
 
 SYSCTL_DECL(_kern_hakios);
@@ -80,10 +82,31 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, thermal_reads, CTLTYPE_INT | CTLFLAG_RD | CT
 
 /* Only TMU worker updates heat. Other callers consume atomic publications. */
 static struct p14_heat p14_heat;
+static struct p152_heat p152_heat={.gpu=4};
+static uint64_t p152_word; /* ms[63:16], valid[15], gpu[14:12], state[10:8], fps[7:0] */
+static uint64_t p152_samples;
+static int p152_slopes[3];
+static unsigned p152_rise_mask;
+static uint64_t p152_ms(void){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/NSEC_PER_MSEC;}
+static uint64_t p152_read(void){
+    uint64_t w=__atomic_load_n(&p152_word,__ATOMIC_ACQUIRE),at=w>>16,now=p152_ms();
+    if(!at || now<at || now-at>2000){
+        unsigned state=((w>>8)&7u)==P152_CRITICAL?P152_CRITICAL:P152_BLIND;
+        return (uint64_t)(state<<8)|20u;
+    }
+    return w;
+}
+unsigned hakios_p152_state(void){return (unsigned)((p152_read()>>8)&7u);}
+unsigned hakios_p152_cpu_cap(unsigned big){return p152_cpu_limit(hakios_p152_state(),big);}
+unsigned hakios_p152_gpu_cap(void){return (unsigned)((p152_read()>>12)&7u);}
+unsigned hakios_p152_ready(void){
+    uint64_t w=p152_read();return (w&(1u<<15)) && ((w>>8)&7u)==P152_NORMAL;
+}
 static unsigned p14_enabled,p14_fps,p14_stop,p14_requested,p14_effective,p14_measured,p14_unsatisfied;
 static uint64_t p14_at,p14_transitions,p14_refused;
 static uint64_t p14_batt_at;
 static uint64_t p14_batt_word;
+static unsigned p152_batt_pub;
 static unsigned p14_stop_reason,p14_soc_strikes,p14_batt_strikes;
 static unsigned p14_physical_mhz;
 static int p141_slope,p141_hottest,p141_battery;
@@ -99,8 +122,10 @@ void hakios_p12714_measure(unsigned mhz){__atomic_store_n(&p14_physical_mhz,mhz,
 void hakios_p12714_battery_sample(int hundredths,unsigned valid){
     uint64_t prev=__atomic_load_n(&p14_batt_word,__ATOMIC_RELAXED);
     uint64_t seq=(uint32_t)(prev>>32)+1u;
-    __atomic_store_n(&p14_batt_at,mach_absolute_time(),__ATOMIC_RELEASE);
-    __atomic_store_n(&p14_batt_word,(seq<<32)|(uint32_t)(valid?hundredths:-27300),__ATOMIC_RELEASE);
+    __atomic_add_fetch(&p152_batt_pub,1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p14_batt_at,mach_absolute_time(),__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p14_batt_word,(seq<<32)|(uint32_t)(valid?hundredths:-27300),__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&p152_batt_pub,1,__ATOMIC_SEQ_CST);
 }
 void hakios_p12714_ceiling(unsigned requested,unsigned attainable,unsigned measured){
     __atomic_store_n(&p14_requested,requested,__ATOMIC_RELAXED);
@@ -113,17 +138,25 @@ unsigned hakios_p12714_frame_budget(void){
     uint64_t at=__atomic_load_n(&p14_at,__ATOMIC_ACQUIRE),now=mach_absolute_time(),ns=0;
     if(at && now>=at)absolutetime_to_nanoseconds(now-at,&ns);
     if(!at || now<at || ns>3000000000ull)return 20;
-    return __atomic_load_n(&p14_fps,__ATOMIC_ACQUIRE);
+    return (unsigned)(p152_read()&255u);
 }
 unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     if(!hakios_p12714_enabled())return 0;
     uint64_t now=mach_absolute_time(),ns=0;absolutetime_to_nanoseconds(now,&ns);
-    uint64_t sample=__atomic_load_n(&p14_batt_word,__ATOMIC_ACQUIRE),at=__atomic_load_n(&p14_batt_at,__ATOMIC_ACQUIRE),age=0;
+    unsigned pub=__atomic_load_n(&p152_batt_pub,__ATOMIC_SEQ_CST);
+    uint64_t sample=__atomic_load_n(&p14_batt_word,__ATOMIC_SEQ_CST),at=__atomic_load_n(&p14_batt_at,__ATOMIC_SEQ_CST),age=0;
+    if((pub&1u) || pub!=__atomic_load_n(&p152_batt_pub,__ATOMIC_SEQ_CST))at=0;
     if(at && now>=at)absolutetime_to_nanoseconds(now-at,&age);
     int battery=(!at || now<at || age>15000000000ull)?-27300:(int32_t)sample;
     unsigned before=p14_heat.fps;
-    unsigned fps=p14_heat_step(&p14_heat,big,lit,gpu,hottest,battery,(unsigned)(sample>>32),
+    unsigned fps=p152_step(&p152_heat,&p14_heat,big,lit,gpu,hottest,battery,(unsigned)(sample>>32),
         __atomic_load_n(&p14_unsatisfied,__ATOMIC_ACQUIRE),ns/1000000);
+    for(unsigned i=0;i<3;i++)__atomic_store_n(&p152_slopes[i],p152_heat.slope[i],__ATOMIC_RELAXED);
+    __atomic_store_n(&p152_rise_mask,p152_heat.rise_mask,__ATOMIC_RELAXED);
+    uint64_t w=((ns/1000000)<<16)|((uint64_t)p152_heat.valid<<15)|
+        ((uint64_t)p152_heat.gpu<<12)|((uint64_t)p152_heat.state<<8)|fps;
+    __atomic_store_n(&p152_word,w,__ATOMIC_RELEASE);
+    __atomic_fetch_add(&p152_samples,1,__ATOMIC_RELAXED);
     if(before!=fps){
         __atomic_fetch_add(&p14_transitions,1,__ATOMIC_RELAXED);
         printf("p12714-thermal: fps=%u previous=%u big=%d little=%d gpu=%d hottest=%d battery_hundredths=%d unsatisfied=%u\n",
@@ -139,6 +172,19 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     __atomic_store_n(&p14_at,now,__ATOMIC_RELEASE);
     return p14_heat.stop_reason;
 }
+static int p152_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=152;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_revision,"I","Rev15.2 coordinated thermal and platform qualification");
+static int p152_thermal_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    uint64_t w=p152_read();
+    unsigned state=(unsigned)((w>>8)&7u);
+    char out[384];snprintf(out,sizeof(out),"version=1 samples=%llu sample_ms=%llu state=%u valid=%u fps=%u big_cap=%u little_cap=%u gpu_cap=%u slope_big=%d slope_little=%d slope_gpu=%d rise_mask=%u stop_reason=%u",
+        (unsigned long long)__atomic_load_n(&p152_samples,__ATOMIC_RELAXED),(unsigned long long)(w>>16),state,(unsigned)((w>>15)&1u),(unsigned)(w&255u),
+        p152_cpu_limit(state,1),p152_cpu_limit(state,0),(unsigned)((w>>12)&7u),
+        __atomic_load_n(&p152_slopes[0],__ATOMIC_RELAXED),__atomic_load_n(&p152_slopes[1],__ATOMIC_RELAXED),__atomic_load_n(&p152_slopes[2],__ATOMIC_RELAXED),
+        __atomic_load_n(&p152_rise_mask,__ATOMIC_RELAXED),__atomic_load_n(&p14_stop_reason,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_thermal_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_thermal_stats,"A","Coordinated cap publication; slope telemetry sampled separately");
 static int p12714_thermal_stats (__unused struct sysctl_oid *oidp,__unused void *arg1,__unused int arg2,struct sysctl_req *req) {
     char out[384];
     snprintf(out,sizeof(out),"version=2 enabled=%u fps=%u requested=%u attainable=%u cached=%u measured_mhz=%u unsatisfied=%u transitions=%llu denied_set=%llu stop=%u stop_reason=%u soc_strikes=%u battery_strikes=%u",
@@ -157,11 +203,24 @@ static int p12714_fps (__unused struct sysctl_oid *oidp,__unused void *arg1,__un
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12714_fps,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12714_fps,"I","Rev14 producer FPS ceiling");
 
 static uint64_t p14_vsync_sent,p14_vsync_dropped,p14_vsync_limited;
+static uint64_t p152_vsync_off_sent,p152_vsync_off_dropped,p152_vsync_off_limited;
+extern bool hakios_p148_guarded_off(void);
 void hakios_p12714_vsync_witness(unsigned limited,unsigned delivered){
     if(!hakios_p12714_enabled())return;
+    if(hakios_p148_guarded_off()){
+        __atomic_fetch_add(delivered?&p152_vsync_off_sent:&p152_vsync_off_dropped,1,__ATOMIC_RELAXED);
+        if(limited)__atomic_fetch_add(&p152_vsync_off_limited,1,__ATOMIC_RELAXED);
+    }
     __atomic_fetch_add(delivered?&p14_vsync_sent:&p14_vsync_dropped,1,__ATOMIC_RELAXED);
     if(limited)__atomic_fetch_add(&p14_vsync_limited,1,__ATOMIC_RELAXED);
 }
+static int p152_vsync_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[190];snprintf(out,sizeof(out),"version=1 sent=%llu dropped=%llu limited=%llu scope=guarded_off_notifications pacing_changed=0",
+        (unsigned long long)__atomic_load_n(&p152_vsync_off_sent,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p152_vsync_off_dropped,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p152_vsync_off_limited,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_vsync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_vsync_stats,"A","Residual software vsync notifications during guarded OFF");
 static int p12714_pacing_stats (__unused struct sysctl_oid *oidp,__unused void *arg1,__unused int arg2,struct sysctl_req *req) {
     char out[180];
     snprintf(out,sizeof(out),"version=1 fps=%u sent=%llu dropped=%llu limited=%llu scope=notifications_only",

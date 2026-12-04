@@ -39,4 +39,9 @@ void hakios_p12714_denied_set(void);
 void hakios_p12714_measure(unsigned mhz);
 unsigned hakios_p12714_stop_claim(void);
 void hakios_p12714_vsync_witness(unsigned limited,unsigned delivered);
+/* Rev15.2: coherent compact TMU publication, stale readers fail closed. */
+unsigned hakios_p152_state(void);
+unsigned hakios_p152_cpu_cap(unsigned big);
+unsigned hakios_p152_gpu_cap(void);
+unsigned hakios_p152_ready(void);
 #endif /* _HAKIOS_THERMAL_PROVIDER_H_ */

@@ -262,6 +262,11 @@ power_off_or_return(void)
 	if (power_off) {
 		(void)hakios_exynos_power_off("tmu: 3", say);  /* returns only if the phone is not off (hakios.exynos_poweroff.c) */
 	}
+    /* Preserve immediate physical power-off above. For return to loader,
+     * let an already-running bounded DISP pulse retire; never wait forever
+     * or suppress the existing emergency path on uncertainty. */
+    extern bool hakios_p152_disp_exit(void);
+    if(!hakios_p152_disp_exit())say("p152-thermal: DISP rollback uncertain; emergency loader return retained\n");
 	hakios_var_save_on_return();
 	hakios_adreno_stop();
 	hakios_wifi_stop();
