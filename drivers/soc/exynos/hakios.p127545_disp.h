@@ -447,6 +447,7 @@ static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,
         p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
+SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_disp_hold_sysctl,"I","Ordered reviewed isolated DISP hold, encoded kHz plus seconds");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_disp_hold_stats,"A","Bounded isolated park hold evidence");
 static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -456,7 +457,6 @@ static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
         p152_disp_pending,p152_disp_qual,p152_disp_fault,p152_disp_busy,p545_dvfs_uncertain,p1521_disp_phase,p1521_disp_reason);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
-SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_disp_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_disp_probe_sysctl,"I","Explicit guarded parked 20ms DISP pulse; stock restored before visual review");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_disp_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_disp_stats,"A","Park epoch and isolated pulse qualification");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127545_disp_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p545_disp_stats_sysctl,"A","Isolated DISP candidate, selected clock and rollback witness");

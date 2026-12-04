@@ -220,6 +220,7 @@
 #include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <os/atomic_private.h>
 #include <libkern/libkern.h>
 #include <stdarg.h>
@@ -1777,11 +1778,14 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
         if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
             uint64_t gen=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE),deadline;
             clock_interval_to_deadline(1000,NSEC_PER_USEC,&deadline);
-            assert_wait_deadline((event_t)&p1522_irq_gen,THREAD_UNINT,deadline);
-            if(hc_dead || hc_closed || gen!=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE) ||
-               (!by && hc_done_sign(s)))clear_wait(current_thread(),THREAD_AWAKENED);
-            os_atomic_inc(&p1522_irq_waits,relaxed);
-            if(thread_block(THREAD_CONTINUE_NULL)==THREAD_TIMED_OUT)os_atomic_inc(&p1522_irq_timeouts,relaxed);
+            wait_result_t w=assert_wait_deadline((event_t)&p1522_irq_gen,THREAD_UNINT,deadline);
+            if(w==THREAD_WAITING){
+                if(hc_dead || hc_closed || gen!=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE) ||
+                   (!by && hc_done_sign(s)))clear_wait(current_thread(),THREAD_AWAKENED);
+                os_atomic_inc(&p1522_irq_waits,relaxed);
+                w=thread_block(THREAD_CONTINUE_NULL);
+            }
+            if(w==THREAD_TIMED_OUT)os_atomic_inc(&p1522_irq_timeouts,relaxed);
         }else IOSleep(1);
         sleep+=mach_absolute_time()-phase;sleep_n++;
 		polls++;
