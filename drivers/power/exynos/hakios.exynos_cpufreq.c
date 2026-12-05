@@ -2230,6 +2230,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         p148_auto_owned=1;p148_auto_starts++;
         p1525_budget=p1525_cooldown?1u:0u;
         p1526_cool_retry_used=0;p1526_cool_deadline=0;
+        p1527_cool_native=0;p1527_cool_io_gen=0;
         p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
         p152_cpu_budget=p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
         p150_fast_budget=p150_fast_opt?4u:0u;p150_fast_quiet=0;p150_fast_last=0;
@@ -2326,6 +2327,16 @@ static int p1525_cooldown_stats(__unused struct sysctl_oid *o,__unused void *a,_
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_stats,"A","Cooldown starts/restores and qualified OPP/ABOX consumer samples");
+static int p1527_cooldown_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[320];snprintf(out,sizeof(out),"version=1 fresh_stops=%u native_retries=%u gen_resets=%u token=%llu stop_before=%llu stop_at=%llu deadline=%llu before_seq=%llu stop_seq=%llu",
+        p1527_cool_fresh_stops,p1527_cool_native_retries,p1527_cool_gen_resets,
+        (unsigned long long)p1527_cool_last_token,(unsigned long long)p1527_cool_stop_before,
+        (unsigned long long)p1527_cool_stop_at,(unsigned long long)p1526_cool_deadline,
+        (unsigned long long)p1527_cool_seq_before,(unsigned long long)p1527_cool_seq);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_cooldown_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1527_cooldown_stats,"A","Fresh cooldown stop witnesses and bounded native retries");
 static int p1523_ufs_quiet_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e;
     lck_mtx_lock(&p1277_auto_lock);v=(int)p1523_ufs_quiet_ms;lck_mtx_unlock(&p1277_auto_lock);

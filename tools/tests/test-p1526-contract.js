@@ -1,7 +1,7 @@
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const read=p=>fs.readFileSync(path.join(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const idle=read('drivers/power/exynos/hakios.p1277_idle.h');
-for(const x of ['p1526_cool_deadline-now','p1526_cool_retry_used=1;p1525_budget=1','p1525_last_reason==8 && p1526_cool_sub==2','if(transient || cool)','coolopt && p1526_cool_retry_used?8000u:3000u','p1526_cool_guard_lease=lease'])assert(idle.includes(x),x);
+for(const x of ['p1527_retry_expiry(p1526_cool_deadline)','p1526_cool_retry_used=1;p1525_budget=1','p1525_last_reason==8 && p1526_cool_sub==2','if(transient || cool)','coolopt && p1526_cool_retry_used && !p1527_cool_native?8000u:3000u','p1526_cool_guard_lease=lease'])assert(idle.includes(x),x);
 assert(idle.includes('if(!cool && (lease&~(uint64_t)P127_MASK)-now'));
 const ctl=read('drivers/power/exynos/hakios.exynos_cpufreq.c');
 assert(ctl.includes('p1526_cool_retry_used=0;p1526_cool_deadline=0'));

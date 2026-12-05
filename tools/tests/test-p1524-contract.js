@@ -23,10 +23,10 @@ assert(e.indexOf('p1524_gl_flush(e,"transition")')<e.indexOf('e->p1524_gl_epoch+
 assert(e.includes('if(mandatory)e->p1524_gl.mandatory++;else e->p1524_gl.stride_hits++'));
 assert(e.includes('p1524_gl_flush(e,"periodic")'));
 const a=read('xnu/p1523-apfs-cursor.mjs');
-assert(a.includes('vnode_lookup("/System/Library/Frameworks"'));
+assert(a.includes('paths[]={"/System/Library/Frameworks"') && a.includes('vnode_lookup(paths[b]'));
 assert(a.includes('calls<256') && a.includes('VNOP_READDIR(vp,uio,0,&eof,&n,ctx)'));
 assert(a.includes('p1524_apfs_writable') && a.includes('p1524_apfs_unsealed'));
 const u=read('drivers/usb/hakios.dwc3.c');
-assert(u.includes('kernel_sysctlbyname("kern.hakios.p1524_apfs_dir_probe"'));
-assert(u.includes('dir_probe=!strcmp(arg,"kern.hakios.p1524_apfs_dir_probe")'));
+assert(u.includes('kernel_sysctlbyname(node,p1524_dir_usb_result'));
+assert(u.includes('case 0:return "kern.hakios.p1524_apfs_dir_probe"') && u.includes('!strcmp(arg,p1527_dir_node(i))'));
 console.log('PASS P1524 host-only closure, stock no-write control, wake hook and GL/APFS scope contracts');

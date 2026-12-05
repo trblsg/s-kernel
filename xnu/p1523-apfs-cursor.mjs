@@ -13,7 +13,7 @@ assert(vfsops.includes('vfs_setflags(mp, MNT_RDONLY | MNT_LOCAL)'));
 const src=Object.fromEntries(files.map(f=>[f,fs.readFileSync(path.join(base,f),'utf8').replace(/\r\n/g,'\n')]));
 function rep(f,a,b){assert.equal(src[f].split(a).length,2,f+': anchor '+a.slice(0,90));src[f]=src[f].replace(a,b);}
 if(src['apfs_vnops.c'].includes('p1523_apfs_cursor_sysctl')){
-  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume(')&&src['apfs_vnops.c'].includes('p1525_probe_thread')&&src['apfs_vnops.c'].includes('readdir_us=%llu'));
+  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume(')&&src['apfs_vnops.c'].includes('p1525_probe_thread')&&src['apfs_vnops.c'].includes('readdir_us=%llu')&&src['apfs_vnops.c'].includes('p1527_apfs_dir_private'));
   console.log('P1523 APFS cursor overlay already applied');process.exit(0);
 }
 rep('apfs.h','struct apfs_node {',`struct p1523_apfs_cursor {
@@ -115,20 +115,22 @@ static void p1523_apfs_cursor_free(struct apfs_node *an){
 /* Fixed read-only directory workload. Compare complete returned dirent
  * bytes and byte cookies across A/B/A. No arbitrary path or writes.
  * Bounded calls and data; a blocked storage request is not timed out here. */
-static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    if(req->newptr)return EINVAL;
+static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    static const char *const paths[]={"/System/Library/Frameworks","/System/Library/PrivateFrameworks","/usr/lib"};
+    if(req->newptr || b<0 || b>=3)return EINVAL;
     vfs_context_t ctx=vfs_context_kernel();
     vnode_t vp=NULL;
     thread_t expect=NULL,self=current_thread();
     if(!__atomic_compare_exchange_n(&p1525_probe_thread,&expect,self,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
-    int error=vnode_lookup("/System/Library/Frameworks",0,&vp,ctx);
+    int error=vnode_lookup(paths[b],0,&vp,ctx);
     uint64_t hash=0xcbf29ce484222325ULL,bytes=0,readdir_ticks=0;
     unsigned calls=0,entries=0;
     int eof=0;
     off_t off=0;
     if(!error){
         __atomic_store_n(&p1525_probe_vp,vp,__ATOMIC_RELEASE);
-        if(!vnode_isdir(vp) || !(vfs_flags(vnode_mount(vp))&MNT_RDONLY))error=ENOTSUP;
+        if(!vnode_isdir(vp) || !(vfs_flags(vnode_mount(vp))&MNT_RDONLY) ||
+           strcmp(vfs_statfs(vnode_mount(vp))->f_fstypename,"apfs"))error=ENOTSUP;
         else for(;!eof && calls<256;){
             uint8_t buf[1024]={0};
             uio_t uio=uio_create(1,off,UIO_SYSSPACE,UIO_READ);
@@ -168,6 +170,8 @@ static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1524_apfs_dir_probe,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1524_apfs_dir_probe,"A","Fixed RO Frameworks directory fingerprint; bounded 256 calls");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_apfs_dir_private,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,1,p1524_apfs_dir_probe,"A","Fixed RO PrivateFrameworks probe");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_apfs_dir_lib,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,2,p1524_apfs_dir_probe,"A","Fixed RO usr/lib probe");
 struct apfs_rd_ctx {`);
 rep('apfs_vnops.c',`\t\tif (an->an_id < APFS_SYNTH_BASE) {
 \t\t\terror = apfs_readdir(&am->am_vol, an->an_id, apfs_readdir_cb, &rc);

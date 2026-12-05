@@ -42,7 +42,7 @@ static bool hakios_p1273_trace_arm(uint64_t now,uint64_t until,uint64_t span){
 }
 static void hakios_p1273_trace_stop(unsigned reason,uint64_t now){(void)reason;(void)now;hakios_p1273_trace_state=4;}
 static unsigned p125_thermal_reason(void){return 0;}
-static uint64_t hakios_p1273_last_stop_lease,hakios_p127_abox[4],touch_last=1;
+static uint64_t hakios_p1273_last_stop_lease,hakios_p127_abox[4],touch_last=1,hakios_p1527_stop_seq;
 static bool p124_enabled=true,gov_running=true,ocp_on,ufs_safe=true,ufs_busy=false,quiet=true,display_on=true,panel_owner=false,panel_compatible=false;
 static unsigned gov_policy=2,big_cores=4,hakios_cpu_exit_mask,p1273_gate_phase;
 static int p1273_gate_lock,p12752_lock,temperature=61000,pmic_error;
@@ -122,7 +122,7 @@ static bool p1277_auto_blocks(void){return p1277_auto_enabled || p1277_auto_leas
 static bool hakios_p127_stop_owned(uint64_t v,unsigned reason){
     if(!v || hakios_p127_lease!=v)return false;
     hakios_p127_lease=0;hakios_p1273_last_stop_lease=v;hakios_p127_reason=hakios_p1273_last_stop_reason=reason;
-    hakios_p12710_last_stop_subreason=0;
+    hakios_p12710_last_stop_subreason=0;hakios_p127543_stop_at=tick;hakios_p1527_stop_seq++;
     return true;
 }
 static bool hakios_p12710_stop_owned(uint64_t v,unsigned reason,unsigned subreason){
@@ -173,6 +173,9 @@ static void reset(void){
     p1525_cooldown=p1525_budget=p1525_starts=p1525_restores=p1525_samples=p1525_last_mode=p1525_last_reason=0;
     p1526_cool_retry_used=p1526_cool_retries=p1526_cool_sub=p1526_cool_warm=0;
     p1526_cool_deadline=p1526_cool_guard_lease=p1526_cool_guard_at=p1526_cool_guard_sums=0;
+    p1527_cool_last_token=p1527_cool_stop_before=p1527_cool_stop_at=p1527_cool_io_gen=0;
+    p1527_cool_native=p1527_cool_native_retries=p1527_cool_gen_resets=p1527_cool_fresh_stops=0;
+    hakios_p127543_stop_at=hakios_p1527_stop_seq=p1527_cool_seq=p1527_cool_seq_before=0;
     fake_thermal_state=fake_thermal_stop=0;temperature=61000;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;
@@ -288,17 +291,40 @@ int main(void){
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1525_cooldown=1;p1525_budget=1;fake_thermal_state=2;temperature=68000;
     advance(1);advance(3000);assert(hakios_p127_mode()==65 && p1525_starts==1);
-    uint64_t original_deadline=p1526_cool_deadline;
+    uint64_t original_deadline=p1526_cool_deadline,first_token=hakios_p127_lease;
     advance(3000);clusters[1].sum_now=200;advance(1);assert(!hakios_p127_lease);
     clusters[1].sum_now=0;advance(1);advance(2000);
     assert(p1525_restores==1 && p1526_cool_retry_used==1 && p1525_budget==1 && p1526_cool_sub==2);
     advance(1);advance(7999);assert(!hakios_p127_lease);
     advance(1);assert(hakios_p127_mode()==65 && p1526_cool_retries==1 && p1525_starts==2);
-    assert((hakios_p127_lease&~(uint64_t)P127_MASK)==original_deadline);
+    assert(hakios_p127_lease!=first_token && (hakios_p127_lease&~(uint64_t)P127_MASK)==p1527_retry_expiry(original_deadline));
+    assert(!hakios_p12710_stop_owned(first_token,8,2));
+    assert(!p1527_fresh_stop(100,100,90) && !p1527_fresh_stop(101,100,102) && p1527_fresh_stop(103,100,102));
+    uint64_t retry_token=hakios_p127_lease;
     clusters[1].sum_now=200;advance(1);assert(!hakios_p127_lease);
-    clusters[1].sum_now=0;advance(1);advance(2000);assert(p1525_restores==2 && !p1525_budget);
+    uint64_t stop_seq=hakios_p1527_stop_seq;
+    hakios_p1527_stop_seq--;
+    clusters[1].sum_now=0;advance(1);advance(2000);
+    assert(p1277_auto_lease==retry_token && p1525_restores==1);
+    hakios_p1527_stop_seq=stop_seq;advance(1000);
+    assert(p1525_restores==2 && !p1525_budget);
     advance(1);advance(8000);assert(!hakios_p127_lease && p1525_starts==2);
-    puts("Rev15.2.6 CPU-only retry exact restore/quiet8s/original deadline/no third lease PASS (mock)");
+    assert(p1527_cool_fresh_stops==2);
+    puts("Rev15.2.7 CPU retry fresh token/stop/outer deadline PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1525_cooldown=1;p1525_budget=1;fake_thermal_state=2;temperature=68000;
+    advance(1);advance(3000);assert(hakios_p127_mode()==65);
+    first_token=hakios_p127_lease;
+    advance(3000);ufs_busy=true;advance(1);assert(!hakios_p127_lease);
+    hakios_p12712_last_ufs_state=10;ufs_busy=false;advance(1);advance(2000);
+    assert(p1527_cool_native && p1525_budget==1 && p1527_cool_fresh_stops==1);
+    advance(1);advance(2000);fake_ufs_gen++;advance(1);
+    assert(!hakios_p127_lease && p1527_cool_gen_resets==1);
+    advance(2999);assert(!hakios_p127_lease);
+    advance(1);assert(hakios_p127_mode()==65 && hakios_p127_lease!=first_token && p1527_cool_native_retries==1);
+    ufs_busy=true;advance(1);hakios_p12712_last_ufs_state=10;ufs_busy=false;advance(1);advance(2000);
+    assert(p1527_cool_fresh_stops==2 && !p1525_budget);
+    puts("Rev15.2.7 native retry resets on generation change and no third lease PASS (mock)");
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1277_auto_last_reason=8;p12710_last_subreason=2;
     p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);

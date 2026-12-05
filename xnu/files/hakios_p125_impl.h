@@ -361,6 +361,7 @@ unsigned hakios_p127_mode(void)
 uint32_t hakios_p1273_gate_watch,hakios_p1273_last_stop_reason,hakios_p12710_last_stop_subreason;
 uint32_t hakios_p12711_pilot_owner;
 uint64_t hakios_p1273_events[2][P1273_EVENT_COUNT],hakios_p1273_last_stop_lease,hakios_p1273_fault_seq,hakios_p127543_stop_at;
+uint64_t hakios_p1527_stop_seq;
 void hakios_p1273_event(unsigned event,uint64_t count)
 {
     if(event==P1273_BT_ERROR || event==P1273_TICK_FAIL)
@@ -380,6 +381,7 @@ static void p127_stop_publish(uint64_t v,unsigned reason,unsigned subreason)
         __atomic_store_n(&hakios_p12710_last_stop_subreason,subreason,__ATOMIC_RELAXED);
         __atomic_store_n(&hakios_p12712_last_ufs_state,reason==8 && (subreason&1u)?hakios_p12712_ufs_state():0,__ATOMIC_RELAXED);
         __atomic_store_n(&hakios_p127543_stop_at,mach_absolute_time(),__ATOMIC_RELAXED);
+        __atomic_add_fetch(&hakios_p1527_stop_seq,1,__ATOMIC_RELAXED);
         __atomic_store_n(&hakios_p1273_last_stop_lease,v,__ATOMIC_RELEASE);
         /* Policy removal must wake even after mode becomes zero. */
         if(v&P127_ABOX){
