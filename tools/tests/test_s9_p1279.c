@@ -5,6 +5,12 @@
 #include "../../userland/src/s9_p1279_gl.h"
 #include "../../userland/src/s9_ioshash4.h"
 int main(void){
+    unsigned serial=0,diag_n=0;
+    for(unsigned i=0;i<64;i++)diag_n+=s9_p1526_diag_sample(1,256,&serial);
+    assert(diag_n==8 && serial==64);
+    assert(!s9_p1526_diag_sample(0,256,&serial) && serial==64);
+    for(unsigned i=0;i<64;i++)assert(s9_p1526_diag_sample(1,1,&serial));
+    assert(serial==64);
     struct s9_g2_state g={0};
     const unsigned t=0xde1;
     s9_g2_record(&g,0,t,100,t);g.verified[0]=1;

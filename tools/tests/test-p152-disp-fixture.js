@@ -76,7 +76,8 @@ static void reset(void){
     p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
     p152_disp_busy=false;
     p1522_hold_request=p1522_hold_pending=p1522_hold_qual=p1522_hold_samples=p1522_hold_elapsed=p1522_hold_last=0;
-    fake_ticks=0;p1524_stock_qual=p1525_worker_qual=fake_state=0;stock_testing=stock_claimed=false;
+    fake_ticks=0;p1524_stock_qual=p1525_worker_qual=fake_state=0;
+    p1526_control_seq=p1526_control_cmd=p1526_control_ms=p1526_control_samples=p1526_control_ok=0;stock_testing=stock_claimed=false;
 }
 `;
 const main=String.raw`
@@ -120,7 +121,9 @@ int main(void){
     reset();ready=false;fake_state=2;
     assert(p1525_worker_control(60000)==EBUSY && !stock_claimed && !sets);
     assert(p1525_worker_control(20000)==0 && p1525_worker_qual==1 && !p1524_stock_qual && !sets && !closed);
+    assert(p1526_control_seq==4 && p1526_control_cmd==410020 && p1526_control_ms>=20000 && p1526_control_samples>0 && p1526_control_ok==1);
     assert(p1525_worker_control(60000)==0 && p1525_worker_qual==3 && !p1524_stock_qual && !sets && !closed);
+    assert(p1526_control_seq==6 && p1526_control_cmd==410060 && p1526_control_ms>=60000 && p1526_control_ok==1);
     reset();fake_state=2;late_demand=true;
     assert(p1525_worker_control(20000)==EBUSY && !p1525_worker_qual && !sets && !stock_claimed);
     reset();fake_state=3;
@@ -129,7 +132,7 @@ int main(void){
 }
 `;
 assert(process.argv.length===3);
-const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+cut('static int p1524_stock_control','static int p1522_disp_hold_sysctl')+reset+main;
+const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+cut('static void p1526_control_publish','static int p1522_disp_hold_sysctl')+reset+main;
 const resetAt=generated.indexOf('static void reset(void){');
 const holdAt=generated.indexOf('static unsigned p1522_hold_request,');
 const samplesAt=generated.indexOf('static unsigned p1522_hold_samples,');

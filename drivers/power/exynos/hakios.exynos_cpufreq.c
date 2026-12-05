@@ -2229,6 +2229,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(ok){
         p148_auto_owned=1;p148_auto_starts++;
         p1525_budget=p1525_cooldown?1u:0u;
+        p1526_cool_retry_used=0;p1526_cool_deadline=0;
         p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
         p152_cpu_budget=p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
         p150_fast_budget=p150_fast_opt?4u:0u;p150_fast_quiet=0;p150_fast_last=0;
@@ -2316,11 +2317,12 @@ static int p1525_cooldown_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     if(ok){__atomic_store_n(&p1525_cooldown,(unsigned)v,__ATOMIC_RELEASE);p1525_budget=0;}
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EPERM;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_ctl,"I","Awake-only qualified one-shot warm cooldown 1 BASE+LITTLE598 2 BASE+ABOX");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_ctl,"I","Awake-only qualified bounded warm cooldown 1 BASE+LITTLE598 2 BASE+ABOX");
 static int p1525_cooldown_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    char out[256];snprintf(out,sizeof(out),"version=1 opt=%u budget=%u starts=%u restores=%u samples=%u mode=%u reason=%u stage=%u abox_qualified=%u",
-        p1525_cooldown,p1525_budget,p1525_starts,p1525_restores,p1525_samples,p1525_last_mode,p1525_last_reason,p1277_auto_stage,p1277_auto_abox_ok);
+    char out[400];snprintf(out,sizeof(out),"version=2 opt=%u budget=%u starts=%u restores=%u samples=%u mode=%u reason=%u stage=%u abox_qualified=%u retries=%u warm_starts=%u sub=%u guard_lease=%llu guard_at=%llu big_sum=%u lit_sum=%u",
+        p1525_cooldown,p1525_budget,p1525_starts,p1525_restores,p1525_samples,p1525_last_mode,p1525_last_reason,p1277_auto_stage,p1277_auto_abox_ok,p1526_cool_retries,p1526_cool_warm,p1526_cool_sub,
+        (unsigned long long)p1526_cool_guard_lease,(unsigned long long)p1526_cool_guard_at,(unsigned)(p1526_cool_guard_sums>>32),(unsigned)p1526_cool_guard_sums);
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1525_cooldown_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1525_cooldown_stats,"A","Cooldown starts/restores and qualified OPP/ABOX consumer samples");

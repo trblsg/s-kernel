@@ -3,6 +3,12 @@
 #define S9_P1279_GL_H
 #include <stdint.h>
 #include <string.h>
+/* Timing only: independently subsample each legacy diagnostic stream
+ * when explicit stride256 is selected. Never used by freshness decisions. */
+static inline int s9_p1526_diag_sample(int selected,unsigned stride,unsigned *serial){
+    if(!selected)return 0;
+    return stride!=256u || (((*serial)++&7u)==0);
+}
 enum {P9_SHARE_OK,P9_SHARE_DISABLED,P9_INVERT,P9_ALPHA,P9_FORMAT,P9_PLANE,P9_DIMENSIONS,P9_SHARE_BACKEND,
       P9_MIRROR_DISABLED,P9_MIRROR_NOT_TARGET,P9_MIRROR_BACKEND,P9_MIRROR_OK,P9_SHARE_REASONS};
 struct s9_p1279_gl {

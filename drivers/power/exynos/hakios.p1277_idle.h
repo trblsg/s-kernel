@@ -35,9 +35,11 @@ static uint64_t p150_fast_quiet,p150_fast_io_gen,p150_fast_last;
 /* Set only while awake without Auto ownership. Stock stays 1500ms. */
 static unsigned p1523_ufs_quiet_ms=1500;
 /* Explicit same-boot qualified cooldown: 1 BASE+LITTLE598, 2 BASE+ABOX.
- * Only one bounded lease per guarded OFF. Never changes composite guard. */
+ * Bounded 60s wall window; at most one CPU-only retry after exact restore. */
 static unsigned p1525_cooldown,p1525_budget,p1525_starts,p1525_restores,p1525_samples;
 static unsigned p1525_last_mode,p1525_last_reason;
+static unsigned p1526_cool_retry_used,p1526_cool_retries,p1526_cool_sub,p1526_cool_warm;
+static uint64_t p1526_cool_deadline,p1526_cool_guard_lease,p1526_cool_guard_at,p1526_cool_guard_sums;
 extern unsigned hakios_p152_state(void);
 extern unsigned hakios_p1271463_thermal_stopped(void);
 extern bool hakios_p148_guarded_off(void);
@@ -484,6 +486,10 @@ static bool p1277_auto_start(uint64_t now,unsigned mode,bool active){
     bool cool=p1525_cool_mode(mode);
     if(cool && !p1525_budget)return false;
     uint64_t span=p1274_ticks_ms(cool?60000u:active?120000u:20000u);
+    if(cool && p1526_cool_deadline){
+        if(now>=p1526_cool_deadline || p1526_cool_deadline-now<p1274_ticks_ms(3000))return false;
+        span=p1526_cool_deadline-now;
+    }
     uint64_t lease=((now+span)&~(uint64_t)P127_MASK)|mode,expect=0;
     if(!p1277_auto_legacy_idle() || p13_ufs_block_floor() || p1277_auto_guard_reason(lease) || hakios_p124_ufs_busy() ||
        clusters[0].sum_now+clusters[1].sum_now>=150u ||
@@ -504,8 +510,13 @@ static bool p1277_auto_start(uint64_t now,unsigned mode,bool active){
     else __atomic_store_n(&hakios_p127_reason,0,__ATOMIC_RELEASE);
     lck_spin_unlock(&p1273_gate_lock);
     if(!ok)return false;
-    if(cool){p1525_budget--;p1525_starts++;p1525_last_mode=mode;
-        say("p1525-cooldown: start mode=%u lease=%llu duration_ms=60000\n",mode,(unsigned long long)lease);}
+    if(cool){
+        p1525_budget--;p1525_starts++;p1525_last_mode=mode;
+        if(!p1526_cool_deadline)p1526_cool_deadline=lease&~(uint64_t)P127_MASK;
+        if(p1526_cool_retry_used)p1526_cool_retries++;
+        if(hakios_p152_state()==2)p1526_cool_warm++;
+        say("p1525-cooldown: start mode=%u lease=%llu retry=%u state=%u deadline=%llu\n",mode,(unsigned long long)lease,p1526_cool_retry_used,hakios_p152_state(),(unsigned long long)p1526_cool_deadline);
+    }
     p1277_auto_started=now;p1277_auto_sample_at=now+p1274_ticks_ms(3000);
     p1277_auto_samples=0;p1277_auto_stage_pass=false;p1277_auto_was_active=active;
     p1277_auto_state=active?P77_ACTIVE:P77_TRIAL;
@@ -618,10 +629,28 @@ static void p1277_auto_tick_locked(uint64_t now){
                 p1277_auto_last_reason=__atomic_load_n(&hakios_p1273_last_stop_reason,__ATOMIC_RELAXED);
                 p12710_last_subreason=__atomic_load_n(&hakios_p12710_last_stop_subreason,__ATOMIC_RELAXED);
                 bool cool=p1525_cool_mode((unsigned)(lease&P127_MASK));
-                if(cool){p1525_restores++;p1525_last_reason=p1277_auto_last_reason;
-                    say("p1525-cooldown: restored mode=%u reason=%u\n",(unsigned)(lease&P127_MASK),p1525_last_reason);}
+                if(cool){
+                    p1525_restores++;p1525_last_reason=p1277_auto_last_reason;p1526_cool_sub=p12710_last_subreason;
+                    p1526_cool_guard_lease=p1526_cool_guard_at=p1526_cool_guard_sums=0;
+                    if(__atomic_load_n(&p14_guard_ready,__ATOMIC_ACQUIRE)==lease){
+                        p1526_cool_guard_lease=lease;
+                        p1526_cool_guard_at=__atomic_load_n(&p14_guard_at,__ATOMIC_RELAXED);
+                        p1526_cool_guard_sums=__atomic_load_n(&p14_guard_sums,__ATOMIC_RELAXED);
+                    }
+                    say("p1525-cooldown: restored mode=%u reason=%u sub=%u guard_lease=%llu guard_at=%llu big_sum=%u lit_sum=%u\n",
+                        (unsigned)(lease&P127_MASK),p1525_last_reason,p1526_cool_sub,(unsigned long long)p1526_cool_guard_lease,
+                        (unsigned long long)p1526_cool_guard_at,(unsigned)(p1526_cool_guard_sums>>32),(unsigned)p1526_cool_guard_sums);
+                    /* Only CPU-only abort with exact restore and no UFS state.
+                     * Retry consumes the original deadline, never extends it. */
+                    if(enabled && !p1526_cool_retry_used && p1525_last_reason==8 && p1526_cool_sub==2 &&
+                       __atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED)==0 &&
+                       hakios_p148_guarded_off() && p1526_cool_deadline>now &&
+                       p1526_cool_deadline-now>=p1274_ticks_ms(11000)){
+                        p1526_cool_retry_used=1;p1525_budget=1;
+                    }
+                }
                 bool transient=!cool && p1279_profile && enabled && p12710_transient(p1277_auto_last_reason,p12710_last_subreason);
-                if(transient){
+                if(transient || cool){
                     if(p1277_auto_last_reason==8){if(p12710_last_subreason&1u)p12_abort_ufs++;if(p12710_last_subreason&2u)p12_abort_cpu++;}
                     if(p1277_auto_last_reason==8 && (p12710_last_subreason&2u) &&
                        __atomic_load_n(&p14_guard_ready,__ATOMIC_ACQUIRE)==lease){
@@ -635,8 +664,10 @@ static void p1277_auto_tick_locked(uint64_t now){
                     if(p1277_auto_last_reason==2){p12_abort_thermal++;p143_heat_report(lease);}
                     if(p1277_auto_last_reason==8 && (p12710_last_subreason&1u))
                         hakios_p150_ufs_report(lease,__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),p149_owner_note);
-                    p12710_backoff(now);p1277_auto_samples=0;p1277_auto_stage_pass=false;
-                    say("p12710-auto: transient=%u subreason=%u backoff_s=%u stage=%u\n",p1277_auto_last_reason,p12710_last_subreason,p12710_backoff_s,p1277_auto_stage);
+                    if(transient){
+                        p12710_backoff(now);p1277_auto_samples=0;p1277_auto_stage_pass=false;
+                        say("p12710-auto: transient=%u subreason=%u backoff_s=%u stage=%u\n",p1277_auto_last_reason,p12710_last_subreason,p12710_backoff_s,p1277_auto_stage);
+                    }
                     uint64_t ns=0;absolutetime_to_nanoseconds(__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),&ns);
                     say("p12712-idle-stop: lease=%llu at_ms=%llu ufs_state=%u big_sum_now=%u lit_sum_now=%u reason=%u sub=%u\n",(unsigned long long)lease,(unsigned long long)(ns/NSEC_PER_MSEC),__atomic_load_n(&hakios_p12712_last_ufs_state,__ATOMIC_RELAXED),clusters[1].sum_now,clusters[0].sum_now,p1277_auto_last_reason,p12710_last_subreason);
                 }
@@ -743,7 +774,8 @@ static void p1277_auto_tick_locked(uint64_t now){
     if(p1277_auto_table_ok && (p1273_gate_faults()!=p1277_auto_fault_mark || !hakios_p124_ufs_safe())){
         p1277_auto_fail(2);return;
     }
-    if(coolopt && now<p12710_backoff_until)return;
+    if(coolopt && now<p12710_backoff_until){p1277_auto_quiet=0;return;}
+    if(coolopt && p1526_cool_deadline && now>=p1526_cool_deadline){p1525_budget=0;return;}
     if(p1279_profile && now<p12710_backoff_until){
         p1277_auto_quiet=0;
         /* Optional early retry only after a fully restored CPU/UFS abort,
@@ -837,8 +869,12 @@ static void p1277_auto_tick_locked(uint64_t now){
        (P127_FLOOR(mode) && !p127_floor_safe(mode))){
         p1277_auto_quiet=0;return;
     }
+    if(coolopt && p1526_cool_retry_used &&
+       (!p1277_auto_legacy_idle() || !p1277_l2_restored() || hakios_p12713_ufs_untracked())){
+        p1277_auto_quiet=0;return;
+    }
     if(!p1277_auto_quiet){p1277_auto_quiet=now;return;}
-    if(now-p1277_auto_quiet<p1274_ticks_ms(3000))return;
+    if(now-p1277_auto_quiet<p1274_ticks_ms(coolopt && p1526_cool_retry_used?8000u:3000u))return;
     if(!p1277_auto_table_ok){
         if(!p1277_auto_table()){p1277_auto_fail(1);return;}
         p1277_auto_table_ok=true;p1277_auto_fault_mark=p1273_gate_faults();

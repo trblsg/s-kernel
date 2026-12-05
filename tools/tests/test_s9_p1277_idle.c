@@ -171,6 +171,8 @@ static void reset(void){
     p1277_auto_quiet=p1277_auto_started=p1277_auto_sample_at=p1277_auto_restore_until=0;
     p1277_auto_table_ok=p1277_auto_stage_pass=p1277_auto_was_active=false;
     p1525_cooldown=p1525_budget=p1525_starts=p1525_restores=p1525_samples=p1525_last_mode=p1525_last_reason=0;
+    p1526_cool_retry_used=p1526_cool_retries=p1526_cool_sub=p1526_cool_warm=0;
+    p1526_cool_deadline=p1526_cool_guard_lease=p1526_cool_guard_at=p1526_cool_guard_sums=0;
     fake_thermal_state=fake_thermal_stop=0;temperature=61000;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;
@@ -282,7 +284,21 @@ int main(void){
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1277_auto_abox_ok=1;fake_thermal_state=2;temperature=68000;
     advance(1);advance(3000);assert(!hakios_p127_lease); /* composite strict */
-    puts("Rev15.2.5 bounded warm modes, no renewal/retry and exact restore PASS (mock)");
+    puts("Rev15.2.5 bounded warm modes and exact restore PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1525_cooldown=1;p1525_budget=1;fake_thermal_state=2;temperature=68000;
+    advance(1);advance(3000);assert(hakios_p127_mode()==65 && p1525_starts==1);
+    uint64_t original_deadline=p1526_cool_deadline;
+    advance(3000);clusters[1].sum_now=200;advance(1);assert(!hakios_p127_lease);
+    clusters[1].sum_now=0;advance(1);advance(2000);
+    assert(p1525_restores==1 && p1526_cool_retry_used==1 && p1525_budget==1 && p1526_cool_sub==2);
+    advance(1);advance(7999);assert(!hakios_p127_lease);
+    advance(1);assert(hakios_p127_mode()==65 && p1526_cool_retries==1 && p1525_starts==2);
+    assert((hakios_p127_lease&~(uint64_t)P127_MASK)==original_deadline);
+    clusters[1].sum_now=200;advance(1);assert(!hakios_p127_lease);
+    clusters[1].sum_now=0;advance(1);advance(2000);assert(p1525_restores==2 && !p1525_budget);
+    advance(1);advance(8000);assert(!hakios_p127_lease && p1525_starts==2);
+    puts("Rev15.2.6 CPU-only retry exact restore/quiet8s/original deadline/no third lease PASS (mock)");
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
     p1277_auto_last_reason=8;p12710_last_subreason=2;
     p152_cpu_opt=1;p152_cpu_budget=2;p12710_backoff(tick);

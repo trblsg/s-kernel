@@ -367,8 +367,9 @@ struct eagl {
     uint64_t p11_poll_us;
     unsigned p11_mode,p12_epoch;
     unsigned p1522_hash_stride,p1522_hash_serial,p1524_gl_epoch;
+    unsigned p1526_diag_serial,p1526_p611_serial;
     struct {
-        uint64_t hash_n,hash_bytes,timed_n,timed_bytes,timed_us,mandatory,stride_hits;
+        uint64_t hash_n,hash_bytes,timed_n,timed_bytes,timed_us,mandatory,stride_hits,diag_suppressed,p611_suppressed;
         uint64_t compares,equal,compare_bytes,compare_us,snapshots,snapshot_bytes,snapshot_us;
     } p1524_gl;
     GLenum p12_saved_error;
@@ -833,7 +834,7 @@ static void p11_shadow_release(struct image *image){
  * or reset the frame/safety accounting when only the diagnostic policy changes. */
 static void p1524_gl_flush(struct eagl *e,const char *why){
     if(!e->p1524_gl.hash_n && !e->p1524_gl.compares && !e->p1524_gl.snapshots)return;
-    say("p1524-gl-epoch: ctx=%p epoch=%u mode=%u stride=%u why=%s hashes=%llu hash_bytes=%llu timed=%llu timed_bytes=%llu timed_us=%llu mandatory=%llu stride_hits=%llu compares=%llu equal=%llu compare_bytes=%llu compare_us=%llu snapshots=%llu snapshot_bytes=%llu snapshot_us=%llu\n",
+    say("p1524-gl-epoch: ctx=%p epoch=%u mode=%u stride=%u why=%s hashes=%llu hash_bytes=%llu timed=%llu timed_bytes=%llu timed_us=%llu mandatory=%llu stride_hits=%llu compares=%llu equal=%llu compare_bytes=%llu compare_us=%llu snapshots=%llu snapshot_bytes=%llu snapshot_us=%llu diag_suppressed=%llu p611_suppressed=%llu\n",
         (void*)e,e->p1524_gl_epoch,e->p11_mode,e->p1522_hash_stride?e->p1522_hash_stride:1u,why,
         (unsigned long long)e->p1524_gl.hash_n,(unsigned long long)e->p1524_gl.hash_bytes,
         (unsigned long long)e->p1524_gl.timed_n,(unsigned long long)e->p1524_gl.timed_bytes,
@@ -841,7 +842,8 @@ static void p1524_gl_flush(struct eagl *e,const char *why){
         (unsigned long long)e->p1524_gl.stride_hits,(unsigned long long)e->p1524_gl.compares,
         (unsigned long long)e->p1524_gl.equal,(unsigned long long)e->p1524_gl.compare_bytes,
         (unsigned long long)e->p1524_gl.compare_us,(unsigned long long)e->p1524_gl.snapshots,
-        (unsigned long long)e->p1524_gl.snapshot_bytes,(unsigned long long)e->p1524_gl.snapshot_us);
+        (unsigned long long)e->p1524_gl.snapshot_bytes,(unsigned long long)e->p1524_gl.snapshot_us,
+        (unsigned long long)e->p1524_gl.diag_suppressed,(unsigned long long)e->p1524_gl.p611_suppressed);
     memset(&e->p1524_gl,0,sizeof(e->p1524_gl));
 }
 static void p11_policy_poll(struct eagl *e){
@@ -864,6 +866,7 @@ static void p11_policy_poll(struct eagl *e){
         p1524_gl_flush(e,"transition");
         e->p1524_gl_epoch++;
         e->p1522_hash_stride=(unsigned)stride;
+        e->p1526_diag_serial=e->p1526_p611_serial=0;
         say("p1524-gl-applied: ctx=%p epoch=%u mode=%u stride=%u\n",(void*)e,e->p1524_gl_epoch,(unsigned)mode,(unsigned)stride);
     }
     if(e->p11_mode==(unsigned)mode)return;
@@ -1362,8 +1365,14 @@ surface_changed(struct eagl *e, struct image *image)
 	bool p611_sample = __atomic_load_n(&p611_mode_cached,__ATOMIC_RELAXED) &&
 	    s9_gl_diag_sample16(&e->p611_hash_serial);
     unsigned stride=e->p1522_hash_stride?e->p1522_hash_stride:1u;
+    if(hash_sample && !s9_p1526_diag_sample(1,stride,&e->p1526_diag_serial)){
+        hash_sample=false;e->p1524_gl.diag_suppressed++;
+    }
+    if(p611_sample && !s9_p1526_diag_sample(1,stride,&e->p1526_p611_serial)){
+        p611_sample=false;e->p1524_gl.p611_suppressed++;
+    }
     bool mandatory=hash_sample || p611_sample;
-    /* Keep old mandatory timing samples for their consumers. Count the
+    /* Keep timing samples coherent for both diagnostic consumers. Count the
      * disjoint reason; advance regular sampling on every hash. */
     bool stride_hit=p1279_gl_on && (e->p1522_hash_serial++%stride)==0;
     bool p1522_timed=mandatory || stride_hit;

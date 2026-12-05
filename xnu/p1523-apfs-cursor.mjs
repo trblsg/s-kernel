@@ -13,7 +13,7 @@ assert(vfsops.includes('vfs_setflags(mp, MNT_RDONLY | MNT_LOCAL)'));
 const src=Object.fromEntries(files.map(f=>[f,fs.readFileSync(path.join(base,f),'utf8').replace(/\r\n/g,'\n')]));
 function rep(f,a,b){assert.equal(src[f].split(a).length,2,f+': anchor '+a.slice(0,90));src[f]=src[f].replace(a,b);}
 if(src['apfs_vnops.c'].includes('p1523_apfs_cursor_sysctl')){
-  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume(')&&src['apfs_vnops.c'].includes('p1525_probe_thread'));
+  assert(src['apfs_lib.c'].includes('apfs_readdir_resume(')&&src['apfs.h'].includes('an_p1523_cursor')&&src['apfs_lib.h'].includes('apfs_readdir_resume(')&&src['apfs_vnops.c'].includes('p1525_probe_thread')&&src['apfs_vnops.c'].includes('readdir_us=%llu'));
   console.log('P1523 APFS cursor overlay already applied');process.exit(0);
 }
 rep('apfs.h','struct apfs_node {',`struct p1523_apfs_cursor {
@@ -63,7 +63,7 @@ apfs_readdir(struct apfs_vol *vol,uint64_t dir_id,apfs_dir_cb cb,void *ctx)
 
 `;
 src['apfs_lib.c']=src['apfs_lib.c'].slice(0,start)+section+src['apfs_lib.c'].slice(end);
-rep('apfs_vnops.c','#include <sys/errno.h>','#include <sys/errno.h>\n#include <sys/sysctl.h>\n#include <sys/vnode_if.h>');
+rep('apfs_vnops.c','#include <sys/errno.h>','#include <sys/errno.h>\n#include <sys/sysctl.h>\n#include <sys/vnode_if.h>\n#include <kern/clock.h>\n#include <mach/mach_time.h>');
 rep('apfs_vnops.c','struct apfs_rd_ctx {',`/* Runtime opt-in, sealed immutable volume only. Preserve old byte cookies.
  * No shared/exclusive lock conversion, no cache pointer surviving a call. */
 static unsigned p1523_apfs_cursor_opt,p1523_apfs_cursor_live;
@@ -122,7 +122,7 @@ static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,_
     thread_t expect=NULL,self=current_thread();
     if(!__atomic_compare_exchange_n(&p1525_probe_thread,&expect,self,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
     int error=vnode_lookup("/System/Library/Frameworks",0,&vp,ctx);
-    uint64_t hash=0xcbf29ce484222325ULL,bytes=0;
+    uint64_t hash=0xcbf29ce484222325ULL,bytes=0,readdir_ticks=0;
     unsigned calls=0,entries=0;
     int eof=0;
     off_t off=0;
@@ -135,7 +135,11 @@ static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,_
             if(!uio){error=ENOMEM;break;}
             error=uio_addiov(uio,(user_addr_t)(uintptr_t)buf,sizeof(buf));
             int n=0;
-            if(!error){calls++;error=VNOP_READDIR(vp,uio,0,&eof,&n,ctx);}
+            if(!error){
+                uint64_t began=mach_absolute_time();
+                calls++;error=VNOP_READDIR(vp,uio,0,&eof,&n,ctx);
+                readdir_ticks+=mach_absolute_time()-began;
+            }
             user_ssize_t resid=uio_resid(uio);
             off_t next=uio_offset(uio);
             uio_free(uio);
@@ -158,8 +162,9 @@ static int p1524_apfs_dir_probe(__unused struct sysctl_oid *o,__unused void *a,_
     }
     __atomic_store_n(&p1525_probe_thread,NULL,__ATOMIC_RELEASE);
     if(!error && !eof)error=EAGAIN;
-    char out[200];snprintf(out,sizeof(out),"version=1 error=%d eof=%u calls=%u entries=%u bytes=%llu offset=%llu hash=%016llx",
-        error,(unsigned)(eof!=0),calls,entries,(unsigned long long)bytes,(unsigned long long)off,(unsigned long long)hash);
+    uint64_t ns=0;absolutetime_to_nanoseconds(readdir_ticks,&ns);
+    char out[224];snprintf(out,sizeof(out),"version=1 error=%d eof=%u calls=%u entries=%u bytes=%llu offset=%llu hash=%016llx readdir_us=%llu",
+        error,(unsigned)(eof!=0),calls,entries,(unsigned long long)bytes,(unsigned long long)off,(unsigned long long)hash,(unsigned long long)(ns/1000u));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1524_apfs_dir_probe,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1524_apfs_dir_probe,"A","Fixed RO Frameworks directory fingerprint; bounded 256 calls");
