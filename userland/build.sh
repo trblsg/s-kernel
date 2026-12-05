@@ -387,6 +387,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		$DYN -o obj/widget_boot src/widget_boot.c
 		# the kept data volume to the flash every few seconds: the phone is reset, never shut down (src/var_sync.c)
 		$DYN -o obj/var_sync src/var_sync.c
+		$DYN -o obj/p1529_ufs_verify src/p1529_ufs_verify.c
 		# the device's name as the computer name, which lockdownd would write: bluetoothd's name, Bonjour's (src/devname.c)
 		$DYN -framework CoreFoundation -framework SystemConfiguration -lMobileGestalt -o obj/devname src/devname.c
 		# the wallpaper's second chance on a phone too slow for launchd's 5 s check-in (src/poster_retry.c; rc.jobs)
@@ -701,6 +702,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 	[ -f obj/poster_cost ] && cp obj/poster_cost root/bin/
 	[ -f obj/widget_boot ] && cp obj/widget_boot root/bin/
 	[ -f obj/var_sync ] && cp obj/var_sync root/bin/
+	[ -f obj/p1529_ufs_verify ] && cp obj/p1529_ufs_verify root/bin/
 	[ -f obj/devname ] && cp obj/devname root/bin/
 	[ -f obj/poster_retry ] && cp obj/poster_retry root/bin/
 	[ -f obj/cow_test ] && cp obj/cow_test root/bin/

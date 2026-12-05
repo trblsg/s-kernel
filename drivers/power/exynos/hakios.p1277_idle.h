@@ -44,6 +44,10 @@ static uint64_t p1526_cool_deadline,p1526_cool_guard_lease,p1526_cool_guard_at,p
 static uint64_t p1527_cool_last_token,p1527_cool_stop_before,p1527_cool_stop_at,p1527_cool_io_gen;
 static unsigned p1527_cool_native,p1527_cool_native_retries,p1527_cool_gen_resets,p1527_cool_fresh_stops;
 static uint64_t p1527_cool_seq_before,p1527_cool_seq;
+/* Planned flush trial: revoke only a clean stage5 ordinary lease, never
+ * suppress a guard or delay the actual sync. All counters under auto lock. */
+static unsigned p1529_var_opt,p1529_var_budget,p1529_var_hints,p1529_var_stops,p1529_var_restores;
+static uint64_t p1529_var_token,p1529_var_seq,p1529_var_at;
 static uint64_t p1527_retry_expiry(uint64_t deadline){
     return deadline>(uint64_t)P127_MASK+1u?deadline-((uint64_t)P127_MASK+1u):0;
 }
@@ -648,6 +652,11 @@ static void p1277_auto_tick_locked(uint64_t now){
                 p1277_auto_fail(4);p1277_auto_state=P77_FAULT;return;
             }
             if(__atomic_load_n(&hakios_p1273_last_stop_lease,__ATOMIC_ACQUIRE)==lease &&
+               (p1529_var_token!=lease ||
+                (__atomic_load_n(&hakios_p1273_last_stop_reason,__ATOMIC_RELAXED)==13 &&
+                 __atomic_load_n(&hakios_p12710_last_stop_subreason,__ATOMIC_RELAXED)==0 &&
+                 __atomic_load_n(&hakios_p1527_stop_seq,__ATOMIC_RELAXED)==p1529_var_seq+1 &&
+                 p1527_fresh_stop(__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),p1529_var_at,p1277_auto_started))) &&
                (!p1525_cool_mode((unsigned)(lease&P127_MASK)) ||
                 (p1527_fresh_stop(__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),p1527_cool_stop_before,p1277_auto_started) &&
                  __atomic_load_n(&hakios_p1527_stop_seq,__ATOMIC_RELAXED)==p1527_cool_seq_before+1)) &&
@@ -688,6 +697,15 @@ static void p1277_auto_tick_locked(uint64_t now){
                         p1527_cool_native=native;
                         p1527_cool_io_gen=hakios_p150_ufs_generation();
                     }
+                }
+                if(p1529_var_token==lease){
+                    if(p1277_auto_last_reason==13 && p12710_last_subreason==0 &&
+                       __atomic_load_n(&hakios_p1527_stop_seq,__ATOMIC_RELAXED)==p1529_var_seq+1 &&
+                       p1527_fresh_stop(__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_RELAXED),p1529_var_at,p1277_auto_started)){
+                        p1529_var_restores++;
+                        say("p1529-var-restore: lease=%llu seq=%llu stock=1\n",(unsigned long long)lease,(unsigned long long)(p1529_var_seq+1));
+                    }
+                    p1529_var_token=0;
                 }
                 bool transient=!cool && p1279_profile && enabled && p12710_transient(p1277_auto_last_reason,p12710_last_subreason);
                 if(transient || cool){

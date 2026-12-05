@@ -15,6 +15,7 @@
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
+#include <sys/proc.h>
 
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
@@ -240,8 +241,8 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|
 /* Each CPU is a bounded table, not a full scheduler trace. Snapshot only
  * stable rows; report unrepresented ticks and partial capture separately. */
 static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,int cpu,struct sysctl_req *req){
-    if(cpu<0 || cpu>=16)return EINVAL;
-    bool task_view=cpu>=8;cpu&=7;
+    if(cpu<0 || cpu>=24)return EINVAL;
+    bool name_view=cpu>=16,task_view=cpu>=8;cpu&=7;
     struct p1523_cpu_bank *b=&hakios_p1523_cpu_banks[cpu];
     unsigned gen=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
     struct p1523_cpu_row top[4]={{0}},tasks[6]={{0}};
@@ -281,6 +282,34 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
     }
     char out[512];
     if(!valid){snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=0 rows=-",cpu,gen);return SYSCTL_OUT(req,out,strlen(out)+1);}
+    if(name_view){
+        /* Name lookup is never in the recount/scheduler hot path. Only
+         * the identical still-live task is named; unknown stays unknown. */
+        size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 scope=live_identity_match rows=",cpu,gen);
+        for(unsigned i=0;i<6 && tasks[i].ticks;i++){
+            char name[25]="?";unsigned pid=tasks[i].pid;
+            proc_t p=pid?proc_find((int)pid):NULL;
+            if(p){
+                task_t t=proc_task(p);
+                if(t && hakios_p125_task_id(t)==tasks[i].task){
+                    const char *s=proc_best_name(p);unsigned n=0;
+                    if(s)for(;n+1<sizeof(name) && s[n];n++){
+                        unsigned char c=(unsigned char)s[n];
+                        name[n]=(c>32 && c<127 && c!=':' && c!=',' && c!='=')?(char)c:'_';
+                    }
+                    if(!n || proc_task(p)!=t || hakios_p125_task_id(t)!=tasks[i].task){name[0]='?';n=1;}
+                    name[n]=0;
+                }
+                proc_rele(p);
+            }
+            if(at>=sizeof(out))return EOVERFLOW;
+            at+=(size_t)snprintf(out+at,sizeof(out)-at,"%s%u:%llu:%s",i?",":"",pid,(unsigned long long)tasks[i].task,name);
+        }
+        if(!tasks[0].ticks)at+=(size_t)snprintf(out+at,sizeof(out)-at,"-");
+        if(at>=sizeof(out))return EOVERFLOW;
+        if(seq!=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) || gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE))return EAGAIN;
+        return SYSCTL_OUT(req,out,strlen(out)+1);
+    }
     if(task_view){for(unsigned i=0;i<6;i++)retained+=tasks[i].ticks;}
     else for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
     if(dropped>total || retained>total-dropped)return EAGAIN;
@@ -313,8 +342,14 @@ P23_CPU_NODE(4);P23_CPU_NODE(5);P23_CPU_NODE(6);P23_CPU_NODE(7);
 P25_TASK_NODE(0);P25_TASK_NODE(1);P25_TASK_NODE(2);P25_TASK_NODE(3);
 P25_TASK_NODE(4);P25_TASK_NODE(5);P25_TASK_NODE(6);P25_TASK_NODE(7);
 #undef P25_TASK_NODE
+#define P29_WAKE_NAME(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_wake_name##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+16,p1523_cpu_wake_sysctl,"A","Wake top task names, live identity match only")
+P29_WAKE_NAME(0);P29_WAKE_NAME(1);P29_WAKE_NAME(2);P29_WAKE_NAME(3);
+P29_WAKE_NAME(4);P29_WAKE_NAME(5);P29_WAKE_NAME(6);P29_WAKE_NAME(7);
+#undef P29_WAKE_NAME
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1527_revision,"I","Rev15.2.7 fresh lease identity and bounded native-write recovery");
+static int p1529_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1529;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1529_revision,"I","Rev15.2.9 coordinated idle qualification");
 static int p1528_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1528;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1528_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1528_revision,"I","Rev15.2.8 bounded performance and wake evidence");
 static int p1526_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1526;return SYSCTL_OUT(req,&v,sizeof(v));}

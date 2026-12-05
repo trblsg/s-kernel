@@ -42,6 +42,15 @@ int main(int argc,char **argv){
         if(policy!=last_policy){printf("p12712-var-sync: requested=%d effective=%d on=%d retired=%d\n",requested,policy?policy:(int)every,display,retired);fflush(stdout);last_policy=policy;}
         uint64_t at=mono_ms(),gap=at>=last_complete && last_complete?at-last_complete:0;
         if(!terminating && p142_var_wait(elapsed,(unsigned)policy,previous,at,last_complete))continue;
+        /* A due flush is never deferred for the governor. The optional
+         * hint may release a clean lease; it is not a durability or I/O ACK.
+         * No new timer and no wait for hardware, even on refusal. */
+        unsigned coord=0;
+        if(!terminating && every==5 && !requested && display==0 &&
+           getint("kern.hakios.p1529_var_coord",0)==1){
+            int hint=1;
+            coord=sysctlbyname("kern.hakios.p1529_var_flush_hint",NULL,NULL,&hint,sizeof(hint))==0?1u:2u;
+        }
         uint64_t tick0=mach_absolute_time();
         sync();
         int fd=open("/private/var",O_RDONLY);
@@ -50,7 +59,7 @@ int main(int argc,char **argv){
         if(!ok){failed++;if(requested)retired=1;}
         uint64_t end=mono_ms(),tick1=mach_absolute_time();
         if(every==5 || requested || !ok){printf("p12712-var-flush: begin_ms=%llu end_ms=%llu interval=%u on=%d ok=%d retired=%d begin_ticks=%llu end_ticks=%llu\n",(unsigned long long)at,(unsigned long long)end,elapsed,display,ok,retired,(unsigned long long)tick0,(unsigned long long)tick1);fflush(stdout);}
-        printf("p127142-var: gap_ms=%llu previous=%d policy=%d display=%d terminating=%u ok=%d end_ticks=%llu\n",(unsigned long long)gap,previous,policy,display,terminating?1u:0u,ok,(unsigned long long)tick1);fflush(stdout);
+        printf("p127142-var: gap_ms=%llu previous=%d policy=%d display=%d terminating=%u ok=%d end_ticks=%llu coord=%u\n",(unsigned long long)gap,previous,policy,display,terminating?1u:0u,ok,(unsigned long long)tick1,coord);fflush(stdout);
         last_complete=end;elapsed=0;
         if(terminating)return ok?0:1;
         if(++rounds%(unsigned long)(3600/every)==0){printf("var_sync: %lu flushes, %lu without F_FULLFSYNC\n",rounds,failed);fflush(stdout);}

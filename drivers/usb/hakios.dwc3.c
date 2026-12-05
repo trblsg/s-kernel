@@ -1409,6 +1409,8 @@ static const char *p1527_dir_node(int32_t v){
     case 0:return "kern.hakios.p1524_apfs_dir_probe";
     case -1:return "kern.hakios.p1527_apfs_dir_private";
     case -2:return "kern.hakios.p1527_apfs_dir_lib";
+    case -3:return "kern.hakios.p1529_apfs_qual0";
+    case -4:return "kern.hakios.p1529_apfs_qual1";
     default:return NULL;
     }
 }
@@ -1460,7 +1462,7 @@ p1522_hold_usb_dispatch(const char *arg)
 {
     const char prefix[]="kern.hakios.p1522_disp_hold=";
     bool dir_probe=false;int32_t dir_value=0;
-    for(int32_t i=0;i>=-2;i--)if(!strcmp(arg,p1527_dir_node(i))){dir_probe=true;dir_value=i;break;}
+    for(int32_t i=0;i>=-4;i--)if(!strcmp(arg,p1527_dir_node(i))){dir_probe=true;dir_value=i;break;}
     if(!dir_probe && strncmp(arg,prefix,sizeof(prefix)-1)!=0)return false;
     const char *v=dir_probe?"":arg+sizeof(prefix)-1;
     int32_t value=dir_probe?dir_value:0;

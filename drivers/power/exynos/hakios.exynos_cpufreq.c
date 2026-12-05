@@ -2228,6 +2228,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         !p1277_l2_state && !p12_mfc_request && !p12_mfc_owned;
     if(ok){
         p148_auto_owned=1;p148_auto_starts++;
+        p1529_var_budget=p1529_var_opt?2u:0u;
         p1525_budget=p1525_cooldown?1u:0u;
         p1526_cool_retry_used=0;p1526_cool_deadline=0;
         p1527_cool_native=0;p1527_cool_io_gen=0;
@@ -2251,6 +2252,71 @@ static int p148_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p148_auto_stats,"A","Guarded OFF Auto Idle ownership and pre-wake restore");
+/* Opt-in ordinary stage5 experiment, not a native I/O guard bypass.
+ * var_sync announces a due flush, never waits for a restore or skips I/O.
+ * Stop publication precedes the usual governor rollback. An existing
+ * guard refusal, racing stop, lock conflict or exhausted budget is a no-op. */
+static int p1529_var_coord(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    int v=(int)p1529_var_opt;lck_mtx_unlock(&p1277_auto_lock);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=1)return EINVAL;
+    if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
+    P1277_ADMISSION(true,false);
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    bool ok=hakios_display_requested_on()==1 && !p148_auto_owned && !p1277_auto_blocks() &&
+        !p1277_auto_fault && p1277_auto_stage>=5 && !p1525_cooldown && !p1529_var_token;
+    if(ok){p1529_var_opt=(unsigned)v;p1529_var_budget=0;}
+    lck_mtx_unlock(&p1277_auto_lock);
+    return ok?0:EBUSY;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_var_coord,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1529_var_coord,"I","Explicit bounded planned var_sync lease release; default off");
+static int p1529_var_flush_hint(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=1)return EINVAL;
+    proc_t p=proc_find(proc_selfpid());
+    if(!p)return EPERM;
+    const char *name=proc_best_name(p);
+    bool saver=name && !strcmp(name,"var_sync");
+    proc_rele(p);
+    if(!saver)return EPERM; /* root-only sysctl plus caller-name scope, not an entitlement */
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    if(!p1529_var_opt){lck_mtx_unlock(&p1277_auto_lock);return EAGAIN;}
+    p1529_var_hints++;
+    uint64_t lease=__atomic_load_n(&p1277_auto_lease,__ATOMIC_ACQUIRE);
+    uint64_t now=mach_absolute_time();
+    bool ok=p1529_var_budget && !p1529_var_token && p148_auto_owned &&
+        hakios_p148_guarded_off() && hakios_display_requested_on()==0 &&
+        !hakios_p1271463_thermal_stopped() && !p1525_cooldown && !p1277_auto_fault &&
+        p1277_auto_stage>=5 && p1277_auto_state==P77_ACTIVE && p1277_auto_was_active &&
+        !p1277_l2_state && !p1277_l2_request && p1277_l2_restored() &&
+        (lease&P127_MASK)==P127545_COMPOSITE && !p13_ufs_block_floor() &&
+        !hakios_p124_ufs_busy() && !hakios_p12713_ufs_untracked() &&
+        !p1277_auto_guard_reason(lease) && now<(lease&~(uint64_t)P127_MASK);
+    if(ok){
+        uint64_t seq=__atomic_load_n(&hakios_p1527_stop_seq,__ATOMIC_ACQUIRE);
+        uint64_t before=__atomic_load_n(&hakios_p127543_stop_at,__ATOMIC_ACQUIRE);
+        if(hakios_p12710_stop_owned(lease,13,0)){
+            p1529_var_token=lease;p1529_var_seq=seq;p1529_var_at=before;
+            p1529_var_budget--;p1529_var_stops++;
+            say("p1529-var-stop: lease=%llu seq_before=%llu remaining=%u scope=planned_not_io_guard\n",(unsigned long long)lease,(unsigned long long)seq,p1529_var_budget);
+        }else ok=false;
+    }
+    lck_mtx_unlock(&p1277_auto_lock);
+    return ok?0:EAGAIN;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_var_flush_hint,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1529_var_flush_hint,"I","Root var_sync due-flush hint; no wait or I/O permission");
+static int p1529_var_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[192];
+    snprintf(out,sizeof(out),"version=1 enabled=%u budget=%u hints=%u stops=%u restores=%u pending=%llu",
+        p1529_var_opt,p1529_var_budget,p1529_var_hints,p1529_var_stops,p1529_var_restores,(unsigned long long)p1529_var_token);
+    lck_mtx_unlock(&p1277_auto_lock);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_var_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1529_var_stats,"A","Planned flush stop and exact stock restore counters");
 static int p149_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e;
     lck_mtx_lock(&p1277_auto_lock);v=(int)p149_retry_opt;lck_mtx_unlock(&p1277_auto_lock);
