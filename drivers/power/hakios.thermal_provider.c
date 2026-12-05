@@ -315,6 +315,8 @@ P25_TASK_NODE(4);P25_TASK_NODE(5);P25_TASK_NODE(6);P25_TASK_NODE(7);
 #undef P25_TASK_NODE
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1527_revision,"I","Rev15.2.7 fresh lease identity and bounded native-write recovery");
+static int p1528_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1528;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1528_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1528_revision,"I","Rev15.2.8 bounded performance and wake evidence");
 static int p1526_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1526;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1526_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1526_revision,"I","Rev15.2.6 retained control endpoints and bounded cooldown retry");
 static int p1525_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1525;return SYSCTL_OUT(req,&v,sizeof(v));}

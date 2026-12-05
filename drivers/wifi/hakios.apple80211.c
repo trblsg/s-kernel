@@ -663,8 +663,17 @@ set(const struct apple80211req *request, char *said, size_t said_size)
         if(raw[0]!=1 || raw[1] || raw[2] || raw[3] || raw[6] || raw[7] ||
            raw[4]<'A' || raw[4]>'Z' || raw[5]<'A' || raw[5]>'Z')return EINVAL;
         unsigned cc=hakios_p143_country_current();
-        /* Only identical firmware-confirmed country: no regulatory SET. */
-        return cc && cc==(raw[4]|((unsigned)raw[5]<<8))?0:EOPNOTSUPP;
+        /* Only identical firmware-confirmed country: no regulatory SET.
+         * Identify missing/stale readback vs an actual different country. */
+        unsigned wanted=raw[4]|((unsigned)raw[5]<<8);
+        bool match=cc && cc==wanted;
+        static uint64_t last_request;
+        uint64_t key=((uint64_t)wanted<<32)|cc;
+        if(__atomic_exchange_n(&last_request,key,__ATOMIC_RELAXED)!=key){
+            char msg[128];snprintf(msg,sizeof(msg),"p1528-country-request: wanted=%04x confirmed=%04x match=%u scope=readback_only\n",wanted,cc,match?1u:0u);
+            printf("%s",msg);loader_log_line(msg);
+        }
+        return match?0:EOPNOTSUPP;
     }
 	case 20:
 		return set_join(request, said, said_size);

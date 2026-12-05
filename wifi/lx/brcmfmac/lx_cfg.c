@@ -400,11 +400,21 @@ static void p143_country_refresh(void){
     unsigned char raw[12]={0};
     unsigned country=0;
     p143_country_last=lx_os_nanoseconds();
-    if(c.up && c.ndev && !brcmf_fil_iovar_data_get(netdev_priv(c.ndev),"country",raw,sizeof(raw)) &&
+    int error=c.up && c.ndev?brcmf_fil_iovar_data_get(netdev_priv(c.ndev),"country",raw,sizeof(raw)):-ENETDOWN;
+    if(!error &&
        raw[0]>='A' && raw[0]<='Z' && raw[1]>='A' && raw[1]<='Z' && !raw[2] && !raw[3] &&
        raw[0]==raw[8] && raw[1]==raw[9] && !raw[10] && !raw[11] && !(raw[7]&128))
         country=raw[0]|((unsigned)raw[1]<<8);
     lx_os_country_readback(country);
+    /* No regulatory SET or invented CLM mapping. Log changes, not periodic repeats. */
+    static unsigned seen,last_country;
+    static int last_error;
+    static unsigned char last_raw[12];
+    if(!seen || last_country!=country || last_error!=error || memcmp(last_raw,raw,sizeof(raw))){
+        seen=1;last_country=country;last_error=error;memcpy(last_raw,raw,sizeof(raw));
+        lx_tell("p1528-country-readback: error=%d confirmed=%04x raw=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+            error,country,raw[0],raw[1],raw[2],raw[3],raw[4],raw[5],raw[6],raw[7],raw[8],raw[9],raw[10],raw[11]);
+    }
 }
 /* brcmf_netdev_open(): the firmware's "up" (brcmf_cfg80211_up()) */
 static int
@@ -800,6 +810,10 @@ boundary_scan(const struct hakios_sta_scan *what)
 		return (error);
 	}
 	error = station_scan(what);
+    /* Unassociated scanning also needs a fresh readback. Piggyback on the
+     * serialized station call, at the existing 30s refresh cadence.
+     * Never create an independent radio wake or accept a mismatched code. */
+    if(!error && lx_os_nanoseconds()-p143_country_last>=30000000000ull)p143_country_refresh();
 	if (said < 24) {			/* (the first few: iOS goes on asking as long as the system runs) */
 		said++;
 		lx_tell("lx: a scan for the kernel: %u channels named (0: all), %s: %d; %u access points heard in %llu ms\n",

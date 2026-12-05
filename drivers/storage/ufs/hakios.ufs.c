@@ -2937,7 +2937,8 @@ nufs_fnv(const uint8_t *p, uint64_t n)
  * exported, no user-selected LBA. A match proves only the sampled reads. */
 extern int hakios_display_requested_on(void);
 static int p1523_ufs_read_probe(__unused struct sysctl_oid *o,__unused void *a,int which,struct sysctl_req *req){
-    if(req->newptr || which<0 || which>2)return EINVAL;
+    if(req->newptr || which<0 || which>5)return EINVAL;
+    bool timed=which>=3;if(timed)which-=3;
     if(!ufs_ready || ufs_dead || !(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1)return EBUSY;
     uint32_t part=ufs_entry("SYSTEM");
     const uint64_t bytes=16384;
@@ -2950,19 +2951,27 @@ static int p1523_ufs_read_probe(__unused struct sysctl_oid *o,__unused void *a,i
     uint8_t *buf=kalloc_data((vm_size_t)bytes,Z_WAITOK);
     if(!buf)return ENOMEM;
     memset(buf,0xa5,(size_t)bytes);
+    uint64_t start=mach_absolute_time();
     int error=ufs_read(part,off,buf,bytes);
+    uint64_t elapsed=mach_absolute_time()-start,ns=0;
+    if(timed)absolutetime_to_nanoseconds(elapsed,&ns);
     if(!error && (!(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1))error=EIO;
     uint64_t hash=error?0:nufs_fnv(buf,bytes);
     kfree_data(buf,(vm_size_t)bytes);
     if(error)return error;
-    char out[160];
-    snprintf(out,sizeof(out),"version=1 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx",
+    char out[224];
+    if(timed)snprintf(out,sizeof(out),"version=2 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx read_us=%llu",
+        part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash,(unsigned long long)(ns/1000u));
+    else snprintf(out,sizeof(out),"version=1 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx",
         part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash);
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read0,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1523_ufs_read_probe,"A","Read-only SYSTEM first 16KiB fingerprint");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read1,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,1,p1523_ufs_read_probe,"A","Read-only SYSTEM middle 16KiB fingerprint");
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read2,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,2,p1523_ufs_read_probe,"A","Read-only SYSTEM last 16KiB fingerprint");
+#define P28_READ(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1528_ufs_read##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+3,p1523_ufs_read_probe,"A","Fixed read-only 16KiB SYSTEM sentinel plus read time")
+P28_READ(0);P28_READ(1);P28_READ(2);
+#undef P28_READ
 
 static void
 nufs_free_units(void)

@@ -14,7 +14,7 @@ assert(disp.includes('p545_disp_set_locked(400000)')&&disp.includes('p545_disp_w
 assert(r('drivers/media/mfc/hakios.exynos_mfc.c').includes('if(!hakios_p545_mfc_restored())return p14_mfc_preflight_fail(131072u)'));
 const wifi=r('wifi/lx/brcmfmac/lx_cfg.c'),apple=r('drivers/wifi/hakios.apple80211.c');
 assert(wifi.includes('brcmf_fil_iovar_data_get(netdev_priv(c.ndev),"country"')&&!wifi.includes('brcmf_fil_iovar_data_set('));
-assert(apple.includes('return cc && cc==(raw[4]|((unsigned)raw[5]<<8))?0:EOPNOTSUPP'));
+assert(apple.includes('unsigned wanted=raw[4]|((unsigned)raw[5]<<8)') && apple.includes('bool match=cc && cc==wanted') && apple.includes('return match?0:EOPNOTSUPP'));
 assert(r('xnu/files/hakios_p125.h').includes('P142_RING 1024')&&idle.includes('p127143-burst-coverage:'));
 assert(r('drivers/power/max77705/hakios.max77705.c').includes('p127143_charger_plan')&&r('drivers/power/max77705/hakios.max77705.c').includes('if(v==2)return ENOTSUP;'));
 assert(r('drivers/power/hakios.thermal_provider.c').includes('p127143_revision'));

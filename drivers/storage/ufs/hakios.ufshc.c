@@ -1491,6 +1491,25 @@ extern void gic_v3_spi_unmask(uint32_t);
 extern void gic_v3_spi_detach(uint32_t);
 static bool p1522_irq_attached;
 static uint64_t p1522_irq_gen,p1522_irq_waits,p1522_irq_timeouts;
+/* Per-mode completion-observation latency; no sampling in IRQ context.
+ * Mode changes already require an idle controller. Failures/transition
+ * observations stay separate from successful latency distributions. */
+static struct {
+    uint64_t bins[8],errors,transition;
+} p1528_wait_hist[4];
+static unsigned p1528_wait_mode(unsigned spin){
+    return spin==50?1u:spin==100?2u:spin==250?3u:0u;
+}
+static unsigned p1528_wait_bin(uint64_t us){
+    return us<=50?0u:us<=100?1u:us<=250?2u:us<=500?3u:us<=1000?4u:us<=2000?5u:us<=10000?6u:7u;
+}
+static void p1528_wait_record(unsigned spin,uint64_t us,bool error){
+    unsigned i=p1528_wait_mode(spin);
+    if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)!=spin)
+        os_atomic_inc(&p1528_wait_hist[i].transition,relaxed);
+    else if(error)os_atomic_inc(&p1528_wait_hist[i].errors,relaxed);
+    else os_atomic_inc(&p1528_wait_hist[i].bins[p1528_wait_bin(us)],relaxed);
+}
 static void p1522_irq_handler(__unused void *ctx,uint32_t intid){
     gic_v3_spi_mask(intid);
     if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
@@ -1757,6 +1776,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			hc_say("ufs: native: slot %u (%s) not waited for: this path is already off\n", s->number, what);
             p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
             p152_wait_note(spin,sleep,sleep_n,true);
+            p1528_wait_record(irq_spin,hc_us_since(started),true);
 			return ETIMEDOUT;
 		}
 		us = hc_us_since(started);
@@ -1768,6 +1788,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			hc_off();
             p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
             p152_wait_note(spin,sleep,sleep_n,true);
+            p1528_wait_record(irq_spin,hc_us_since(started),true);
 			return ETIMEDOUT;
 		}
 		if (!slept) {
@@ -1814,14 +1835,17 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			hc_say("ufs: own: slot %u (%s): fatal status, IS %08x, HCS %08x: this path is off from now on\n",
 			    s->number, what, is, hc_read(UFSHC_HCS));
 			hc_off();
+            p1528_wait_record(irq_spin,hc_us_since(started),true);
 			return EIO;
 		}
 	}
 	if (ocs == OCS_INVALID) {
 		hc_say("ufs: native: slot %u (%s): the doorbell bit cleared, the descriptor not written back (OCS f)\n",
 		    s->number, what);
+        p1528_wait_record(irq_spin,hc_us_since(started),true);
 		return EIO;
 	}
+    p1528_wait_record(irq_spin,hc_us_since(started),false);
 	return 0;
 }
 
@@ -2931,6 +2955,21 @@ static int p1522_ufs_irq_stats(__unused struct sysctl_oid *o,__unused void *a,__
     lck_mtx_unlock(&hc_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_irq_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_ufs_irq_stats,"A","Optional IRQ witness and runtime PRDT layout");
+static int p1528_wait_stats(__unused struct sysctl_oid *o,__unused void *a,int i,struct sysctl_req *req){
+    static const unsigned modes[]={0,50,100,250};
+    if(i<0 || i>=4)return EINVAL;
+    char out[340];
+#define P28_H(n) (unsigned long long)os_atomic_load(&p1528_wait_hist[i].bins[n],relaxed)
+    snprintf(out,sizeof(out),"version=1 mode=%u bins=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu errors=%llu transition=%llu scope=hc_wait_observation",
+        modes[i],P28_H(0),P28_H(1),P28_H(2),P28_H(3),P28_H(4),P28_H(5),P28_H(6),P28_H(7),
+        (unsigned long long)os_atomic_load(&p1528_wait_hist[i].errors,relaxed),
+        (unsigned long long)os_atomic_load(&p1528_wait_hist[i].transition,relaxed));
+#undef P28_H
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P28_WAIT(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1528_ufs_wait##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1528_wait_stats,"A","Wait observation histogram; upper us 50,100,250,500,1000,2000,10000,overflow")
+P28_WAIT(0);P28_WAIT(1);P28_WAIT(2);P28_WAIT(3);
+#undef P28_WAIT
 static int p1521_ufs_cpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[550];size_t off=0;
     off+=(size_t)snprintf(out+off,sizeof(out)-off,"version=1 period_ms=60000 sample_stride=16 scope=hc_wait_entry_to_completion_observation rows=");

@@ -885,7 +885,7 @@ static void p1277_auto_tick_locked(uint64_t now){
         if(p152_cpu_quiet && now-p152_cpu_quiet>=p1274_ticks_ms(5000)){
             p152_cpu_budget--;p152_cpu_count++;p152_cpu_quiet=0;
             p12710_backoff_until=now;p149_retry_quiet=0;p150_fast_quiet=0;
-            say("p152-cpu-retry: exact CPU-only rollback, quiet5s remaining=%u; full admission follows\n",p152_cpu_budget);
+            say("p152-cpu-retry: exact CPU-only rollback, quiet5s remaining=%u; full admission follows scope=ordinary_backoff\n",p152_cpu_budget);
         }else if(fast && p150_fast_quiet && p150_fast_io_gen==io_gen &&
                  now-p150_fast_quiet>=p1274_ticks_ms(p1523_ufs_quiet_ms) &&
                  io_gen==hakios_p150_ufs_generation()){
