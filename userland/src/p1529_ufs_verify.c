@@ -15,7 +15,7 @@
 #include <mach/mach_time.h>
 #define N 16384u
 #define ROUNDS 32u
-static int getmode(void){
+static int p1529_get_irq_mode(void){
     int mode=-1;size_t n=sizeof(mode);
     return sysctlbyname("kern.hakios.p1522_ufs_irq",&mode,&n,NULL,0)==0 && n==sizeof(mode)?mode:-1;
 }
@@ -38,7 +38,7 @@ int main(int argc,char **argv){
     }
     int mode=atoi(argv[1]),rc=1,fd=-1,rd=-1;unsigned complete=0;
     struct statfs fs;
-    if(getmode()!=mode || statfs("/private/var/tmp",&fs) || (fs.f_flags&MNT_RDONLY)){
+    if(p1529_get_irq_mode()!=mode || statfs("/private/var/tmp",&fs) || (fs.f_flags&MNT_RDONLY)){
         fprintf(stderr,"p1529-ufs-verify: refused mode or scratch volume\n");return 2;
     }
     mach_timebase_info_data_t tb={0};
@@ -53,7 +53,7 @@ int main(int argc,char **argv){
     struct stat st,check;
     if(fstat(fd,&st) || !S_ISREG(st.st_mode))goto done;
     for(unsigned r=0;r<ROUNDS;r++){
-        if(getmode()!=mode)goto done;
+        if(p1529_get_irq_mode()!=mode)goto done;
         uint32_t seed=0x15290000u+r;
         for(unsigned i=0;i<N;i++){seed=seed*1664525u+1013904223u;want[i]=(uint8_t)(seed>>24);}
         uint64_t t0=mach_absolute_time();
@@ -68,7 +68,7 @@ int main(int argc,char **argv){
         uint64_t t3=mach_absolute_time();
         if(transfer(rd,got,0))goto done;
         uint64_t t4=mach_absolute_time();
-        if(memcmp(want,got,N) || getmode()!=mode)goto done;
+        if(memcmp(want,got,N) || p1529_get_irq_mode()!=mode)goto done;
         if(close(rd)<0){rd=-1;goto done;}rd=-1;
         complete++;
         printf("p1529-ufs-verify: mode=%d round=%u bytes=%u write_us=%llu flush_us=%llu read_us=%llu match=1\n",

@@ -8,6 +8,10 @@ assert(v.indexOf('p1529_var_flush_hint')<v.indexOf('sync();'));
 assert(v.includes('fcntl(fd,F_FULLFSYNC)==0'));
 for(const k of ['MNT_RDONLY|MNT_ROOTFS','an->an_p1529_gen==gen','p1529_apfs_same(&first[0],&candidate[0])','p1529_apfs_same(&first[1],&last[1])','!hits','an->an_p1529_gen=gen','p1529_normal_hits'])assert(a.includes(k),k);
 assert(s.includes('/private/var/tmp/p1529-ufs.'));
+// Darwin unistd.h already declares getmode(const void *, mode_t).
+assert(!/\bgetmode\s*\(/.test(s),'scratch verifier must not collide with BSD getmode');
+assert.equal((s.match(/\bp1529_get_irq_mode\s*\(/g)||[]).length,4);
+assert(s.includes('static int p1529_get_irq_mode(void)'));
 assert(s.includes('F_FULLFSYNC') && s.includes('F_NOCACHE') && s.includes('memcmp'));
 assert(t.includes('p1529_revision') && t.includes('p1529_wake_name'));
 console.log('PASS P1529 planned stop, root cursor authority, scratch verifier and wake attribution source contracts');
