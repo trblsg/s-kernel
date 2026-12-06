@@ -62,6 +62,9 @@ static uint64_t p1532_backend_n,p1532_backend_submit_ns,p1532_backend_wait_ns,p1
 static unsigned p1532_scan_inflight,p1532_backend_count,p1532_backend_bands;
 static uint64_t p1532_backend_hash,p1532_last_submit,p1532_last_wait;
 static bool p1532_backend_seen;
+static uint16_t p1533_effective_freq[64];static unsigned p1533_effective_n;
+static uint64_t p1533_link_requests[2],p1533_link_off_requests[2],p1533_link_off_started[2],p1533_scan_block[7];
+static uint64_t p1533_off_match,p1533_off_no_match;
 static void p1531_scan_invalidate(unsigned reason){p1531_scan_last_valid=false;p1531_scan_epoch++;if(reason<6)p1532_scan_invalid[reason]++;}
 static unsigned p143_country;
 static uint64_t p143_country_until;
@@ -195,7 +198,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 		} else {
 			do_scan = true;
 			p1530_scan_started++;p1532_scan_inflight=1;p1532_backend_seen=false;
-			if(hakios_display_requested_on()==0)p1530_scan_off++;
+			if(hakios_display_requested_on()==0){p1530_scan_off++;p1533_link_off_started[sta_linked?1:0]++;}
 			scan = asked_scan_what;scan_epoch=p1531_scan_epoch;
 			asked_scan = false;
 		}
@@ -259,6 +262,8 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
                 row->backend_seen=p1532_backend_seen;row->backend_hash=p1532_backend_seen?p1532_backend_hash:0;
                 row->effective=p1532_backend_seen?p1532_backend_count:0;row->effective_bands=p1532_backend_seen?p1532_backend_bands:0;
                 row->submit_ns=p1532_backend_seen?p1532_last_submit:0;row->wait_ns=p1532_backend_seen?p1532_last_wait:0;
+                row->effective_n=p1532_backend_seen?p1533_effective_n:0;
+                memcpy(row->effective_freq,p1533_effective_freq,row->effective_n*sizeof(row->effective_freq[0]));
             }
 			p1531_scan_last=scan;p1531_scan_last_done=ended;
 			p1531_scan_last_valid=!error && scan_epoch==p1531_scan_epoch && sta_ops==ops && sta_on && !asked_power && !asked_join && !asked_leave;
@@ -386,6 +391,8 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
     if(p){const char *n=proc_best_name(p);wifi=n && !strcmp(n,"wifid");proc_rele(p);}
 	lck_mtx_lock(&sta_lock);
     p1530_scan_requests++;
+    bool off=hakios_display_requested_on()==0;unsigned linked=sta_linked?1u:0u;
+    p1533_link_requests[linked]++;if(off)p1533_link_off_requests[linked]++;
     if(wifi)p1531_scan_wifid++;else if(pid<=0)p1531_scan_kernel++;else p1531_scan_other++;
     if(what->passive)p1531_scan_passive++;
     if(!what->ssid_length)p1531_scan_wildcard++;
@@ -421,11 +428,20 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
             if(best->serial+1==p1532_serial)p1532_lag2++;
             if(ns<=5ULL*NSEC_PER_SEC)p1532_recent5++;
             if(ns<=10ULL*NSEC_PER_SEC)p1532_recent10++;
-            if(wifi && key.passive && hakios_display_requested_on()==0 &&
-               sta_linked && !sta_calls && !asked_scan && !asked_power && !asked_join && !asked_leave &&
-               p143_country && now<p143_country_until && ns<=10ULL*NSEC_PER_SEC)p1532_off_matches++;
-        }
-    }else p1532_no_key++;
+            if(off){
+                p1533_off_match++;
+                unsigned why=0;
+                if(!linked)why|=1u;
+                if(sta_calls || asked_scan || asked_power || asked_join || asked_leave)why|=2u;
+                if(!p143_country || now>=p143_country_until)why|=4u;
+                if(ns>10ULL*NSEC_PER_SEC)why|=8u;
+                if(!key.passive)why|=16u;
+                if(!wifi)why|=32u;
+                for(unsigned i=0;i<6;i++)if(why&(1u<<i))p1533_scan_block[i]++;
+                if(!why)p1532_off_matches++;
+            }
+        }else if(off)p1533_off_no_match++;
+    }else {p1532_no_key++;if(off)p1533_scan_block[6]++;}
     if(asked_scan)p1530_scan_replaced++;
 	asked_scan_what = *what;
 	asked_scan = true;
@@ -456,8 +472,8 @@ static int p1531_wifi_scan_shape(__unused struct sysctl_oid *o,__unused void *a,
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1531_wifi_scan_shape,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1531_wifi_scan_shape,"A","Request origin and dry-run equality; no coalescing");
 /* Backend observation is called on the serialized station path only. */
-void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error);
-void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error){
+void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error,const unsigned short *freq,unsigned unique);
+void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error,const unsigned short *freq,unsigned unique){
     lck_mtx_lock(&sta_lock);
     p1532_backend_n++;p1532_backend_submit_ns+=submit_ns;p1532_backend_wait_ns+=wait_ns;
     if(error)p1532_backend_fail++;
@@ -465,6 +481,8 @@ void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,
     if(!effective)p1532_backend_all++;
     p1532_backend_count=effective;p1532_backend_bands=bands;p1532_backend_hash=hash;
     p1532_backend_seen=p1532_scan_inflight!=0;p1532_last_submit=submit_ns;p1532_last_wait=wait_ns;
+    p1533_effective_n=freq && unique<=64?unique:0;
+    if(p1533_effective_n)memcpy(p1533_effective_freq,freq,p1533_effective_n*sizeof(p1533_effective_freq[0]));
     lck_mtx_unlock(&sta_lock);
 }
 static int p1532_wifi_history(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -515,6 +533,29 @@ static int p1532_wifi_timing_row(__unused struct sysctl_oid *o,__unused void *a,
 #define P32_TIMING(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_wifi_timing##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1532_wifi_timing_row,"A","Match slot serial and epoch to requested shape; backend observation only")
 P32_TIMING(0);P32_TIMING(1);P32_TIMING(2);P32_TIMING(3);P32_TIMING(4);P32_TIMING(5);P32_TIMING(6);P32_TIMING(7);
 #undef P32_TIMING
+static int p1533_wifi_link(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    char out[512];
+#define P33_W(v) (unsigned long long)(v)
+    int n=snprintf(out,sizeof(out),"version=1 linked=%u on=%u epoch=%llu req0=%llu req1=%llu off0=%llu off1=%llu start0=%llu start1=%llu off_match=%llu no_match=%llu block_unlinked=%llu block_busy=%llu block_country=%llu block_age=%llu block_active=%llu block_caller=%llu block_key=%llu scope=overlapping_reasons",(unsigned)sta_linked,(unsigned)sta_on,P33_W(p1531_scan_epoch),P33_W(p1533_link_requests[0]),P33_W(p1533_link_requests[1]),P33_W(p1533_link_off_requests[0]),P33_W(p1533_link_off_requests[1]),P33_W(p1533_link_off_started[0]),P33_W(p1533_link_off_started[1]),P33_W(p1533_off_match),P33_W(p1533_off_no_match),P33_W(p1533_scan_block[0]),P33_W(p1533_scan_block[1]),P33_W(p1533_scan_block[2]),P33_W(p1533_scan_block[3]),P33_W(p1533_scan_block[4]),P33_W(p1533_scan_block[5]),P33_W(p1533_scan_block[6]));
+#undef P33_W
+    lck_mtx_unlock(&sta_lock);if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;return SYSCTL_OUT(req,out,(size_t)n+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_wifi_link,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1533_wifi_link,"A","Linked/unlinked scan and overlapping dry-run refusal reasons");
+static int p1533_wifi_effective(__unused struct sysctl_oid *o,__unused void *a,int i,struct sysctl_req *req){
+    if(req->newptr || i<0 || (unsigned)i>=P1532_SCAN_HISTORY)return EINVAL;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    struct p1532_scan_row r=p1532_history[i];lck_mtx_unlock(&sta_lock);
+    char out[512];size_t at=snprintf(out,sizeof(out),"version=1 slot=%d serial=%llu epoch=%llu backend_seen=%u effective=%u unique=%u freq=",i,(unsigned long long)r.serial,(unsigned long long)r.epoch,r.backend_seen,r.effective,r.effective_n);
+    for(unsigned j=0;j<r.effective_n && at<sizeof(out);j++)at+=snprintf(out+at,sizeof(out)-at,"%s%u",j?",":"",r.effective_freq[j]);
+    if(at>=sizeof(out))return EOVERFLOW;
+    if(!r.effective_n)at+=snprintf(out+at,sizeof(out)-at,"-");
+    if(at>=sizeof(out))return EOVERFLOW;return SYSCTL_OUT(req,out,at+1);
+}
+#define P33_EFFECTIVE(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_wifi_effective##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1533_wifi_effective,"A","Exact sorted backend frequency list, no reuse authority")
+P33_EFFECTIVE(0);P33_EFFECTIVE(1);P33_EFFECTIVE(2);P33_EFFECTIVE(3);P33_EFFECTIVE(4);P33_EFFECTIVE(5);P33_EFFECTIVE(6);P33_EFFECTIVE(7);
+#undef P33_EFFECTIVE
 int
 hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
 {

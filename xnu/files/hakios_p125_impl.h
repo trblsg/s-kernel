@@ -243,56 +243,64 @@ static void p1523_cpu_recount(unsigned cpu,thread_t th,task_t task,uint64_t end,
 out:
     __atomic_store_n(&p1523_cpu_writer[cpu],0,__ATOMIC_RELEASE);
 }
-/* Independent one-shot boot window; never resets wake banks. */
+/* P1533: one-shot absolute boot bins, task-keyed exact retained ticks.
+ * Eight probes inside a set; on full, evict the smallest retained row and
+ * charge its complete weight to dropped. No synthetic weight or names here.
+ * The old P1532 banks remain empty (superseded readout, not false 90s data). */
 struct p1523_cpu_bank hakios_p1532_boot_banks[8];
-uint64_t hakios_p1532_boot_start,hakios_p1532_boot_until;
+struct p1523_cpu_bank hakios_p1533_boot_banks[6][8];
+uint64_t hakios_p1532_boot_start,hakios_p1532_boot_until,hakios_p1533_boot_span;
 uint32_t hakios_p1532_boot_active;
 static uint32_t p1532_boot_writer[8];
+uint64_t hakios_p1533_boot_conflict_ticks[8];
+static void p1533_boot_add(struct p1523_cpu_bank *b,unsigned gen,task_t task,uint64_t delta){
+    uint64_t id=task->task_uniqueid;
+    unsigned pos=(unsigned)((id^(id>>7)^(id>>13))&(P1523_CPU_SLOTS-1))&~7u;
+    struct p1523_cpu_row *row=NULL,*victim=NULL;
+    uint64_t least=UINT64_MAX;
+    __atomic_add_fetch(&b->seq,1,__ATOMIC_SEQ_CST);
+    if(!__atomic_load_n(&b->gen,__ATOMIC_RELAXED))__atomic_store_n(&b->gen,gen,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<8;i++){
+        struct p1523_cpu_row *r=&b->rows[pos+i];
+        uint64_t n=__atomic_load_n(&r->ticks,__ATOMIC_RELAXED);
+        if(n && __atomic_load_n(&r->task,__ATOMIC_RELAXED)==id){row=r;break;}
+        if(n<least){least=n;victim=r;}
+    }
+    if(!row && victim){
+        row=victim;
+        __atomic_add_fetch(&b->dropped,least,__ATOMIC_RELAXED);
+        __atomic_store_n(&row->tid,1,__ATOMIC_RELAXED);
+        __atomic_store_n(&row->task,id,__ATOMIC_RELAXED);
+        __atomic_store_n(&row->pid,task==kernel_task?0u:(uint32_t)task_pid(task),__ATOMIC_RELAXED);
+        __atomic_store_n(&row->ticks,0,__ATOMIC_RELAXED);
+    }
+    if(row)__atomic_add_fetch(&row->ticks,delta,__ATOMIC_RELAXED);
+    else __atomic_add_fetch(&b->dropped,delta,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&b->total,delta,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&b->seq,1,__ATOMIC_SEQ_CST);
+}
 static void p1532_boot_recount(unsigned cpu,thread_t th,task_t task,uint64_t end,uint64_t ticks){
-    unsigned gen=__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE);
-    if(!gen || (th->options&TH_OPT_IDLE_THREAD))return;
+    if(!__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE) || (th->options&TH_OPT_IDLE_THREAD))return;
     uint64_t start=__atomic_load_n(&hakios_p1532_boot_start,__ATOMIC_ACQUIRE);
     uint64_t until=__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE);
+    uint64_t span=__atomic_load_n(&hakios_p1533_boot_span,__ATOMIC_ACQUIRE);
     uint64_t begin=end-ticks;
-    if(!until || end<=start || begin>=until ||
-       gen!=__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE))return;
+    if(!span || !until || end<=start || begin>=until)return;
     if(begin<start)begin=start;
     if(end>until)end=until;
     if(end<=begin)return;
-    if(__atomic_exchange_n(&p1532_boot_writer[cpu],1,__ATOMIC_ACQUIRE))return;
-    if(gen!=__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE))goto out;
-    struct p1523_cpu_bank *b=&hakios_p1532_boot_banks[cpu];
-    __atomic_add_fetch(&b->seq,1,__ATOMIC_SEQ_CST);
-    if(__atomic_load_n(&b->gen,__ATOMIC_RELAXED)!=gen){
-        for(unsigned i=0;i<P1523_CPU_SLOTS;i++){
-            __atomic_store_n(&b->rows[i].tid,0,__ATOMIC_RELAXED);
-            __atomic_store_n(&b->rows[i].task,0,__ATOMIC_RELAXED);
-            __atomic_store_n(&b->rows[i].pid,0,__ATOMIC_RELAXED);
-            __atomic_store_n(&b->rows[i].ticks,0,__ATOMIC_RELAXED);
-        }
-        __atomic_store_n(&b->total,0,__ATOMIC_RELAXED);
-        __atomic_store_n(&b->dropped,0,__ATOMIC_RELAXED);
-        __atomic_store_n(&b->gen,gen,__ATOMIC_RELAXED);
+    if(__atomic_exchange_n(&p1532_boot_writer[cpu],1,__ATOMIC_ACQUIRE)){
+        __atomic_fetch_add(&hakios_p1533_boot_conflict_ticks[cpu],end-begin,__ATOMIC_RELAXED);return;
     }
-    uint64_t tid=th->thread_id,id=task->task_uniqueid,delta=end-begin;
-    unsigned pos=(unsigned)((tid^(tid>>7)^id)&(P1523_CPU_SLOTS-1));
-    bool hit=false;
-    for(unsigned i=0;i<8;i++){
-        struct p1523_cpu_row *r=&b->rows[(pos+i)&(P1523_CPU_SLOTS-1)];
-        uint64_t old=__atomic_load_n(&r->tid,__ATOMIC_RELAXED);
-        if(old && (old!=tid || __atomic_load_n(&r->task,__ATOMIC_RELAXED)!=id))continue;
-        if(!old){
-            __atomic_store_n(&r->task,id,__ATOMIC_RELAXED);
-            __atomic_store_n(&r->pid,task==kernel_task?0u:(uint32_t)task_pid(task),__ATOMIC_RELAXED);
-            __atomic_store_n(&r->tid,tid,__ATOMIC_RELAXED);
+    if(__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE)){
+        /* Split completed intervals at exact 30s boundaries, at most 6. */
+        for(unsigned bin=(unsigned)(begin/span);bin<6 && begin<end;bin++){
+            uint64_t stop=(uint64_t)(bin+1)*span;
+            if(stop>end)stop=end;
+            if(stop>begin)p1533_boot_add(&hakios_p1533_boot_banks[bin][cpu],bin+1,task,stop-begin);
+            begin=stop;
         }
-        __atomic_add_fetch(&r->ticks,delta,__ATOMIC_RELAXED);
-        hit=true;break;
     }
-    __atomic_add_fetch(&b->total,delta,__ATOMIC_RELAXED);
-    if(!hit)__atomic_add_fetch(&b->dropped,delta,__ATOMIC_RELAXED);
-    __atomic_add_fetch(&b->seq,1,__ATOMIC_SEQ_CST);
-out:
     __atomic_store_n(&p1532_boot_writer[cpu],0,__ATOMIC_RELEASE);
 }
 void hakios_p1273_recount(void *p,void *t,uint64_t end,uint64_t ticks,bool from_user,bool switched)

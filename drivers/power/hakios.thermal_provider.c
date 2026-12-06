@@ -21,6 +21,7 @@
 #include "hakios.p12714_policy.h"
 #include "hakios.p152_policy.h"
 #include <kern/clock.h>
+#include <pexpert/pexpert.h>
 #include <kern/hakios_p125.h>
 
 SYSCTL_DECL(_kern_hakios);
@@ -100,14 +101,18 @@ unsigned hakios_p1522_gpu_window(void);
 unsigned hakios_p1522_gpu_window(void){return __atomic_load_n(&p1522_gpu_window,__ATOMIC_ACQUIRE);}
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
+static unsigned p1533_boot_disabled;
 static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
-    /* One bounded boot window beginning at the first TMU observation. */
+    /* First TMU to absolute boot 180s; six non-overlapping bins. */
     if(!__atomic_load_n(&hakios_p1532_boot_start,__ATOMIC_ACQUIRE)){
-        uint64_t start=mach_absolute_time(),span=0;
-        nanoseconds_to_absolutetime(90ull*NSEC_PER_SEC,&span);
+        uint64_t start=mach_absolute_time(),span=0;unsigned off=0;
+        (void)PE_parse_boot_argn("p1533_boot_trace_off",&off,sizeof(off));
+        p1533_boot_disabled=off==1;
+        nanoseconds_to_absolutetime(30ull*NSEC_PER_SEC,&span);
+        __atomic_store_n(&hakios_p1533_boot_span,span,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1532_boot_start,start,__ATOMIC_RELEASE);
-        __atomic_store_n(&hakios_p1532_boot_until,start+span,__ATOMIC_RELEASE);
-        __atomic_store_n(&hakios_p1532_boot_active,1,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1532_boot_until,6*span,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1532_boot_active,!p1533_boot_disabled && start<6*span,__ATOMIC_RELEASE);
     }else if(mach_absolute_time()>=__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE)){
         __atomic_store_n(&hakios_p1532_boot_active,0,__ATOMIC_RELEASE);
     }
@@ -251,11 +256,13 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|
 /* Each CPU is a bounded table, not a full scheduler trace. Snapshot only
  * stable rows; report unrepresented ticks and partial capture separately. */
 static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,int cpu,struct sysctl_req *req){
-    if(cpu<0 || cpu>=48)return EINVAL;
-    bool boot=cpu>=24;if(boot)cpu-=24;
+    if(cpu<0 || cpu>=144)return EINVAL;
+    bool bin_view=cpu>=48,boot=cpu>=24;unsigned bin=0;
+    if(bin_view){bin=(unsigned)(cpu-48)/16;cpu=(cpu-48)%16+8;}
+    else if(boot)cpu-=24;
     bool name_view=cpu>=16,task_view=cpu>=8;cpu&=7;
-    struct p1523_cpu_bank *b=boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu];
-    unsigned gen=boot?1u:__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
+    struct p1523_cpu_bank *b=bin_view?&hakios_p1533_boot_banks[bin][cpu]:boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu];
+    unsigned gen=bin_view?bin+1:boot?1u:__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
     struct p1523_cpu_row top[4]={{0}},tasks[6]={{0}};
     uint64_t total=0,dropped=0,retained=0;
     unsigned seq=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST);
@@ -324,7 +331,7 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
     if(task_view){for(unsigned i=0;i<6;i++)retained+=tasks[i].ticks;}
     else for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
     if(dropped>total || retained>total-dropped)return EBUSY; /* unstable readout: explicit later retry */
-    uint64_t until=boot?__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE):__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
+    uint64_t until=bin_view?(bin+1)*__atomic_load_n(&hakios_p1533_boot_span,__ATOMIC_ACQUIRE):boot?__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE):__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
     size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 deadline_reached=%u total_ticks=%llu dropped_ticks=%llu omitted_ticks=%llu rows=",
         cpu,gen,(unsigned)(until && mach_absolute_time()>=until),(unsigned long long)total,(unsigned long long)dropped,(unsigned long long)(total-dropped-retained));
     if(task_view){
@@ -360,6 +367,24 @@ P29_WAKE_NAME(4);P29_WAKE_NAME(5);P29_WAKE_NAME(6);P29_WAKE_NAME(7);
 #define P32_BOOT(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_boot_task##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+32,p1523_cpu_wake_sysctl,"A","Boot 90s retained completed task runtime"); SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_boot_name##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+40,p1523_cpu_wake_sysctl,"A","Boot task live identity only")
 P32_BOOT(0);P32_BOOT(1);P32_BOOT(2);P32_BOOT(3);P32_BOOT(4);P32_BOOT(5);P32_BOOT(6);P32_BOOT(7);
 #undef P32_BOOT
+/* Fixed, named nodes avoid a write selector and preserve independent banks. */
+#define P33_BOOT(b,c) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_boot_task##b##_##c,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,48+(b)*16+(c),p1523_cpu_wake_sysctl,"A","Absolute boot bin retained task lower bounds"); SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_boot_name##b##_##c,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,56+(b)*16+(c),p1523_cpu_wake_sysctl,"A","Live identity for same boot bin")
+#define P33_BIN(b) P33_BOOT(b,0);P33_BOOT(b,1);P33_BOOT(b,2);P33_BOOT(b,3);P33_BOOT(b,4);P33_BOOT(b,5);P33_BOOT(b,6);P33_BOOT(b,7);
+P33_BIN(0) P33_BIN(1) P33_BIN(2) P33_BIN(3) P33_BIN(4) P33_BIN(5)
+#undef P33_BIN
+#undef P33_BOOT
+static int p1533_boot_info(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    uint64_t lost=0;for(unsigned i=0;i<8;i++)lost+=__atomic_load_n(&hakios_p1533_boot_conflict_ticks[i],__ATOMIC_RELAXED);
+    char out[320];snprintf(out,sizeof(out),"version=1 disabled=%u active=%u start=%llu until=%llu span=%llu bins=6 conflict_ticks=%llu scope=absolute_boot_completed_task_lower_bound_evicted_ticks",
+        p1533_boot_disabled,__atomic_load_n(&hakios_p1532_boot_active,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&hakios_p1532_boot_start,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&hakios_p1533_boot_span,__ATOMIC_ACQUIRE),(unsigned long long)lost);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_boot_info,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1533_boot_info,"A","Trace coverage and explicit off control");
+static int p1533_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1533;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1533_revision,"I","Rev15.2.13 guarded awake floor and boot bins");
 static int p1532_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1532;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_revision,"I","Rev15.2.12 scan history and boot witnesses");
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}

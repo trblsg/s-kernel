@@ -296,13 +296,17 @@ static uint32_t p1277_active_permission,p1277_active_enabled,p1277_psci_permissi
 static LCK_GRP_DECLARE(p1277_admission_group,"p1277-admission");
 static LCK_MTX_DECLARE(p1277_admission_lock,&p1277_admission_group);
 static bool p1277_auto_blocks(void);
+static uint32_t p1533_phase,p1533_cancel,p1533_ufs_refs,p1533_io_abort,p1533_overlap,p1533_transition,p1533_dvfs_error;
+static uint64_t p1533_ufs_last;
+static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
+static uint32_t p1533_floor(uint64_t now);
 static void p1277_admission_exit(bool *held){if(*held)lck_mtx_unlock(&p1277_admission_lock);}
 #define P1277_ADMISSION(enter,legacy) \
     bool p1277_admission_held __attribute__((cleanup(p1277_admission_exit)))=false; \
     if(enter){ \
         if(!lck_mtx_try_lock(&p1277_admission_lock))return EBUSY; \
         p1277_admission_held=true; \
-        if((legacy) && p1277_auto_blocks())return EBUSY; \
+        if((legacy) && (p1277_auto_blocks() || p1533_busy()))return EBUSY; \
     }
 static uint64_t p1277_short_boost,p1277_short_burst;
 static bool p12781_profile,p1279_profile,p1463_repair_boot;
@@ -799,6 +803,21 @@ static uint32_t p13_ufs_hold_ms,p13_ufs_retired;
 static uint64_t p13_ufs_gate,p13_ufs_done_at,p13_ufs_began;
 static uint64_t p13_ufs_waits,p13_ufs_wait_ticks,p13_ufs_wait_max,p13_ufs_timeout;
 static uint64_t p13_ufs_episodes,p13_ufs_resumes,p13_ufs_requests,p13_ufs_raises;
+void hakios_p1533_ufs_ref(bool enter);
+void hakios_p1533_ufs_ref(bool enter){
+    if(enter){
+        __atomic_fetch_add(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
+        unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+        if(s==2 || s==3){
+            if(s==2)__atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE);
+            if(__atomic_load_n(&p1533_transition,__ATOMIC_SEQ_CST) || __atomic_load_n(&clusters[0].cur,__ATOMIC_ACQUIRE)<1053000u)__atomic_fetch_add(&p1533_overlap,1,__ATOMIC_RELAXED);
+            (void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);
+        }
+    }else{
+        __atomic_store_n(&p1533_ufs_last,mach_absolute_time(),__ATOMIC_RELEASE);
+        __atomic_fetch_sub(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
+    }
+}
 static bool p13_ufs_block_floor(void){
     uint64_t s=__atomic_load_n(&p13_ufs_gate,__ATOMIC_ACQUIRE);
     return p13_ufs_count(s)!=0 || (s&P13_UFS_READY)!=0;
@@ -1634,6 +1653,16 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 	if(c==&clusters[0] && p1279_profile && khz<598000u){
         khz=598000u;if(max<598000u)hakios_p12714_ceiling(max,598000u,c->cur);
     }
+	/* Final awake-pilot check before any low request. Native reservations
+	 * racing this boundary are counted, never made to wait for ACPM. */
+    bool p33=c==&clusters[0] && khz<1053000u && p1533_busy();
+    if(p33){
+        __atomic_store_n(&p1533_transition,1,__ATOMIC_SEQ_CST);
+        if(!p1533_floor(mach_absolute_time()) || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_SEQ_CST)){
+            if(max>=1053000u)khz=1053000u;
+            else __atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
+        }
+    }
 	e = dvfs_request(c->index, khz, answer);
 
 	residency(c, began);
@@ -1649,6 +1678,8 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 			    c->cur);
 		}
 		p1274_dvfs_record(c,began,khz,max,e);
+        if(p1533_busy()){__atomic_store_n(&p1533_dvfs_error,1,__ATOMIC_RELEASE);__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);}
+        if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
 		return;
 	}
 	if (c->changes < ANSWERS_LOGGED) {
@@ -1668,6 +1699,7 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 		}
 	}
 	p1274_dvfs_record(c,began,khz,max,0);
+    if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
 	took = mach_absolute_time() - began;
 	nums.acpm_n++;
 	nums.acpm_sum += took;
@@ -1868,6 +1900,7 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
 		}
 	}
 	uint32_t floor=c->floor;
+    if(c==&clusters[0]){uint32_t p33=p1533_floor(now);if(p33)floor=p33;}
 	unsigned trial=p124_cpu_active(now);
 	if(c==&clusters[0] && trial>=1 && trial<=2){
 		if(!hakios_p124_ufs_busy()){
@@ -2222,7 +2255,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     bool ok=hakios_p148_guarded_off() && !hakios_p1271463_thermal_stopped() &&
         !p148_auto_owned && !p148_auto_timeout && !p1277_auto_fault &&
-        p1530_work_state!=1 && p1530_work_state!=2 &&
+        p1530_work_state!=1 && p1530_work_state!=2 && !p1533_busy() &&
         !p1277_auto_blocks() && !p1279_auto_pending && !p1277_auto_permission &&
         p12754_optin() && p1273_gate_enabled() && hakios_p124_ufs_safe() &&
         p1277_l2_restored() && p1277_auto_legacy_idle() && !p1277_l2_request &&
@@ -2360,7 +2393,7 @@ static bool p1530_work_awake(void){
  * hard execution guard is unchanged. Reasons are exact at evaluation. */
 static unsigned p1531_work_gate(bool headroom,unsigned *heat){
     *heat=0;
-    if(!p1530_work_awake())return 2;
+    if(p1533_busy() || !p1530_work_awake())return 2;
     int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1),g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
     if(b<0 || l<0 || g<0 || bat<=0 || hakios_exynos_tmu_age_ms()>2000)return 3;
     *heat=p143_thermal_mask(b,l,g,bat);
@@ -2394,7 +2427,7 @@ static int p1530_work_ctl(__unused struct sysctl_oid *o,__unused void *a,__unuse
     bool ok=false;
     if(!v && p1530_work_state==1){p1531_work_cancel(7,0);ok=true;}
     else if(!v && p1530_work_state!=2){p1530_work_state=0;p1530_work_cmd=0;ok=true;}
-    else if(v && p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64){
+    else if(v && p1530_work_state!=1 && p1530_work_state!=2 && !p1533_busy() && p1530_work_gen<64){
         unsigned heat=0,reason=p1531_work_gate(true,&heat);
         p1530_work_gen++;p1530_work_cmd=(unsigned)v;p1530_work_state=1;
         p1531_work_queued=mach_absolute_time();p1531_work_claimed=p1531_work_terminal=0;
@@ -2439,7 +2472,7 @@ static int p1530_work_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     p1531_work_check();
     unsigned heat=0,gate=(p1530_work_state==1 || p1530_work_state==2)?8u:p1531_work_gate(true,&heat);
     char out[384];snprintf(out,sizeof(out),"version=1 ticket=%d cmd=%u state=%u ready=%u reason=%u heat=%u gate=%u gate_heat=%u queued=%llu claimed=%llu terminal=%llu",
-        p1530_work_ticket(),p1530_work_cmd,p1530_work_state,(unsigned)(p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64 && !gate),
+        p1530_work_ticket(),p1530_work_cmd,p1530_work_state,(unsigned)(p1530_work_state!=1 && p1530_work_state!=2 && !p1533_busy() && p1530_work_gen<64 && !gate),
         p1531_work_reason,p1531_work_heat,gate,heat,(unsigned long long)p1531_work_queued,(unsigned long long)p1531_work_claimed,(unsigned long long)p1531_work_terminal);
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
@@ -2488,7 +2521,7 @@ bool hakios_p152_disp_claim(unsigned *reason){
     if(!p1463_repair_boot){*reason=1;return false;}
     if(!lck_mtx_try_lock(&p1277_admission_lock)){*reason=2;return false;}
     if(!lck_mtx_try_lock(&p1277_auto_lock)){*reason=4;lck_mtx_unlock(&p1277_admission_lock);return false;}
-    if(p148_auto_owned || p1277_auto_blocks() || !hakios_p152_disp_idle())*reason|=8;
+    if(p148_auto_owned || p1277_auto_blocks() || p1533_busy() || !hakios_p152_disp_idle())*reason|=8;
     if(p1277_l2_state || p1277_l2_request)*reason|=16;
     if(!p1277_auto_legacy_idle())*reason|=32;
     lck_mtx_unlock(&p1277_auto_lock);
@@ -2578,6 +2611,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p127148_gov_window,CTLTYPE_INT|CTLFLAG_RW|CTLF
 SYSCTL_QUAD(_kern_hakios,OID_AUTO,p127148_gov_choices,CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,&p148_gov_dark_choices,"200ms window selections, not CPU wakeups");
 
 #include "hakios.p12713_ufs.h"
+#include "hakios.p1533_floor.h"
 
 static void
 gov_thread(void *arg __unused, wait_result_t wr __unused)
@@ -2650,6 +2684,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 			hakios_p127_psr_poll();
 			p127_bus_poll(now);
 		}
+		p1533_tick(now);
 		decide(&clusters[0], now, (uint32_t)span_ms);
 		decide(&clusters[1], now, (uint32_t)span_ms);
 		if(p1274_pending_finish){unsigned reason=p1274_pending_finish;p1274_pending_finish=0;p1274_finish(reason,mach_absolute_time());}

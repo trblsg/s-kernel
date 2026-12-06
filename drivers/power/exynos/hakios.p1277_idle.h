@@ -219,7 +219,7 @@ static unsigned p12710_auto_guard_detail(uint64_t lease,unsigned *subreason){
        __atomic_load_n(&hakios_p125_lease,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&hakios_p126_lease,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&hakios_p1274_deadline,__ATOMIC_ACQUIRE) ||
-       __atomic_load_n(&p124_cpu_until,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p124_cpu_until,__ATOMIC_ACQUIRE) || p1533_busy() ||
        __atomic_load_n(&p12_cpu_mode,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&p8_big_cap_khz,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&hakios_p1273_offline_fixed,__ATOMIC_ACQUIRE) ||

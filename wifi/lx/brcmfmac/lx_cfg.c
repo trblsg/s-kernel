@@ -335,7 +335,7 @@ lx_cfg80211_scan_done(struct cfg80211_scan_request *request, struct cfg80211_sca
  * A scan by brcmfmac's escan: every channel (or those named), asking (one SSID, the wildcard or the name) or only
  * listening. Returns when brcmfmac says it is over (its own timeout is 10 s); 0, or an errno.
  */
-struct p1532_backend_observation {unsigned count,bands;unsigned long long hash,submit_ns,wait_ns;};
+struct p1532_backend_observation {unsigned count,bands,unique;unsigned short freq[64];unsigned long long hash,submit_ns,wait_ns;};
 static struct p1532_backend_observation p1532_backend;
 static int
 station_scan(const struct hakios_sta_scan *what)
@@ -372,7 +372,8 @@ station_scan(const struct hakios_sta_scan *what)
         freq[j]=f;unique++;
         p1532_backend.bands|=f>=2400 && f<2500?1:f>=4900 && f<5925?2:f>=5925 && f<7125?4:8;
     }
-    p1532_backend.count=count;
+    p1532_backend.count=count;p1532_backend.unique=unique;
+    memcpy(p1532_backend.freq,freq,unique*sizeof(freq[0]));
     p1532_backend.hash=14695981039346656037ull;
     for(unsigned i=0;i<unique;i++){p1532_backend.hash^=freq[i];p1532_backend.hash*=1099511628211ull;}
 	request->n_channels = (int)count;	/* (0: all, the firmware's way) */
@@ -822,7 +823,7 @@ boundary_power(bool on)
 	return (0);
 }
 
-extern void lx_os_p1532_scan_backend(unsigned,unsigned,unsigned,unsigned long long,unsigned long long,unsigned long long,int);
+extern void lx_os_p1532_scan_backend(unsigned,unsigned,unsigned,unsigned long long,unsigned long long,unsigned long long,int,const unsigned short *,unsigned);
 static int
 boundary_scan(const struct hakios_sta_scan *what)
 {
@@ -834,7 +835,7 @@ boundary_scan(const struct hakios_sta_scan *what)
 		return (error);
 	}
 	error = station_scan(what);
-    lx_os_p1532_scan_backend(what->frequency_count,p1532_backend.count,p1532_backend.bands,p1532_backend.hash,p1532_backend.submit_ns,p1532_backend.wait_ns,error);
+    lx_os_p1532_scan_backend(what->frequency_count,p1532_backend.count,p1532_backend.bands,p1532_backend.hash,p1532_backend.submit_ns,p1532_backend.wait_ns,error,p1532_backend.freq,p1532_backend.unique);
     /* Unassociated scanning also needs a fresh readback. Piggyback on the
      * serialized station call, at the existing 30s refresh cadence.
      * Never create an independent radio wake or accept a mismatched code. */

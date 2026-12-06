@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),x=r('xnu/files/hakios_p125_impl.h'),h=r('drivers/power/hakios.thermal_provider.c'),w=r('drivers/wifi/hakios.sta.c');
+for(const k of ['p1274_ticks_ms(2500)','p1274_ticks_ms(8000)','p1274_ticks_ms(3000)','p143_thermal_mask(b,l,g,bat)','p1530_work_awake()','p1277_auto_table()','hakios_p124_ufs_safe()','p1533_samples>=3','p1533_low_ticks>=p1274_ticks_ms(1200)','!p1533_pass949','p1273_rate_matches(m,1053000u)','p1273_rate_matches(m,cur)','__atomic_store_n(&p1533_phase,6'])assert(f.includes(k),k);
+assert(!f.includes('dvfs_request(')&&!f.includes('set_rate('));
+for(const k of ['p1533_floor(now)','p1533_tick(now)','p1533_transition,1,__ATOMIC_SEQ_CST','p1533_ufs_refs,1,__ATOMIC_SEQ_CST','p1533_overlap,1','p1533_busy() || !p1530_work_awake()'])assert(c.includes(k),k);
+assert(u.indexOf('hakios_p1533_ufs_ref(true); /* reservation')<u.indexOf('bool floor_ref=hakios_p12713_ufs_enter()'));
+assert(u.indexOf('if(p33_ref)hakios_p1533_ufs_ref(true);')<u.indexOf('bool floor_ref=ufs_nufs_on && hakios_p12713_ufs_enter()'));
+assert(u.includes('if(p33_ref)hakios_p1533_ufs_ref(false);'));
+for(const k of ['hakios_p1533_boot_banks[6][8]','p1533_boot_add','&~7u','__atomic_add_fetch(&b->dropped,least','bin<6 && begin<end','hakios_p1533_boot_conflict_ticks'])assert(x.includes(k),k);
+for(const k of ['p1533_boot_trace_off','6*span','P33_BIN(5)','p1533_revision','conflict_ticks='])assert(h.includes(k),k);
+for(const k of ['p1533_scan_block[i]++','block_unlinked','block_age','p1533_wifi_effective','r.effective_freq[j]'])assert(w.includes(k),k);
+const ask=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(_kern_hakios)'));
+assert.equal((ask.match(/return 0;/g)||[]).length,1);
+assert(ask.includes('asked_scan_what = *what')&&!ask.includes('HAKIOS_STA_SCAN_DONE'));
+console.log('PASS P1533 quiet floor and restore gates, native reservations, bounded boot eviction, no scan suppression');

@@ -7,6 +7,6 @@ const ask=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(
 assert.equal((ask.match(/return 0;/g)||[]).length,1);assert(!ask.includes('HAKIOS_STA_SCAN_DONE'));assert(ask.includes('asked_scan_what = *what'));
 for(const t of ['request->n_channels = (int)count','p1532_backend.submit_ns','p1532_backend.wait_ns','lx_os_p1532_scan_backend(what->frequency_count'])assert(b.includes(t),t);
 assert(x.includes('hakios_p1532_boot_banks[8]') && x.includes('p1532_boot_recount(cpu,'));
-assert(h.includes('90ull*NSEC_PER_SEC') && h.includes('boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu]'));
+assert(h.includes('30ull*NSEC_PER_SEC') && h.includes('boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu]'));
 assert(u.includes('scope=native_wait_entry_display_not_loader_cpu0') && u.includes('display=on==1?1u:on==0?0u:2u'));
 console.log('PASS P1532 bounded semantic history, backend observation, separate boot trace and native UFS display counters; no scan reuse');

@@ -26,6 +26,7 @@ struct p1532_scan_row {
     struct p1532_scan_shape key;
     uint64_t epoch,done,ticks,serial;
     uint64_t backend_hash,submit_ns,wait_ns;
-    unsigned backend_seen,effective,effective_bands;
+    unsigned backend_seen,effective,effective_bands,effective_n;
+    uint16_t effective_freq[64];
 };
 #endif

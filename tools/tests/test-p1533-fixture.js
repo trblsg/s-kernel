@@ -1,0 +1,71 @@
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const base=path.resolve(__dirname,'../..'),r=p=>fs.readFileSync(path.join(base,p),'utf8').replace(/\r\n/g,'\n');
+const floor=r('drivers/power/exynos/hakios.p1533_floor.h'),x=r('xnu/files/hakios_p125_impl.h');
+const cut=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);return s.slice(i,j)};
+const pre=`
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <assert.h>
+#include <string.h>
+#define say(...) ((void)0)
+static unsigned p1533_phase,p1533_cancel,p1533_overlap,p1533_transition,p1533_io_abort,p1533_dvfs_error;
+static uint64_t p1533_ufs_last;
+static uint64_t time_now;
+static unsigned guard,physical=1053;
+static struct {unsigned cur;} clusters[1];
+static bool storage_ok=true;
+static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){(void)mode;(void)now;(void)start;return guard;}
+static uint64_t p1274_ticks_ms(uint64_t n){return n;}
+static uint64_t mach_absolute_time(void){return time_now;}
+static unsigned measure_mhz(void *c){(void)c;return physical;}
+static bool p1273_rate_matches(uint32_t m,uint32_t k){return (uint64_t)m*100000>=97ULL*k&&(uint64_t)m*100000<=103ULL*k;}
+static unsigned s9_p124_floor_request(unsigned mode){return mode==1?949000:832000;}
+static int hakios_exynos_tmu_zone_mc(unsigned i){return 64000+(int)i;}
+static bool hakios_p124_ufs_safe(void){return storage_ok;}
+#define P1523_CPU_SLOTS 128u
+struct p1523_cpu_row {uint64_t tid,task,ticks;uint32_t pid;};
+struct p1523_cpu_bank {uint32_t seq,gen;uint64_t dropped,total;struct p1523_cpu_row rows[P1523_CPU_SLOTS];};
+struct mock_task {uint64_t task_uniqueid;unsigned pid;};
+typedef struct mock_task *task_t;
+static struct mock_task kt;
+static task_t kernel_task=&kt;
+static unsigned task_pid(task_t t){return t->pid;}
+`;
+const post=`
+static void step(uint64_t now){time_now=now;p1533_tick(now);}
+static void reset(unsigned mode){
+    p1533_phase=1;p1533_mode=mode;p1533_seq++;p1533_queue_until=9000;
+    p1533_cancel=p1533_overlap=p1533_transition=p1533_io_abort=p1533_dvfs_error=0;
+    p1533_reason=p1533_samples=p1533_stock_mhz=p1533_low_mhz=p1533_restore_mhz=p1533_restore_khz=0;
+    p1533_low_ticks=0;p1533_used|=1u<<mode;p1533_ufs_last=0;
+    clusters[0].cur=1053000;physical=1053;guard=0;
+}
+int main(void){
+    reset(1);step(1000);assert(p1533_phase==2 && p1533_stock_mhz==1053 && p1533_floor(1000)==949000);
+    clusters[0].cur=949000;physical=949;
+    step(1400);step(1800);step(2200);step(2600);
+    assert(p1533_samples==4&&p1533_low_ticks==1600);
+    step(3500);assert(p1533_phase==3&&p1533_floor(3500)==0);
+    clusters[0].cur=1053000;physical=1053;step(3600);
+    assert(p1533_phase==4&&p1533_pass949&&p1533_restore_khz==1053000);
+    reset(2);step(1000);clusters[0].cur=832000;physical=832;
+    p1533_io_abort=1;p1533_overlap=1;guard=128;step(1200);assert(p1533_phase==3);
+    clusters[0].cur=1053000;physical=1053;step(1300);assert(p1533_phase==5&&p1533_reason==128);
+    reset(1);guard=2;step(9000);assert(p1533_phase==5&&p1533_stock_mhz==0);
+    reset(1);step(1000);clusters[0].cur=949000;physical=949;guard=4;step(1200);step(4200);
+    assert(p1533_phase==6);
+    reset(1);p1533_cancel=p1533_dvfs_error=1;step(1000);assert(p1533_phase==6);
+    struct p1523_cpu_bank bank={0};
+    struct mock_task a[256];
+    for(unsigned i=0;i<256;i++){a[i].task_uniqueid=i+1;a[i].pid=i+1;p1533_boot_add(&bank,1,&a[i],i+1);}
+    for(unsigned i=0;i<100;i++)p1533_boot_add(&bank,1,&a[0],100);
+    uint64_t retained=0,heavy=0;
+    for(unsigned i=0;i<128;i++){retained+=bank.rows[i].ticks;if(bank.rows[i].task==1)heavy=bank.rows[i].ticks;}
+    assert(bank.total==retained+bank.dropped && bank.dropped>0 && heavy>=10000 && !(bank.seq&1));
+    puts("PASS actual P1533 pulse state machine and retained boot weight conservation");
+    return 0;
+}
+`;
+fs.writeFileSync(process.argv[2],pre+cut(floor,'static uint32_t p1533_mode','static unsigned p1533_guard')+cut(floor,'static uint32_t p1533_floor(','static int p1533_floor_ctl(')+cut(x,'static void p1533_boot_add(','static void p1532_boot_recount(')+post);

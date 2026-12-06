@@ -100,6 +100,8 @@ bool hakios_p12713_ufs_enter(void);
 void hakios_p12713_ufs_leave(void);
 bool hakios_p12713_ufs_enter(void){return false;}
 void hakios_p12713_ufs_leave(void){}
+void hakios_p1533_ufs_ref(bool enter);
+void hakios_p1533_ufs_ref(__unused bool enter){}
 bool hakios_exynos_cpufreq_gov_start(void);
 bool
 hakios_exynos_cpufreq_gov_start(void)
