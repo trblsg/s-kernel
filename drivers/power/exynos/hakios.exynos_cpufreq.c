@@ -2356,10 +2356,29 @@ static bool p1530_work_awake(void){
         !p12_mfc_request && !p12_mfc_owned && p1277_l2_restored() && p1277_auto_legacy_idle() &&
         !hakios_p1271463_thermal_stopped() && hakios_p124_ufs_safe();
 }
-static bool p1530_work_cool(void){
+/* Queue admission reserves two degrees of thermal headroom. The existing
+ * hard execution guard is unchanged. Reasons are exact at evaluation. */
+static unsigned p1531_work_gate(bool headroom,unsigned *heat){
+    *heat=0;
+    if(!p1530_work_awake())return 2;
     int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1),g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
-    return b>=0 && l>=0 && g>=0 && bat>0 && hakios_exynos_tmu_age_ms()<=2000 &&
-        !p143_thermal_mask(b,l,g,bat) && hakios_p152_state()<3;
+    if(b<0 || l<0 || g<0 || bat<=0 || hakios_exynos_tmu_age_ms()>2000)return 3;
+    *heat=p143_thermal_mask(b,l,g,bat);
+    if(*heat || hakios_p152_state()>=3)return 4;
+    if(headroom){
+        *heat=p143_thermal_mask(b+2000,l+2000,g+2000,bat+2);
+        if(*heat)return 6;
+    }
+    return 0;
+}
+static void p1531_work_cancel(unsigned reason,unsigned heat){
+    p1531_work_reason=reason;p1531_work_heat=heat;p1531_work_terminal=mach_absolute_time();
+    p1530_work_state=5;
+}
+static void p1531_work_check(void){
+    if(p1530_work_state!=1)return;
+    unsigned heat=0,reason=mach_absolute_time()>=p1530_work_until?1:p1531_work_gate(false,&heat);
+    if(reason)p1531_work_cancel(reason,heat);
 }
 static int p1530_work_ticket(void){return (int)(p1530_work_gen*8u+p1530_work_cmd);}
 static bool p1530_work_saver(void){
@@ -2373,11 +2392,18 @@ static int p1530_work_ctl(__unused struct sysctl_oid *o,__unused void *a,__unuse
     P1277_ADMISSION(true,false);
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     bool ok=false;
-    if(!v && p1530_work_state!=2){p1530_work_state=0;p1530_work_cmd=0;ok=true;}
-    else if(v && p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64 &&
-        p1530_work_awake() && p1530_work_cool()){
+    if(!v && p1530_work_state==1){p1531_work_cancel(7,0);ok=true;}
+    else if(!v && p1530_work_state!=2){p1530_work_state=0;p1530_work_cmd=0;ok=true;}
+    else if(v && p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64){
+        unsigned heat=0,reason=p1531_work_gate(true,&heat);
         p1530_work_gen++;p1530_work_cmd=(unsigned)v;p1530_work_state=1;
-        p1530_work_until=mach_absolute_time()+p1274_ticks_ms(15000);ok=true;
+        p1531_work_queued=mach_absolute_time();p1531_work_claimed=p1531_work_terminal=0;
+        p1531_work_reason=p1531_work_heat=0;
+        p1530_work_until=p1531_work_queued+p1274_ticks_ms(15000);
+        /* A ticket with a terminal prelaunch refusal is an acknowledged
+         * request, not a successful launch or a hardware permission. */
+        if(reason)p1531_work_cancel(reason,heat);
+        ok=true;
     }
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
@@ -2385,7 +2411,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_ctl,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_
 static int p1530_work_pending(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    if(p1530_work_state==1 && (mach_absolute_time()>=p1530_work_until || !p1530_work_awake() || !p1530_work_cool()))p1530_work_state=4;
+    p1531_work_check();
     int v=p1530_work_state==1?p1530_work_ticket():0;
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,&v,sizeof(v));
 }
@@ -2396,11 +2422,12 @@ static int p1530_work_ack(__unused struct sysctl_oid *o,__unused void *a,int don
     if(v<=0 || !p1530_work_saver())return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     bool ok=false;
-    if(!done && p1530_work_state==1 && v==p1530_work_ticket() &&
-       mach_absolute_time()<p1530_work_until && p1530_work_awake() && p1530_work_cool()){
-        p1530_work_state=2;ok=true;
+    if(!done && p1530_work_state==1 && v==p1530_work_ticket()){
+        p1531_work_check();
+        if(p1530_work_state==1){p1531_work_claimed=mach_absolute_time();p1530_work_state=2;ok=true;}
     }else if(done && p1530_work_state==2 && v/2==p1530_work_ticket()){
-        p1530_work_state=(v&1)?4:3;ok=true;
+        p1530_work_state=(v&1)?4:3;p1531_work_terminal=mach_absolute_time();
+        p1531_work_reason=(v&1)?5u:0u;ok=true;
     }
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:ECANCELED;
 }
@@ -2409,17 +2436,21 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_done,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG
 static int p1530_work_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    if(p1530_work_state==1 && mach_absolute_time()>=p1530_work_until)p1530_work_state=4;
-    char out[192];snprintf(out,sizeof(out),"version=1 ticket=%d cmd=%u state=%u ready=%u",
-        p1530_work_ticket(),p1530_work_cmd,p1530_work_state,(unsigned)(p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64 && p1530_work_awake() && p1530_work_cool()));
+    p1531_work_check();
+    unsigned heat=0,gate=(p1530_work_state==1 || p1530_work_state==2)?8u:p1531_work_gate(true,&heat);
+    char out[384];snprintf(out,sizeof(out),"version=1 ticket=%d cmd=%u state=%u ready=%u reason=%u heat=%u gate=%u gate_heat=%u queued=%llu claimed=%llu terminal=%llu",
+        p1530_work_ticket(),p1530_work_cmd,p1530_work_state,(unsigned)(p1530_work_state!=1 && p1530_work_state!=2 && p1530_work_gen<64 && !gate),
+        p1531_work_reason,p1531_work_heat,gate,heat,(unsigned long long)p1531_work_queued,(unsigned long long)p1531_work_claimed,(unsigned long long)p1531_work_terminal);
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_work_stats,"A","Fixed workload ticket and completion; state 0 idle 1 queued 2 running 3 pass 4 failed");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_work_stats,"A","Fixed workload ticket and completion; state 0 idle 1 queued 2 claimed 3 pass 4 child fail 5 preclaim cancelled");
 static int p1530_temperature(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int big=hakios_exynos_tmu_zone_mc(0),little=hakios_exynos_tmu_zone_mc(1),gpu=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
     unsigned age=hakios_exynos_tmu_age_ms();
-    char out[192];snprintf(out,sizeof(out),"version=1 big=%d little=%d gpu=%d battery=%d age_ms=%u valid=%u state=%u",
-        big,little,gpu,bat,age,(unsigned)(big>=0 && little>=0 && gpu>=0 && bat>0 && age<=2000),hakios_p152_state());
+    int32_t readings[8];uint64_t at=0;
+    unsigned sample_ok=hakios_p1279_tmu_snapshot(readings,&at);
+    char out[240];snprintf(out,sizeof(out),"version=1 big=%d little=%d gpu=%d battery=%d age_ms=%u valid=%u state=%u sample=%llu",
+        big,little,gpu,bat,age,(unsigned)(big>=0 && little>=0 && gpu>=0 && bat>0 && age<=2000 && sample_ok && at),hakios_p152_state(),(unsigned long long)at);
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_temperature,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_temperature,"A","Current thermal comparison witnesses, millidegrees except battery");

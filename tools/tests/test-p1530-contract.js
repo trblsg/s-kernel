@@ -9,7 +9,7 @@ assert(c.includes('p1529_var_budget=p1529_var_opt?2u:0u'));
 assert(v.includes('getint("kern.hakios.p1530_var_ready",0)==1'));
 assert(v.indexOf('p1530_dispatch(display,terminating,ok)')>v.indexOf('fcntl(fd,F_FULLFSYNC)'));
 assert(!/return EAGAIN;/.test(p+disp+boot));
-for(const k of ['p1530_work_gen<64','p1530_work_state!=1 && p1530_work_state!=2','p1530_work_awake() && p1530_work_cool()','v==p1530_work_ticket()','v/2==p1530_work_ticket()','p1274_ticks_ms(15000)'])assert(c.includes(k),k);
+for(const k of ['p1530_work_gen<64','p1530_work_state!=1 && p1530_work_state!=2','p1531_work_gate(true,&heat)','v==p1530_work_ticket()','v/2==p1530_work_ticket()','p1274_ticks_ms(15000)'])assert(c.includes(k),k);
 for(const k of ['WNOHANG','posix_spawn','/redwood/bin/p1530_apfs_verify','/redwood/bin/p1529_ufs_verify','p1530_work_claim','p1530_work_done'])assert(d.includes(k),k);
 assert(!/system\s*\(|execvp\s*\(/.test(d));
 for(const k of ['hi_display_requested','now-start>20000','p1530_temperature','phase!=2'])assert(g.includes(k),k);

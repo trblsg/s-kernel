@@ -35,6 +35,7 @@
 #include <sys/hakios.sta.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
+#include <sys/proc.h>
 #include <sys/hakios.xnu.h>
 
 
@@ -51,12 +52,15 @@ static const struct hakios_sta_ops *sta_ops;   /* the station side, while there 
 static bool sta_thread_made;
 static bool sta_calls;                          /* the thread is in a call of the station side's */
 static unsigned sta_reads;                      /* ... and so many others are in its state() */
+static bool p1531_scan_last_valid;
+static uint64_t p1531_scan_epoch;
+static void p1531_scan_invalidate(void){p1531_scan_last_valid=false;p1531_scan_epoch++;}
 static unsigned p143_country;
 static uint64_t p143_country_until;
 void hakios_p143_country_publish(unsigned country);
 unsigned hakios_p143_country_current(void);
 void hakios_p143_country_publish(unsigned country){
-    lck_mtx_lock(&sta_lock);p143_country=country;
+    lck_mtx_lock(&sta_lock);if(p143_country!=country)p1531_scan_invalidate();p143_country=country;
     clock_interval_to_deadline(60,NSEC_PER_SEC,&p143_country_until);
     lck_mtx_unlock(&sta_lock);
 }
@@ -76,6 +80,10 @@ static struct hakios_sta_scan asked_scan_what;
 extern int hakios_display_requested_on(void);
 static uint64_t p1530_scan_requests,p1530_scan_replaced,p1530_scan_refused,p1530_scan_started,p1530_scan_done,p1530_scan_error,p1530_scan_off,p1530_scan_ticks;
 static uint64_t p1530_scan_dropped;
+/* Dry-run equivalence only. Never suppress a request or synthesize SCAN_DONE. */
+static uint64_t p1531_scan_wifid,p1531_scan_other,p1531_scan_kernel,p1531_scan_passive,p1531_scan_wildcard,p1531_scan_repeat,p1531_scan_recent_off;
+static uint64_t p1531_scan_last_done;
+static struct hakios_sta_scan p1531_scan_last;
 static struct hakios_sta_join asked_join_what;
 static struct hakios_sta_join standing;        /* the network joined whenever the radio comes on (ssid_length 0: none) */
 static struct hakios_sta_join fallback;        /* ... as it was before a join that has not come through yet */
@@ -144,6 +152,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 		const struct hakios_sta_ops *ops;
 		bool power = false, power_on = false, leave = false, do_join = false, do_scan = false, do_quality = false;
 		int error = 0;
+        uint64_t scan_epoch=0;
 
 		lck_mtx_lock(&sta_lock);
 		while (sta_ops == NULL || !(asked_power || asked_leave || asked_join || asked_scan ||
@@ -179,7 +188,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			do_scan = true;
 			p1530_scan_started++;
 			if(hakios_display_requested_on()==0)p1530_scan_off++;
-			scan = asked_scan_what;
+			scan = asked_scan_what;scan_epoch=p1531_scan_epoch;
 			asked_scan = false;
 		}
 		sta_calls = true;
@@ -234,6 +243,8 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			uint64_t ended=mach_absolute_time();
 			lck_mtx_lock(&sta_lock);
 			p1530_scan_done++;if(error)p1530_scan_error++;
+			p1531_scan_last=scan;p1531_scan_last_done=ended;
+			p1531_scan_last_valid=!error && scan_epoch==p1531_scan_epoch && sta_ops==ops && sta_on && !asked_power && !asked_join && !asked_leave;
 			if(ended>=began)p1530_scan_ticks+=ended-began;
 			heard_count = 0;
 			lck_mtx_unlock(&sta_lock);
@@ -259,7 +270,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 
 	if (ops == NULL) {
 		lck_mtx_lock(&sta_lock);
-		sta_ops = NULL;p143_country=0;p143_country_until=0;
+		sta_ops = NULL;p143_country=0;p143_country_until=0;p1531_scan_invalidate();
 		if(asked_scan)p1530_scan_dropped++;
 		asked_power = asked_scan = asked_join = asked_leave = false;
 		sta_linked = false;
@@ -288,7 +299,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	}
 	channel_count = ops->channels(channels, CHANNELS_MOST);
 	lck_mtx_lock(&sta_lock);
-	sta_ops = ops;
+	p1531_scan_invalidate();sta_ops = ops;
 	sta_on = true;
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
@@ -299,7 +310,7 @@ void
 hakios_sta_lost(int error)
 {
 	lck_mtx_lock(&sta_lock);
-	sta_linked = false;
+	sta_linked = false;p1531_scan_invalidate();
 	lck_mtx_unlock(&sta_lock);
 	hakios_apple80211_event(HAKIOS_STA_LINK, error != 0 ? error : ECONNRESET);
 }
@@ -337,7 +348,7 @@ hakios_sta_ask_power(bool on)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	sta_on = on;if(!on){p143_country=0;p143_country_until=0;}
+	p1531_scan_invalidate();sta_on = on;if(!on){p143_country=0;p143_country_until=0;}
 	asked_power = true;
 	asked_power_on = on;
 	if (!on) {
@@ -352,8 +363,27 @@ hakios_sta_ask_power(bool on)
 int
 hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 {
+    int pid=proc_selfpid();
+    bool wifi=false;
+    proc_t p=pid>0?proc_find(pid):NULL;
+    if(p){const char *n=proc_best_name(p);wifi=n && !strcmp(n,"wifid");proc_rele(p);}
 	lck_mtx_lock(&sta_lock);
     p1530_scan_requests++;
+    if(wifi)p1531_scan_wifid++;else if(pid<=0)p1531_scan_kernel++;else p1531_scan_other++;
+    if(what->passive)p1531_scan_passive++;
+    if(!what->ssid_length)p1531_scan_wildcard++;
+    /* Exact normalized input equality including padding (both call sites
+     * zero initialize). No names, SSIDs, channels or BSSIDs are exported.
+     * Candidate count is an upper bound, not a cache-freshness authority. */
+    uint64_t now=mach_absolute_time(),recent_ns=0;
+    if(now>=p1531_scan_last_done)absolutetime_to_nanoseconds(now-p1531_scan_last_done,&recent_ns);
+    if(p1531_scan_last_valid && !memcmp(what,&p1531_scan_last,sizeof(*what))){
+        p1531_scan_repeat++;
+        if(wifi && what->passive && !what->ssid_length && sta_ops && sta_on && sta_linked &&
+           !sta_calls && !asked_scan && !asked_power && !asked_join && !asked_leave &&
+           p143_country && now<p143_country_until && now>=p1531_scan_last_done && recent_ns<=5ULL*NSEC_PER_SEC &&
+           hakios_display_requested_on()==0)p1531_scan_recent_off++;
+    }
 	if (sta_ops == NULL || !sta_on) {
         p1530_scan_refused++;
 		lck_mtx_unlock(&sta_lock);
@@ -378,6 +408,16 @@ static int p1530_wifi_scan_stats(__unused struct sysctl_oid *o,__unused void *a,
     lck_mtx_unlock(&sta_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_wifi_scan_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_wifi_scan_stats,"A","Station scan request/replacement/completion counters, no SSID");
+static int p1531_wifi_scan_shape(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    char out[384];snprintf(out,sizeof(out),"version=1 wifid=%llu other=%llu kernel=%llu passive=%llu wildcard=%llu equal_last=%llu recent_off_candidate=%llu scope=normalized_request_dryrun_no_suppression",
+        (unsigned long long)p1531_scan_wifid,(unsigned long long)p1531_scan_other,(unsigned long long)p1531_scan_kernel,
+        (unsigned long long)p1531_scan_passive,(unsigned long long)p1531_scan_wildcard,
+        (unsigned long long)p1531_scan_repeat,(unsigned long long)p1531_scan_recent_off);
+    lck_mtx_unlock(&sta_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1531_wifi_scan_shape,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1531_wifi_scan_shape,"A","Request origin and dry-run equality; no coalescing");
 int
 hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
 {
@@ -403,7 +443,7 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 		fallback = standing;
 	}
 	bzero(&standing, sizeof(standing));     /* (whoever asks for a network now has the say) */
-	asked_join_what = *what;
+	p1531_scan_invalidate();asked_join_what = *what;
 	asked_join = true;
 	asked_leave = false;
 	lck_mtx_unlock(&sta_lock);
@@ -419,7 +459,7 @@ hakios_sta_ask_leave(void)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	asked_leave = true;
+	p1531_scan_invalidate();asked_leave = true;
 	asked_join = false;
 	bzero(&asked_join_what, sizeof(asked_join_what));
 	bzero(&fallback, sizeof(fallback));

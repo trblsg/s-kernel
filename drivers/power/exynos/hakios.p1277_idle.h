@@ -55,6 +55,9 @@ static unsigned p1530_var_entries,p1530_var_lock_busy; /* atomic entry witnesses
 /* One boot-local, fixed-command userland workload ticket. Never a shell. */
 static unsigned p1530_work_gen,p1530_work_cmd,p1530_work_state;
 static uint64_t p1530_work_until;
+/* State 5 is terminal pre-claim cancellation, never child completion. */
+static unsigned p1531_work_reason,p1531_work_heat;
+static uint64_t p1531_work_queued,p1531_work_claimed,p1531_work_terminal;
 static uint64_t p1527_retry_expiry(uint64_t deadline){
     return deadline>(uint64_t)P127_MASK+1u?deadline-((uint64_t)P127_MASK+1u):0;
 }
