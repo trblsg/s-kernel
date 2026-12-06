@@ -298,6 +298,11 @@ static LCK_MTX_DECLARE(p1277_admission_lock,&p1277_admission_group);
 static bool p1277_auto_blocks(void);
 static uint32_t p1533_phase,p1533_cancel,p1533_ufs_refs,p1533_io_abort,p1533_overlap,p1533_transition,p1533_dvfs_error;
 static uint64_t p1533_ufs_last;
+/* First reservation for the current awake ticket; published before ref release. */
+static uint32_t p1534_io_claim,p1534_io_ready,p1534_io_errors,p1534_io_pid,p1534_io_op,p1534_io_part;
+static uint64_t p1534_io_at,p1534_io_end,p1534_io_tid,p1534_io_task,p1534_io_bytes;
+static int p1534_io_error;
+static void p1534_rate_observe(uint64_t now,uint32_t khz);
 static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
 static uint32_t p1533_floor(uint64_t now);
 static void p1277_admission_exit(bool *held){if(*held)lck_mtx_unlock(&p1277_admission_lock);}
@@ -803,20 +808,33 @@ static uint32_t p13_ufs_hold_ms,p13_ufs_retired;
 static uint64_t p13_ufs_gate,p13_ufs_done_at,p13_ufs_began;
 static uint64_t p13_ufs_waits,p13_ufs_wait_ticks,p13_ufs_wait_max,p13_ufs_timeout;
 static uint64_t p13_ufs_episodes,p13_ufs_resumes,p13_ufs_requests,p13_ufs_raises;
-void hakios_p1533_ufs_ref(bool enter);
-void hakios_p1533_ufs_ref(bool enter){
+unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t bytes,unsigned token,int error);
+unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t bytes,unsigned token,int error){
     if(enter){
         __atomic_fetch_add(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
-        unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+        unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE),tag=0;
         if(s==2 || s==3){
-            if(s==2)__atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE);
+            tag=1;
+            uint64_t at=mach_absolute_time();
+            if(s==2){
+                __atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE);
+                if(!__atomic_exchange_n(&p1534_io_claim,1,__ATOMIC_ACQ_REL)){
+                    tag=2;p1534_io_at=at;p1534_io_op=op;p1534_io_part=part;p1534_io_bytes=bytes;
+                    hakios_p1273_identity(&p1534_io_tid,&p1534_io_task,&p1534_io_pid);
+                    __atomic_store_n(&p1534_io_ready,1,__ATOMIC_RELEASE);
+                }
+            }
             if(__atomic_load_n(&p1533_transition,__ATOMIC_SEQ_CST) || __atomic_load_n(&clusters[0].cur,__ATOMIC_ACQUIRE)<1053000u)__atomic_fetch_add(&p1533_overlap,1,__ATOMIC_RELAXED);
             (void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);
         }
-    }else{
-        __atomic_store_n(&p1533_ufs_last,mach_absolute_time(),__ATOMIC_RELEASE);
-        __atomic_fetch_sub(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
+        return tag;
     }
+    uint64_t now=mach_absolute_time();
+    if(token && error)__atomic_fetch_add(&p1534_io_errors,1,__ATOMIC_RELAXED);
+    if(token==2){p1534_io_error=error;p1534_io_end=now;__atomic_store_n(&p1534_io_ready,2,__ATOMIC_RELEASE);}
+    __atomic_store_n(&p1533_ufs_last,now,__ATOMIC_RELEASE);
+    __atomic_fetch_sub(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
+    return 0;
 }
 static bool p13_ufs_block_floor(void){
     uint64_t s=__atomic_load_n(&p13_ufs_gate,__ATOMIC_ACQUIRE);
@@ -1688,6 +1706,10 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 	}
 	c->changes++;
 	read_back(c, khz);
+    if(p1533_busy() && !c->asked && c->cur!=khz){
+        __atomic_store_n(&p1533_dvfs_error,1,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
+    }
 	if (!c->asked && c->cur > max) {
 		uint32_t lower = level_at_most(c, khz);
 
@@ -1699,6 +1721,7 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 		}
 	}
 	p1274_dvfs_record(c,began,khz,max,0);
+    if(c==&clusters[0])p1534_rate_observe(mach_absolute_time(),c->cur);
     if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
 	took = mach_absolute_time() - began;
 	nums.acpm_n++;

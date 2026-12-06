@@ -67,6 +67,12 @@ int main(int argc,char **argv){
         printf("p127142-var: gap_ms=%llu previous=%d policy=%d display=%d terminating=%u ok=%d end_ticks=%llu coord=%u coord_errno=%d hint_ticks=%llu\n",(unsigned long long)gap,previous,policy,display,terminating?1u:0u,ok,(unsigned long long)tick1,coord,coord_errno,(unsigned long long)(hint_end-hint_begin));fflush(stdout);
         last_complete=end;elapsed=0;
         p1530_dispatch(display,terminating,ok);
+        /* Only after the original successful flush AND log/dispatch work.
+         * Do not defer the next flush, add timers, or wait for the governor. */
+        if(!terminating && every==5 && !requested && display==1 && ok && !p1530_active_ticket){
+            int ticket=getint("kern.hakios.p1534_flush_pending",0);
+            if(ticket>0)(void)p1530_send("kern.hakios.p1534_flush_done",ticket);
+        }
         if(terminating)return ok?0:1;
         if(++rounds%(unsigned long)(3600/every)==0){printf("var_sync: %lu flushes, %lu without F_FULLFSYNC\n",rounds,failed);fflush(stdout);}
     }

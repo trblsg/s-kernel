@@ -22,7 +22,10 @@ typedef long user_ssize_t;
 struct apfs_mount {unsigned am_mp;struct {struct {uint64_t root;} tree;uint64_t integrity_meta_oid;} am_vol;struct {uint64_t xid;} am_nx;};
 struct apfs_node {vnode_t an_vp;uint64_t an_p1529_gen,an_p1529_root,an_p1529_xid,an_p1529_integrity;};
 static unsigned p1523_apfs_cursor_opt,p1529_probe_trial;
-static uint64_t p1525_policy_gen;
+static uint64_t p1525_policy_gen,p1534_apfs_deadline;
+static unsigned p1534_apfs_slots;
+static uint64_t time_now;
+static uint64_t mach_absolute_time(void){return time_now;}
 static thread_t p1525_probe_thread,thread;
 static vnode_t p1525_probe_vp;
 static thread_t current_thread(void){return thread;}
@@ -64,6 +67,11 @@ int main(void){
     am.am_vol.tree.root++;assert(!p1523_apfs_eligible(&am,&an));am.am_vol.tree.root--;
     am.am_nx.xid++;assert(!p1523_apfs_eligible(&am,&an));am.am_nx.xid--;
     am.am_vol.integrity_meta_oid++;assert(!p1523_apfs_eligible(&am,&an));am.am_vol.integrity_meta_oid--;
+    p1534_apfs_deadline=100;time_now=99;p1534_apfs_slots=1;
+    assert(!p1523_apfs_eligible(&am,&an));p1534_apfs_slots=3;assert(p1523_apfs_eligible(&am,&an));
+    time_now=100;assert(!p1523_apfs_eligible(&am,&an));
+    thread=&a;p1529_probe_trial=2;assert(!p1523_apfs_eligible(&am,&an));
+    p1534_apfs_deadline=0;p1534_apfs_slots=0;thread=&b;p1529_probe_trial=0;
     p1523_apfs_cursor_opt=0;assert(!p1523_apfs_eligible(&am,&an));
     struct p1529_walk first[2],candidate[2],last[2];
     assert(!p1529_apfs_pair(&b,NULL,first));assert(first[0].entries==200 && first[1].entries==200);
@@ -75,4 +83,4 @@ int main(void){
     return 0;
 }
 `;
-fs.writeFileSync(process.argv[3],pre+cut('static bool p1523_apfs_eligible','static void p1523_apfs_cursor_free')+cut('struct p1529_walk {','static int p1529_apfs_qual(')+post);
+fs.writeFileSync(process.argv[3],pre+cut('static bool p1534_apfs_live','static uint64_t p1529_checks')+cut('static bool p1523_apfs_eligible','static void p1523_apfs_cursor_free')+cut('struct p1529_walk {','static int p1529_apfs_qual(')+post);

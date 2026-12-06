@@ -12,6 +12,8 @@ const pre=`
 #define say(...) ((void)0)
 static unsigned p1533_phase,p1533_cancel,p1533_overlap,p1533_transition,p1533_io_abort,p1533_dvfs_error;
 static uint64_t p1533_ufs_last;
+static unsigned p1533_ufs_refs,p1534_io_ready,p1534_io_errors;
+static int p1534_io_error;
 static uint64_t time_now;
 static unsigned guard,physical=1053;
 static struct {unsigned cur;} clusters[1];
@@ -40,19 +42,30 @@ static void reset(unsigned mode){
     p1533_cancel=p1533_overlap=p1533_transition=p1533_io_abort=p1533_dvfs_error=0;
     p1533_reason=p1533_samples=p1533_stock_mhz=p1533_low_mhz=p1533_restore_mhz=p1533_restore_khz=0;
     p1533_low_ticks=0;p1533_used|=1u<<mode;p1533_ufs_last=0;
+    p1534_attempts[mode]=1;p1534_flush_at=999;p1534_restore_at=p1534_low_begin=p1534_low_total=0;
+    p1533_ufs_refs=p1534_io_ready=p1534_io_errors=0;p1534_io_error=0;
     clusters[0].cur=1053000;physical=1053;guard=0;
 }
 int main(void){
-    reset(1);step(1000);assert(p1533_phase==2 && p1533_stock_mhz==1053 && p1533_floor(1000)==949000);
-    clusters[0].cur=949000;physical=949;
+    reset(1);p1534_flush_at=0;step(1000);assert(p1533_phase==1);
+    p1534_flush_at=100;step(1000);assert(p1533_phase==1);
+    p1534_flush_at=999;step(1000);assert(p1533_phase==2 && p1533_stock_mhz==1053 && p1533_floor(1000)==949000);
+    clusters[0].cur=949000;physical=949;p1534_rate_observe(1100,949000);
     step(1400);step(1800);step(2200);step(2600);
     assert(p1533_samples==4&&p1533_low_ticks==1600);
     step(3500);assert(p1533_phase==3&&p1533_floor(3500)==0);
-    clusters[0].cur=1053000;physical=1053;step(3600);
+    clusters[0].cur=1053000;physical=1053;p1534_rate_observe(3550,1053000);step(3600);
     assert(p1533_phase==4&&p1533_pass949&&p1533_restore_khz==1053000);
+    assert(p1534_low_total==2450 && !p1534_retry_ok(1,4));
     reset(2);step(1000);clusters[0].cur=832000;physical=832;
     p1533_io_abort=1;p1533_overlap=1;guard=128;step(1200);assert(p1533_phase==3);
     clusters[0].cur=1053000;physical=1053;step(1300);assert(p1533_phase==5&&p1533_reason==128);
+    assert(!p1534_retry_ok(2,5));p1534_io_ready=2;
+    assert(p1534_retry_ok(2,5)&&!p1534_retry_ok(1,5));
+    p1534_attempts[2]=3;assert(!p1534_retry_ok(2,5));p1534_attempts[2]=2;
+    p1533_ufs_refs=1;assert(!p1534_retry_ok(2,5));p1533_ufs_refs=0;
+    p1534_io_errors=1;assert(!p1534_retry_ok(2,5));p1534_io_errors=0;
+    p1533_reason=130;assert(!p1534_retry_ok(2,5));p1533_reason=144;assert(p1534_retry_ok(2,5));
     reset(1);guard=2;step(9000);assert(p1533_phase==5&&p1533_stock_mhz==0);
     reset(1);step(1000);clusters[0].cur=949000;physical=949;guard=4;step(1200);step(4200);
     assert(p1533_phase==6);
@@ -64,7 +77,7 @@ int main(void){
     uint64_t retained=0,heavy=0;
     for(unsigned i=0;i<128;i++){retained+=bank.rows[i].ticks;if(bank.rows[i].task==1)heavy=bank.rows[i].ticks;}
     assert(bank.total==retained+bank.dropped && bank.dropped>0 && heavy>=10000 && !(bank.seq&1));
-    puts("PASS actual P1533 pulse state machine and retained boot weight conservation");
+    puts("PASS actual P1534 flush freshness, pulse state machine, bounded retry, ACK residency and boot weight conservation");
     return 0;
 }
 `;

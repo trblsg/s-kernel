@@ -4,9 +4,9 @@ const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos
 for(const k of ['p1274_ticks_ms(2500)','p1274_ticks_ms(8000)','p1274_ticks_ms(3000)','p143_thermal_mask(b,l,g,bat)','p1530_work_awake()','p1277_auto_table()','hakios_p124_ufs_safe()','p1533_samples>=3','p1533_low_ticks>=p1274_ticks_ms(1200)','!p1533_pass949','p1273_rate_matches(m,1053000u)','p1273_rate_matches(m,cur)','__atomic_store_n(&p1533_phase,6'])assert(f.includes(k),k);
 assert(!f.includes('dvfs_request(')&&!f.includes('set_rate('));
 for(const k of ['p1533_floor(now)','p1533_tick(now)','p1533_transition,1,__ATOMIC_SEQ_CST','p1533_ufs_refs,1,__ATOMIC_SEQ_CST','p1533_overlap,1','p1533_busy() || !p1530_work_awake()'])assert(c.includes(k),k);
-assert(u.indexOf('hakios_p1533_ufs_ref(true); /* reservation')<u.indexOf('bool floor_ref=hakios_p12713_ufs_enter()'));
-assert(u.indexOf('if(p33_ref)hakios_p1533_ufs_ref(true);')<u.indexOf('bool floor_ref=ufs_nufs_on && hakios_p12713_ufs_enter()'));
-assert(u.includes('if(p33_ref)hakios_p1533_ufs_ref(false);'));
+assert(u.indexOf('hakios_p1533_ufs_ref(true,0,part,len,0,0); /* reservation')<u.indexOf('bool floor_ref=hakios_p12713_ufs_enter()'));
+assert(u.indexOf('p33_ref?hakios_p1533_ufs_ref(true,1,part,len,0,0):0;')<u.indexOf('bool floor_ref=ufs_nufs_on && hakios_p12713_ufs_enter()'));
+assert(u.includes('if(p33_ref)hakios_p1533_ufs_ref(false,1,part,len,p34_tag,error);'));
 for(const k of ['hakios_p1533_boot_banks[6][8]','p1533_boot_add','&~7u','__atomic_add_fetch(&b->dropped,least','bin<6 && begin<end','hakios_p1533_boot_conflict_ticks'])assert(x.includes(k),k);
 for(const k of ['PE_parse_boot_argn("b33"','6*span','P33_BIN(5)','p1533_revision','conflict_ticks='])assert(h.includes(k),k);
 for(const k of ['p1533_scan_block[i]++','block_unlinked','block_age','p1533_wifi_effective','r.effective_freq[j]'])assert(w.includes(k),k);

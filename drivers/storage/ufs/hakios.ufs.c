@@ -300,7 +300,7 @@ static volatile bool ufs_write_busy;            /* a write of ours has this kern
 static bool ufs_write_out, ufs_write_was_native;        /* the list is out for writing, and was in before */
 static uint64_t ufs_writes, ufs_write_bytes, ufs_write_errors, ufs_write_refused;
 static uint32_t p124_native_inflight,p12_read_inflight,p12_write_inflight,p13_ufs_untracked;
-extern void hakios_p1533_ufs_ref(bool enter);
+extern unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t bytes,unsigned token,int error);
 static uint64_t p13_ufs_io_seq[2];
 /* Rev15: bounded, best-effort native submission attribution. Slot locks
  * are try-only, never held across I/O, logging or owner callbacks.
@@ -836,7 +836,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 	}
 	if (ufs_nufs_on) {
 		/* ufs=3: this kernel's own driver has the controller; the loader is not asked while it does */
-		hakios_p1533_ufs_ref(true); /* reservation before controller locks */
+		unsigned p34_tag=hakios_p1533_ufs_ref(true,0,part,len,0,0); /* reservation before controller locks */
 		bool floor_ref=hakios_p12713_ufs_enter(); /* before controller locks */
         if(!floor_ref)__atomic_fetch_add(&p13_ufs_untracked,1,__ATOMIC_ACQ_REL);
         uint64_t p150_gen=p150_ufs_begin(0,part,len,mach_absolute_time());
@@ -852,7 +852,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
         p150_ufs_end(p150_gen,mach_absolute_time(),error);
 		if(floor_ref)hakios_p12713_ufs_leave();
         else __atomic_fetch_sub(&p13_ufs_untracked,1,__ATOMIC_RELEASE);
-        hakios_p1533_ufs_ref(false);
+        hakios_p1533_ufs_ref(false,0,part,len,p34_tag,error);
 
         if((__atomic_fetch_add(&p13_ufs_io_seq[0],1,__ATOMIC_RELAXED)&127u)==0)
             nufs_say("p12713-ufs-io: op=R begin_ticks=%llu end_ticks=%llu submit_pid=%d part=%u bytes=%llu error=%d sample=1in128\n",
@@ -932,7 +932,7 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
     /* Pending reservation precedes write mutex. Never wait for ACPM
      * while holding ufs_write_mtx or any lower controller lock. */
     bool p33_ref=ufs_nufs_on;
-    if(p33_ref)hakios_p1533_ufs_ref(true);
+    unsigned p34_tag=p33_ref?hakios_p1533_ufs_ref(true,1,part,len,0,0):0;
     bool floor_ref=ufs_nufs_on && hakios_p12713_ufs_enter();
 	lck_mtx_lock(&ufs_write_mtx);
 	if (ufs_nufs_on) {
@@ -952,14 +952,14 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
 		lck_mtx_unlock(&ufs_write_mtx);
         if(floor_ref)hakios_p12713_ufs_leave();
         else __atomic_fetch_sub(&p13_ufs_untracked,1,__ATOMIC_RELEASE);
-        if(p33_ref)hakios_p1533_ufs_ref(false);
+        if(p33_ref)hakios_p1533_ufs_ref(false,1,part,len,p34_tag,error);
         if((__atomic_fetch_add(&p13_ufs_io_seq[1],1,__ATOMIC_RELAXED)&127u)==0)
             nufs_say("p12713-ufs-io: op=W begin_ticks=%llu end_ticks=%llu submit_pid=%d part=%u bytes=%llu error=%d sample=1in128\n",
                 (unsigned long long)began,(unsigned long long)mach_absolute_time(),proc_selfpid(),part,(unsigned long long)len,error);
 		return error;
 	}
     if(floor_ref)hakios_p12713_ufs_leave(); /* native ownership changed */
-    if(p33_ref)hakios_p1533_ufs_ref(false);
+    if(p33_ref)hakios_p1533_ufs_ref(false,1,part,len,p34_tag,ENXIO);
 	if (ufs_nufs && !ufs_nufs_on && ufs_dead) {
 		lck_mtx_unlock(&ufs_write_mtx);
 		return EIO;

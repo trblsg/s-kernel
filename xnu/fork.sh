@@ -45,6 +45,7 @@ fork_checkout() {
 			node "$HERE/p127149-present.mjs" iokit/Kernel/MiniIOMobileFramebuffer.cpp || return 1
 			node "$HERE/p1523-apfs-cursor.mjs" . || return 1
 			node "$HERE/p1529-apfs-qual.mjs" . || return 1
+			node "$HERE/p1534-apfs-lease.mjs" . || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

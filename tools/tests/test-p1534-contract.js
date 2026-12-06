@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),v=r('userland/src/var_sync.c'),a=r('xnu/p1534-apfs-lease.mjs'),u=r('drivers/storage/ufs/hakios.ufs.c');
+for(const k of ['P1534_ATTEMPT_LIMIT 3u','p1534_retry_ok','p1533_reason==128u || p1533_reason==144u','p1534_io_ready,__ATOMIC_ACQUIRE)==2','!__atomic_load_n(&p1534_io_errors','p1534_flush_fresh(now)','p1274_ticks_ms(750)','p1530_work_saver()','(unsigned)v==p1533_seq','p1534_rate_observe','p1534_floor_io'])assert(f.includes(k),k);
+assert(!f.includes('say("p1533-floor: begin'));assert(!f.includes('dvfs_request('));
+assert(v.indexOf('p1530_dispatch(display,terminating,ok);')<v.indexOf('p1534_flush_pending'));
+assert(v.includes('every==5 && !requested && display==1 && ok && !p1530_active_ticket'));
+assert(v.includes('sync();')&&v.includes('fcntl(fd,F_FULLFSYNC)'));
+assert(c.includes('hakios_p1273_identity(&p1534_io_tid,&p1534_io_task,&p1534_io_pid)'));
+assert(c.includes('p1534_io_end=now')&&c.includes('p1534_rate_observe(mach_absolute_time(),c->cur)'));
+assert(u.includes('hakios_p1533_ufs_ref(false,1,part,len,p34_tag,ENXIO)'));
+for(const k of ['v!=120 && v!=300','p1534_apfs_deadline','mach_absolute_time()<until','p1534_apfs_slots,acquire)!=3','!p1534_apfs_live()','os_atomic_inc(&p1525_policy_gen,acq_rel)','p1523_apfs_cursor_opt,0,release'])assert(a.includes(k),k);
+assert(r('xnu/fork.sh').includes('p1534-apfs-lease.mjs'));
+assert(r('tools/tests/test-p1529-apfs-fixture.js').includes("cut('static bool p1534_apfs_live'"));
+console.log('PASS P1534 bounded post-flush retries, native identity/ACK residency, expiring fixed-root authority');
