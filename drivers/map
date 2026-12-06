@@ -105,6 +105,7 @@ wifi     bsd/dev/hakios.wifi.c
 wifi     bsd/dev/hakios.wlfw.c
 wifi/lx  bsd/dev/hakios.lx.c
 wifi     bsd/dev/hakios.sta.c
+wifi     bsd/dev/hakios.p1532_scan.h
 wifi     bsd/dev/hakios.apple80211.c
 wifi/brcmfmac bsd/dev/hakios.exynos_pcie.c
 wifi/brcmfmac bsd/dev/hakios.brcmfmac.c

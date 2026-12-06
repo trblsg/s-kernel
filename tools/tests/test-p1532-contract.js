@@ -1,0 +1,12 @@
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const w=r('drivers/wifi/hakios.sta.c'),k=r('drivers/wifi/hakios.p1532_scan.h'),b=r('wifi/lx/brcmfmac/lx_cfg.c'),x=r('xnu/files/hakios_p125_impl.h'),h=r('drivers/power/hakios.thermal_provider.c'),u=r('drivers/storage/ufs/hakios.ufshc.c');
+for(const t of ['P1532_SCAN_HISTORY 8u','k->dwell=w->dwell_ms','if(!k->wildcard)return false','k->freq[j]==f'])assert(k.includes(t),t);
+for(const t of ['best->serial+1==p1532_serial','r->epoch==p1531_scan_epoch','p1532_scan_inflight=1','p1532_backend_seen=false','p1532_wifi_history','p1532_wifi_timing','p1532_scan_invalid[reason]++'])assert(w.includes(t),t);
+const ask=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(_kern_hakios)'));
+assert.equal((ask.match(/return 0;/g)||[]).length,1);assert(!ask.includes('HAKIOS_STA_SCAN_DONE'));assert(ask.includes('asked_scan_what = *what'));
+for(const t of ['request->n_channels = (int)count','p1532_backend.submit_ns','p1532_backend.wait_ns','lx_os_p1532_scan_backend(what->frequency_count'])assert(b.includes(t),t);
+assert(x.includes('hakios_p1532_boot_banks[8]') && x.includes('p1532_boot_recount(cpu,'));
+assert(h.includes('90ull*NSEC_PER_SEC') && h.includes('boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu]'));
+assert(u.includes('scope=native_wait_entry_display_not_loader_cpu0') && u.includes('display=on==1?1u:on==0?0u:2u'));
+console.log('PASS P1532 bounded semantic history, backend observation, separate boot trace and native UFS display counters; no scan reuse');

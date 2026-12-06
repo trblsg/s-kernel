@@ -101,6 +101,16 @@ unsigned hakios_p1522_gpu_window(void){return __atomic_load_n(&p1522_gpu_window,
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
 static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
+    /* One bounded boot window beginning at the first TMU observation. */
+    if(!__atomic_load_n(&hakios_p1532_boot_start,__ATOMIC_ACQUIRE)){
+        uint64_t start=mach_absolute_time(),span=0;
+        nanoseconds_to_absolutetime(90ull*NSEC_PER_SEC,&span);
+        __atomic_store_n(&hakios_p1532_boot_start,start,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1532_boot_until,start+span,__ATOMIC_RELEASE);
+        __atomic_store_n(&hakios_p1532_boot_active,1,__ATOMIC_RELEASE);
+    }else if(mach_absolute_time()>=__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE)){
+        __atomic_store_n(&hakios_p1532_boot_active,0,__ATOMIC_RELEASE);
+    }
     if(ms<180000){
         unsigned i=(unsigned)(ms/30000);
         /* Record independently valid zone peaks even before battery ADC
@@ -241,10 +251,11 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gl_timing_stride,CTLTYPE_INT|CTLFLAG_RW|
 /* Each CPU is a bounded table, not a full scheduler trace. Snapshot only
  * stable rows; report unrepresented ticks and partial capture separately. */
 static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,int cpu,struct sysctl_req *req){
-    if(cpu<0 || cpu>=24)return EINVAL;
+    if(cpu<0 || cpu>=48)return EINVAL;
+    bool boot=cpu>=24;if(boot)cpu-=24;
     bool name_view=cpu>=16,task_view=cpu>=8;cpu&=7;
-    struct p1523_cpu_bank *b=&hakios_p1523_cpu_banks[cpu];
-    unsigned gen=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
+    struct p1523_cpu_bank *b=boot?&hakios_p1532_boot_banks[cpu]:&hakios_p1523_cpu_banks[cpu];
+    unsigned gen=boot?1u:__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
     struct p1523_cpu_row top[4]={{0}},tasks[6]={{0}};
     uint64_t total=0,dropped=0,retained=0;
     unsigned seq=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST);
@@ -278,7 +289,7 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
             }
         }
         valid=seq==__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) &&
-              gen==__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE);
+              (boot || gen==__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE));
     }
     char out[512];
     if(!valid){snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=0 rows=-",cpu,gen);return SYSCTL_OUT(req,out,strlen(out)+1);}
@@ -307,13 +318,13 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
         }
         if(!tasks[0].ticks)at+=(size_t)snprintf(out+at,sizeof(out)-at,"-");
         if(at>=sizeof(out))return EOVERFLOW;
-        if(seq!=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) || gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE))return EBUSY; /* unstable readout: explicit later retry */
+        if(seq!=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) || (!boot && gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE)))return EBUSY; /* unstable readout: explicit later retry */
         return SYSCTL_OUT(req,out,strlen(out)+1);
     }
     if(task_view){for(unsigned i=0;i<6;i++)retained+=tasks[i].ticks;}
     else for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
     if(dropped>total || retained>total-dropped)return EBUSY; /* unstable readout: explicit later retry */
-    uint64_t until=__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
+    uint64_t until=boot?__atomic_load_n(&hakios_p1532_boot_until,__ATOMIC_ACQUIRE):__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
     size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 deadline_reached=%u total_ticks=%llu dropped_ticks=%llu omitted_ticks=%llu rows=",
         cpu,gen,(unsigned)(until && mach_absolute_time()>=until),(unsigned long long)total,(unsigned long long)dropped,(unsigned long long)(total-dropped-retained));
     if(task_view){
@@ -346,6 +357,11 @@ P25_TASK_NODE(4);P25_TASK_NODE(5);P25_TASK_NODE(6);P25_TASK_NODE(7);
 P29_WAKE_NAME(0);P29_WAKE_NAME(1);P29_WAKE_NAME(2);P29_WAKE_NAME(3);
 P29_WAKE_NAME(4);P29_WAKE_NAME(5);P29_WAKE_NAME(6);P29_WAKE_NAME(7);
 #undef P29_WAKE_NAME
+#define P32_BOOT(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_boot_task##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+32,p1523_cpu_wake_sysctl,"A","Boot 90s retained completed task runtime"); SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_boot_name##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+40,p1523_cpu_wake_sysctl,"A","Boot task live identity only")
+P32_BOOT(0);P32_BOOT(1);P32_BOOT(2);P32_BOOT(3);P32_BOOT(4);P32_BOOT(5);P32_BOOT(6);P32_BOOT(7);
+#undef P32_BOOT
+static int p1532_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1532;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_revision,"I","Rev15.2.12 scan history and boot witnesses");
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1527_revision,"I","Rev15.2.7 fresh lease identity and bounded native-write recovery");
 static int p1531_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1531;return SYSCTL_OUT(req,&v,sizeof(v));}

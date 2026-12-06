@@ -198,6 +198,9 @@ struct p1523_cpu_bank {
 extern struct p1523_cpu_bank hakios_p1523_cpu_banks[8];
 extern uint64_t hakios_p1523_cpu_start,hakios_p1523_cpu_until;
 extern uint32_t hakios_p1523_cpu_gen;
+extern struct p1523_cpu_bank hakios_p1532_boot_banks[8];
+extern uint64_t hakios_p1532_boot_start,hakios_p1532_boot_until;
+extern uint32_t hakios_p1532_boot_active;
 void hakios_p1273_recount(void *thread,void *task,uint64_t end,uint64_t ticks,bool from_user,bool switched);
 bool hakios_p1273_trace_read_begin(void);
 void hakios_p1273_identity(uint64_t *tid,uint64_t *task,uint32_t *pid);

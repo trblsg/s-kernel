@@ -904,6 +904,9 @@ lx_os_station(const struct hakios_sta_ops *ops)
 extern void hakios_p143_country_publish(unsigned);
 void lx_os_country_readback(unsigned country);
 void lx_os_country_readback(unsigned country){hakios_p143_country_publish(country);}
+extern void hakios_p1532_scan_backend(unsigned,unsigned,unsigned,uint64_t,uint64_t,uint64_t,int);
+void lx_os_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,unsigned long long hash,unsigned long long submit_ns,unsigned long long wait_ns,int error);
+void lx_os_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,unsigned long long hash,unsigned long long submit_ns,unsigned long long wait_ns,int error){hakios_p1532_scan_backend(named,effective,bands,hash,submit_ns,wait_ns,error);}
 
 void
 lx_os_station_lost(int error)

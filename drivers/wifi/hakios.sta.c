@@ -37,6 +37,7 @@
 #include <sys/sysctl.h>
 #include <sys/proc.h>
 #include <sys/hakios.xnu.h>
+#include "hakios.p1532_scan.h"
 
 
 #define HEARD_MOST      128
@@ -54,13 +55,20 @@ static bool sta_calls;                          /* the thread is in a call of th
 static unsigned sta_reads;                      /* ... and so many others are in its state() */
 static bool p1531_scan_last_valid;
 static uint64_t p1531_scan_epoch;
-static void p1531_scan_invalidate(void){p1531_scan_last_valid=false;p1531_scan_epoch++;}
+static uint64_t p1532_scan_invalid[6];
+static struct p1532_scan_row p1532_history[P1532_SCAN_HISTORY];
+static uint64_t p1532_serial,p1532_matches,p1532_lag1,p1532_lag2,p1532_recent5,p1532_recent10,p1532_off_matches,p1532_no_key;
+static uint64_t p1532_backend_n,p1532_backend_submit_ns,p1532_backend_wait_ns,p1532_backend_fail,p1532_backend_filtered,p1532_backend_all;
+static unsigned p1532_scan_inflight,p1532_backend_count,p1532_backend_bands;
+static uint64_t p1532_backend_hash,p1532_last_submit,p1532_last_wait;
+static bool p1532_backend_seen;
+static void p1531_scan_invalidate(unsigned reason){p1531_scan_last_valid=false;p1531_scan_epoch++;if(reason<6)p1532_scan_invalid[reason]++;}
 static unsigned p143_country;
 static uint64_t p143_country_until;
 void hakios_p143_country_publish(unsigned country);
 unsigned hakios_p143_country_current(void);
 void hakios_p143_country_publish(unsigned country){
-    lck_mtx_lock(&sta_lock);if(p143_country!=country)p1531_scan_invalidate();p143_country=country;
+    lck_mtx_lock(&sta_lock);if(p143_country!=country)p1531_scan_invalidate(0);p143_country=country;
     clock_interval_to_deadline(60,NSEC_PER_SEC,&p143_country_until);
     lck_mtx_unlock(&sta_lock);
 }
@@ -186,7 +194,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			quality_after(QUALITY_EVERY_S);
 		} else {
 			do_scan = true;
-			p1530_scan_started++;
+			p1530_scan_started++;p1532_scan_inflight=1;p1532_backend_seen=false;
 			if(hakios_display_requested_on()==0)p1530_scan_off++;
 			scan = asked_scan_what;scan_epoch=p1531_scan_epoch;
 			asked_scan = false;
@@ -242,7 +250,16 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			error = ops->scan(&scan);
 			uint64_t ended=mach_absolute_time();
 			lck_mtx_lock(&sta_lock);
-			p1530_scan_done++;if(error)p1530_scan_error++;
+			p1530_scan_done++;p1532_scan_inflight=0;if(error)p1530_scan_error++;
+            struct p1532_scan_shape key;
+            uint64_t serial=++p1532_serial;
+            if(!error && scan_epoch==p1531_scan_epoch && sta_ops==ops && sta_on && p1532_scan_key(&key,&scan)){
+                struct p1532_scan_row *row=&p1532_history[serial%P1532_SCAN_HISTORY];
+                row->key=key;row->epoch=scan_epoch;row->done=ended;row->serial=serial;row->ticks=ended>=began?ended-began:0;
+                row->backend_seen=p1532_backend_seen;row->backend_hash=p1532_backend_seen?p1532_backend_hash:0;
+                row->effective=p1532_backend_seen?p1532_backend_count:0;row->effective_bands=p1532_backend_seen?p1532_backend_bands:0;
+                row->submit_ns=p1532_backend_seen?p1532_last_submit:0;row->wait_ns=p1532_backend_seen?p1532_last_wait:0;
+            }
 			p1531_scan_last=scan;p1531_scan_last_done=ended;
 			p1531_scan_last_valid=!error && scan_epoch==p1531_scan_epoch && sta_ops==ops && sta_on && !asked_power && !asked_join && !asked_leave;
 			if(ended>=began)p1530_scan_ticks+=ended-began;
@@ -270,7 +287,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 
 	if (ops == NULL) {
 		lck_mtx_lock(&sta_lock);
-		sta_ops = NULL;p143_country=0;p143_country_until=0;p1531_scan_invalidate();
+		sta_ops = NULL;p143_country=0;p143_country_until=0;p1531_scan_invalidate(1);
 		if(asked_scan)p1530_scan_dropped++;
 		asked_power = asked_scan = asked_join = asked_leave = false;
 		sta_linked = false;
@@ -299,7 +316,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	}
 	channel_count = ops->channels(channels, CHANNELS_MOST);
 	lck_mtx_lock(&sta_lock);
-	p1531_scan_invalidate();sta_ops = ops;
+	p1531_scan_invalidate(1);sta_ops = ops;
 	sta_on = true;
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
@@ -310,7 +327,7 @@ void
 hakios_sta_lost(int error)
 {
 	lck_mtx_lock(&sta_lock);
-	sta_linked = false;p1531_scan_invalidate();
+	sta_linked = false;p1531_scan_invalidate(2);
 	lck_mtx_unlock(&sta_lock);
 	hakios_apple80211_event(HAKIOS_STA_LINK, error != 0 ? error : ECONNRESET);
 }
@@ -348,7 +365,7 @@ hakios_sta_ask_power(bool on)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	p1531_scan_invalidate();sta_on = on;if(!on){p143_country=0;p143_country_until=0;}
+	p1531_scan_invalidate(3);sta_on = on;if(!on){p143_country=0;p143_country_until=0;}
 	asked_power = true;
 	asked_power_on = on;
 	if (!on) {
@@ -389,6 +406,26 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 		lck_mtx_unlock(&sta_lock);
 		return sta_ops == NULL ? ENXIO : ENETDOWN;
 	}
+    struct p1532_scan_shape key;
+    if(p1532_scan_key(&key,what)){
+        const struct p1532_scan_row *best=NULL;
+        for(unsigned i=0;i<P1532_SCAN_HISTORY;i++){
+            const struct p1532_scan_row *r=&p1532_history[i];
+            if(r->serial && r->epoch==p1531_scan_epoch && now>=r->done &&
+               !memcmp(&r->key,&key,sizeof(key)) && (!best || r->serial>best->serial))best=r;
+        }
+        if(best){
+            uint64_t ns=0;absolutetime_to_nanoseconds(now-best->done,&ns);
+            p1532_matches++;
+            if(best->serial==p1532_serial)p1532_lag1++;
+            if(best->serial+1==p1532_serial)p1532_lag2++;
+            if(ns<=5ULL*NSEC_PER_SEC)p1532_recent5++;
+            if(ns<=10ULL*NSEC_PER_SEC)p1532_recent10++;
+            if(wifi && key.passive && hakios_display_requested_on()==0 &&
+               sta_linked && !sta_calls && !asked_scan && !asked_power && !asked_join && !asked_leave &&
+               p143_country && now<p143_country_until && ns<=10ULL*NSEC_PER_SEC)p1532_off_matches++;
+        }
+    }else p1532_no_key++;
     if(asked_scan)p1530_scan_replaced++;
 	asked_scan_what = *what;
 	asked_scan = true;
@@ -418,6 +455,66 @@ static int p1531_wifi_scan_shape(__unused struct sysctl_oid *o,__unused void *a,
     lck_mtx_unlock(&sta_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1531_wifi_scan_shape,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1531_wifi_scan_shape,"A","Request origin and dry-run equality; no coalescing");
+/* Backend observation is called on the serialized station path only. */
+void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error);
+void hakios_p1532_scan_backend(unsigned named,unsigned effective,unsigned bands,uint64_t hash,uint64_t submit_ns,uint64_t wait_ns,int error){
+    lck_mtx_lock(&sta_lock);
+    p1532_backend_n++;p1532_backend_submit_ns+=submit_ns;p1532_backend_wait_ns+=wait_ns;
+    if(error)p1532_backend_fail++;
+    if(named>effective)p1532_backend_filtered++;
+    if(!effective)p1532_backend_all++;
+    p1532_backend_count=effective;p1532_backend_bands=bands;p1532_backend_hash=hash;
+    p1532_backend_seen=p1532_scan_inflight!=0;p1532_last_submit=submit_ns;p1532_last_wait=wait_ns;
+    lck_mtx_unlock(&sta_lock);
+}
+static int p1532_wifi_history(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    char out[512];
+#define P32_W(v) (unsigned long long)(v)
+    int n=snprintf(out,sizeof(out),"version=1 requests=%llu started=%llu done=%llu off_started=%llu errors=%llu replaced=%llu refused=%llu dropped=%llu pending=%u inflight=%u epoch=%llu match=%llu lag1=%llu lag2=%llu recent5=%llu recent10=%llu off_candidate=%llu no_key=%llu scope=dryrun",
+        P32_W(p1530_scan_requests),P32_W(p1530_scan_started),P32_W(p1530_scan_done),P32_W(p1530_scan_off),P32_W(p1530_scan_error),P32_W(p1530_scan_replaced),P32_W(p1530_scan_refused),P32_W(p1530_scan_dropped),(unsigned)asked_scan,p1532_scan_inflight,P32_W(p1531_scan_epoch),P32_W(p1532_matches),P32_W(p1532_lag1),P32_W(p1532_lag2),P32_W(p1532_recent5),P32_W(p1532_recent10),P32_W(p1532_off_matches),P32_W(p1532_no_key));
+    lck_mtx_unlock(&sta_lock);if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
+    return SYSCTL_OUT(req,out,(size_t)n+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_wifi_history,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_wifi_history,"A","Coherent station counters and semantic history; no reuse");
+static int p1532_wifi_backend(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    char out[512];
+    int n=snprintf(out,sizeof(out),"version=1 backend=%llu submit_ns=%llu wait_ns=%llu backend_fail=%llu filtered=%llu all=%llu effective=%u bands=%u effective_hash=%llx invalid=%llu,%llu,%llu,%llu,%llu,%llu scope=boundary_not_rf",
+        P32_W(p1532_backend_n),P32_W(p1532_backend_submit_ns),P32_W(p1532_backend_wait_ns),P32_W(p1532_backend_fail),P32_W(p1532_backend_filtered),P32_W(p1532_backend_all),p1532_backend_count,p1532_backend_bands,P32_W(p1532_backend_hash),P32_W(p1532_scan_invalid[0]),P32_W(p1532_scan_invalid[1]),P32_W(p1532_scan_invalid[2]),P32_W(p1532_scan_invalid[3]),P32_W(p1532_scan_invalid[4]),P32_W(p1532_scan_invalid[5]));
+#undef P32_W
+    lck_mtx_unlock(&sta_lock);if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
+    return SYSCTL_OUT(req,out,(size_t)n+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_wifi_backend,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_wifi_backend,"A","Backend submit/wait and last effective shape, separate snapshot");
+static int p1532_wifi_row(__unused struct sysctl_oid *o,__unused void *a,int i,struct sysctl_req *req){
+    if(req->newptr || i<0 || (unsigned)i>=P1532_SCAN_HISTORY)return EINVAL;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    struct p1532_scan_row row=p1532_history[i];uint64_t epoch=p1531_scan_epoch;
+    lck_mtx_unlock(&sta_lock);
+    char out[512];size_t at=snprintf(out,sizeof(out),"version=1 slot=%d serial=%llu epoch=%llu current=%u done=%llu ticks=%llu dwell=%u passive=%u named=%u bands=%u freq=",i,(unsigned long long)row.serial,(unsigned long long)row.epoch,(unsigned)(row.serial && row.epoch==epoch),(unsigned long long)row.done,(unsigned long long)row.ticks,row.key.dwell,row.key.passive,row.key.n,row.key.bands);
+    for(unsigned j=0;j<row.key.n && at<sizeof(out);j++)at+=snprintf(out+at,sizeof(out)-at,"%s%u",j?",":"",row.key.freq[j]);
+    if(at>=sizeof(out))return EOVERFLOW;
+    if(!row.key.n)at+=snprintf(out+at,sizeof(out)-at,"-");
+    if(at>=sizeof(out))return EOVERFLOW;
+    /* Full list may approach the 512-byte USB envelope. Backend has its own row node. */
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P32_ROW(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_wifi_row##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1532_wifi_row,"A","Recent wildcard request shape, not scan results")
+P32_ROW(0);P32_ROW(1);P32_ROW(2);P32_ROW(3);P32_ROW(4);P32_ROW(5);P32_ROW(6);P32_ROW(7);
+#undef P32_ROW
+static int p1532_wifi_timing_row(__unused struct sysctl_oid *o,__unused void *a,int i,struct sysctl_req *req){
+    if(req->newptr || i<0 || (unsigned)i>=P1532_SCAN_HISTORY)return EINVAL;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    struct p1532_scan_row row=p1532_history[i];lck_mtx_unlock(&sta_lock);
+    char out[256];snprintf(out,sizeof(out),"version=1 slot=%d serial=%llu epoch=%llu backend_seen=%u effective=%u bands=%u effective_hash=%llx submit_ns=%llu wait_ns=%llu",i,(unsigned long long)row.serial,(unsigned long long)row.epoch,row.backend_seen,row.effective,row.effective_bands,(unsigned long long)row.backend_hash,(unsigned long long)row.submit_ns,(unsigned long long)row.wait_ns);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P32_TIMING(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_wifi_timing##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1532_wifi_timing_row,"A","Match slot serial and epoch to requested shape; backend observation only")
+P32_TIMING(0);P32_TIMING(1);P32_TIMING(2);P32_TIMING(3);P32_TIMING(4);P32_TIMING(5);P32_TIMING(6);P32_TIMING(7);
+#undef P32_TIMING
 int
 hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
 {
@@ -443,7 +540,7 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 		fallback = standing;
 	}
 	bzero(&standing, sizeof(standing));     /* (whoever asks for a network now has the say) */
-	p1531_scan_invalidate();asked_join_what = *what;
+	p1531_scan_invalidate(4);asked_join_what = *what;
 	asked_join = true;
 	asked_leave = false;
 	lck_mtx_unlock(&sta_lock);
@@ -459,7 +556,7 @@ hakios_sta_ask_leave(void)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	p1531_scan_invalidate();asked_leave = true;
+	p1531_scan_invalidate(5);asked_leave = true;
 	asked_join = false;
 	bzero(&asked_join_what, sizeof(asked_join_what));
 	bzero(&fallback, sizeof(fallback));

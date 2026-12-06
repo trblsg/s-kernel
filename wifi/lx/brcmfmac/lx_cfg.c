@@ -335,6 +335,8 @@ lx_cfg80211_scan_done(struct cfg80211_scan_request *request, struct cfg80211_sca
  * A scan by brcmfmac's escan: every channel (or those named), asking (one SSID, the wildcard or the name) or only
  * listening. Returns when brcmfmac says it is over (its own timeout is 10 s); 0, or an errno.
  */
+struct p1532_backend_observation {unsigned count,bands;unsigned long long hash,submit_ns,wait_ns;};
+static struct p1532_backend_observation p1532_backend;
 static int
 station_scan(const struct hakios_sta_scan *what)
 {
@@ -342,6 +344,7 @@ station_scan(const struct hakios_sta_scan *what)
 	struct cfg80211_scan_request *request;
 	unsigned count = 0, n;
 	int error;
+    memset(&p1532_backend,0,sizeof(p1532_backend));
 
 	if (c.wiphy == NULL || c.ndev == NULL || !c.up) {
 		return (ENETDOWN);
@@ -358,6 +361,20 @@ station_scan(const struct hakios_sta_scan *what)
 			request->channels[count++] = channel;
 		}
 	}
+    /* Diagnostic only: sorted effective frequency set after driver filtering.
+     * Do not alter actual request order, dwell or firmware flags. */
+    unsigned short freq[64];unsigned unique=0;
+    for(unsigned i=0;i<count;i++){
+        unsigned short f=(unsigned short)request->channels[i]->center_freq;
+        unsigned j=0;while(j<unique && freq[j]<f)j++;
+        if(j<unique && freq[j]==f)continue;
+        for(unsigned x=unique;x>j;x--)freq[x]=freq[x-1];
+        freq[j]=f;unique++;
+        p1532_backend.bands|=f>=2400 && f<2500?1:f>=4900 && f<5925?2:f>=5925 && f<7125?4:8;
+    }
+    p1532_backend.count=count;
+    p1532_backend.hash=14695981039346656037ull;
+    for(unsigned i=0;i<unique;i++){p1532_backend.hash^=freq[i];p1532_backend.hash*=1099511628211ull;}
 	request->n_channels = (int)count;	/* (0: all, the firmware's way) */
 	request->wiphy = c.wiphy;
 	request->wdev = c.ndev->ieee80211_ptr;
@@ -372,7 +389,11 @@ station_scan(const struct hakios_sta_scan *what)
 	c.scan_over = 0;
 	c.heard_count = 0;
 	lx_os_unlock();
-	if ((error = c.ops->scan(c.wiphy, request)) != 0) {
+    unsigned long long submit=lx_os_nanoseconds();
+    error=c.ops->scan(c.wiphy,request);
+    unsigned long long submitted=lx_os_nanoseconds();
+    p1532_backend.submit_ns=submitted>=submit?submitted-submit:0;
+	if (error != 0) {
 		kfree(request);
 		return (error < 0 ? -error : error);
 	}
@@ -382,6 +403,8 @@ station_scan(const struct hakios_sta_scan *what)
 	}
 	error = !c.scan_over ? ETIMEDOUT : c.scan_aborted ? EIO : 0;
 	lx_os_unlock();
+    unsigned long long completed=lx_os_nanoseconds();
+    p1532_backend.wait_ns=completed>=submitted?completed-submitted:0;
 	if (error != ETIMEDOUT) {
 		kfree(request);			/* (else brcmfmac may still hold it) */
 	}
@@ -799,6 +822,7 @@ boundary_power(bool on)
 	return (0);
 }
 
+extern void lx_os_p1532_scan_backend(unsigned,unsigned,unsigned,unsigned long long,unsigned long long,unsigned long long,int);
 static int
 boundary_scan(const struct hakios_sta_scan *what)
 {
@@ -810,6 +834,7 @@ boundary_scan(const struct hakios_sta_scan *what)
 		return (error);
 	}
 	error = station_scan(what);
+    lx_os_p1532_scan_backend(what->frequency_count,p1532_backend.count,p1532_backend.bands,p1532_backend.hash,p1532_backend.submit_ns,p1532_backend.wait_ns,error);
     /* Unassociated scanning also needs a fresh readback. Piggyback on the
      * serialized station call, at the existing 30s refresh cadence.
      * Never create an independent radio wake or accept a mismatched code. */

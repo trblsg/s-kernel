@@ -1577,12 +1577,18 @@ static uint64_t p152_spin_ticks,p152_sleep_ticks,p152_sleep_count,p152_finish_ti
  * Bucket by wait start relative to boot, not an application startup claim.
  * Unsampled waits retain existing elapsed accounting. */
 static uint64_t p1521_wait_seq;
+extern int hakios_display_requested_on(void);
+/* Classified at wait entry. Native controller thread runtime is not loader CPU0 runtime. */
+static struct {uint64_t n,spin,sleep,cpu_n,cpu_ticks,cpu_bad;} p1532_ufs_display[3];
 static struct {uint64_t n,spin,sleep,cpu_n,cpu_ticks,cpu_bad;} p1521_ufs_bucket[4];
 static unsigned p1521_ufs_phase(uint64_t started){
     uint64_t ns=0;absolutetime_to_nanoseconds(started,&ns);
     return ns<60000000000ull?0:ns<120000000000ull?1:ns<180000000000ull?2:3;
 }
-static void p1521_wait_account(unsigned bucket,uint64_t spin,uint64_t sleep,bool sampled,uint64_t cpu0){
+static void p1521_wait_account(unsigned bucket,uint64_t spin,uint64_t sleep,bool sampled,uint64_t cpu0,unsigned display){
+    os_atomic_inc(&p1532_ufs_display[display].n,relaxed);
+    os_atomic_add(&p1532_ufs_display[display].spin,spin,relaxed);
+    os_atomic_add(&p1532_ufs_display[display].sleep,sleep,relaxed);
     os_atomic_inc(&p1521_ufs_bucket[bucket].n,relaxed);
     os_atomic_add(&p1521_ufs_bucket[bucket].spin,spin,relaxed);
     os_atomic_add(&p1521_ufs_bucket[bucket].sleep,sleep,relaxed);
@@ -1590,8 +1596,10 @@ static void p1521_wait_account(unsigned bucket,uint64_t spin,uint64_t sleep,bool
         uint64_t cpu1=thread_get_runtime_self();
         if(cpu1>=cpu0){
             os_atomic_inc(&p1521_ufs_bucket[bucket].cpu_n,relaxed);
+            os_atomic_inc(&p1532_ufs_display[display].cpu_n,relaxed);
+            os_atomic_add(&p1532_ufs_display[display].cpu_ticks,cpu1-cpu0,relaxed);
             os_atomic_add(&p1521_ufs_bucket[bucket].cpu_ticks,cpu1-cpu0,relaxed);
-        }else os_atomic_inc(&p1521_ufs_bucket[bucket].cpu_bad,relaxed);
+        }else {os_atomic_inc(&p1521_ufs_bucket[bucket].cpu_bad,relaxed);os_atomic_inc(&p1532_ufs_display[display].cpu_bad,relaxed);}
     }
 }
 static uint64_t p152_wait_calls,p152_wait_timeouts,p152_read_db_ticks,p152_write_db_ticks;
@@ -1734,6 +1742,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 	uint64_t started = mach_absolute_time(), us, polls = 1;
     uint64_t spin=0,sleep=0,sleep_n=0,phase=0;
     unsigned bucket=p1521_ufs_phase(started);
+    int on=hakios_display_requested_on();unsigned display=on==1?1u:on==0?0u:2u;
     bool sampled=(os_atomic_inc_orig(&p1521_wait_seq,relaxed)&15u)==0;
     uint64_t cpu0=sampled?thread_get_runtime_self():0;
 	uint32_t bit = 1u << s->number, ocs;
@@ -1774,7 +1783,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 				break;
 			}
 			hc_say("ufs: native: slot %u (%s) not waited for: this path is already off\n", s->number, what);
-            p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
+            p1521_wait_account(bucket,spin,sleep,sampled,cpu0,display);
             p152_wait_note(spin,sleep,sleep_n,true);
             p1528_wait_record(irq_spin,hc_us_since(started),true);
 			return ETIMEDOUT;
@@ -1786,7 +1795,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 			    hc_read(UFSHC_IS), hc_read(UFSHC_HCS));
 			hc_stuck(s);
 			hc_off();
-            p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
+            p1521_wait_account(bucket,spin,sleep,sampled,cpu0,display);
             p152_wait_note(spin,sleep,sleep_n,true);
             p1528_wait_record(irq_spin,hc_us_since(started),true);
 			return ETIMEDOUT;
@@ -1812,7 +1821,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 		polls++;
 	}
 	s->done_at = mach_absolute_time();
-    p1521_wait_account(bucket,spin,sleep,sampled,cpu0);
+    p1521_wait_account(bucket,spin,sleep,sampled,cpu0,display);
     p152_wait_note(spin,sleep,sleep_n,false);
 	__asm__ volatile ("dsb sy" ::: "memory");
 	hc_dma_sync(s->utrd, 32);
@@ -2984,6 +2993,18 @@ static int p1521_ufs_cpu_stats(__unused struct sysctl_oid *o,__unused void *a,__
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1521_ufs_cpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1521_ufs_cpu_stats,"A","Wait start boot buckets n:spin_us:sleep_us:cpu_samples:sampled_cpu_us:bad; last bucket >=180s");
+static int p1532_ufs_display_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    char out[512];size_t at=snprintf(out,sizeof(out),"version=1 stride=16 scope=native_wait_entry_display_not_loader_cpu0 rows=");
+    for(unsigned i=0;i<3;i++){
+#define P32_U(x) (unsigned long long)os_atomic_load(&p1532_ufs_display[i].x,relaxed)
+#define P32_T(x) (unsigned long long)p152_us(os_atomic_load(&p1532_ufs_display[i].x,relaxed))
+        at+=snprintf(out+at,sizeof(out)-at,"%s%llu:%llu:%llu:%llu:%llu:%llu",i?",":"",P32_U(n),P32_T(spin),P32_T(sleep),P32_U(cpu_n),P32_T(cpu_ticks),P32_U(cpu_bad));
+#undef P32_U
+#undef P32_T
+    }
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_ufs_display_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_ufs_display_stats,"A","Native wait observations OFF/ON/unknown, not loader CPU0 utilization");
 /* The speed line of the summary (hakios_ufs_summary): false while this kernel's driver is not in use */
 bool
 ufshc_speed(char *buf, size_t size)
