@@ -48,6 +48,13 @@ static uint64_t p1527_cool_seq_before,p1527_cool_seq;
  * suppress a guard or delay the actual sync. All counters under auto lock. */
 static unsigned p1529_var_opt,p1529_var_budget,p1529_var_hints,p1529_var_stops,p1529_var_restores;
 static uint64_t p1529_var_token,p1529_var_seq,p1529_var_at;
+/* P1530: bounded attempts per owner; last tick and counters under auto lock. */
+static uint64_t p1530_var_last_hint;
+static unsigned p1530_var_attempt_budget,p1530_var_refused,p1530_var_rate,p1530_var_exhausted;
+static unsigned p1530_var_entries,p1530_var_lock_busy; /* atomic entry witnesses */
+/* One boot-local, fixed-command userland workload ticket. Never a shell. */
+static unsigned p1530_work_gen,p1530_work_cmd,p1530_work_state;
+static uint64_t p1530_work_until;
 static uint64_t p1527_retry_expiry(uint64_t deadline){
     return deadline>(uint64_t)P127_MASK+1u?deadline-((uint64_t)P127_MASK+1u):0;
 }

@@ -8,7 +8,7 @@ assert(ctl.includes('p1526_cool_retry_used=0;p1526_cool_deadline=0'));
 const disp=read('drivers/soc/exynos/hakios.p127545_disp.h');
 assert(disp.includes('p1526_control_publish(400000+ms/1000'));
 assert(disp.includes('p1526_control_publish(410000+ms/1000'));
-assert(disp.includes('if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EAGAIN'));
+assert(disp.includes('if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EBUSY'));
 assert(disp.includes('p1526_control_stats,CTLTYPE_STRING|CTLFLAG_RD'));
 assert(disp.includes('ms==20000 && !(p1524_stock_qual&1u)'));
 const gl=read('userland/src/eagl.c');

@@ -307,12 +307,12 @@ static int p1523_cpu_wake_sysctl(__unused struct sysctl_oid *o,__unused void *a,
         }
         if(!tasks[0].ticks)at+=(size_t)snprintf(out+at,sizeof(out)-at,"-");
         if(at>=sizeof(out))return EOVERFLOW;
-        if(seq!=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) || gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE))return EAGAIN;
+        if(seq!=__atomic_load_n(&b->seq,__ATOMIC_SEQ_CST) || gen!=__atomic_load_n(&p1521_wake_gen,__ATOMIC_ACQUIRE))return EBUSY; /* unstable readout: explicit later retry */
         return SYSCTL_OUT(req,out,strlen(out)+1);
     }
     if(task_view){for(unsigned i=0;i<6;i++)retained+=tasks[i].ticks;}
     else for(unsigned i=0;i<4;i++)retained+=top[i].ticks;
-    if(dropped>total || retained>total-dropped)return EAGAIN;
+    if(dropped>total || retained>total-dropped)return EBUSY; /* unstable readout: explicit later retry */
     uint64_t until=__atomic_load_n(&hakios_p1523_cpu_until,__ATOMIC_ACQUIRE);
     size_t at=(size_t)snprintf(out,sizeof(out),"version=1 cpu=%d gen=%u valid=1 deadline_reached=%u total_ticks=%llu dropped_ticks=%llu omitted_ticks=%llu rows=",
         cpu,gen,(unsigned)(until && mach_absolute_time()>=until),(unsigned long long)total,(unsigned long long)dropped,(unsigned long long)(total-dropped-retained));
@@ -348,6 +348,8 @@ P29_WAKE_NAME(4);P29_WAKE_NAME(5);P29_WAKE_NAME(6);P29_WAKE_NAME(7);
 #undef P29_WAKE_NAME
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1527_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1527_revision,"I","Rev15.2.7 fresh lease identity and bounded native-write recovery");
+static int p1530_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1530;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_revision,"I","Rev15.2.10 bounded flush hints");
 static int p1529_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1529;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1529_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1529_revision,"I","Rev15.2.9 coordinated idle qualification");
 static int p1528_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1528;return SYSCTL_OUT(req,&v,sizeof(v));}

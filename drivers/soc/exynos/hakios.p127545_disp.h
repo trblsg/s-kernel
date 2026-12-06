@@ -556,12 +556,12 @@ static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,
 SYSCTL_DECL(_kern_hakios);
 static int p1526_control_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     unsigned seq=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST);
-    if(seq&1u)return EAGAIN;
+    if(seq&1u)return EBUSY; /* unstable snapshot, no implicit syscall retry */
     unsigned cmd=__atomic_load_n(&p1526_control_cmd,__ATOMIC_SEQ_CST);
     unsigned ms=__atomic_load_n(&p1526_control_ms,__ATOMIC_SEQ_CST);
     unsigned samples=__atomic_load_n(&p1526_control_samples,__ATOMIC_SEQ_CST);
     unsigned ok=__atomic_load_n(&p1526_control_ok,__ATOMIC_SEQ_CST);
-    if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EAGAIN;
+    if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EBUSY; /* unstable snapshot, no implicit syscall retry */
     char out[220];snprintf(out,sizeof(out),"version=1 seq=%u cmd=%u elapsed_ms=%u samples=%u ok=%u no_set=1 no_gate=1 no_mmio=%u",
         seq,cmd,ms,samples,ok,(unsigned)(cmd==410020 || cmd==410060));
     return SYSCTL_OUT(req,out,strlen(out)+1);

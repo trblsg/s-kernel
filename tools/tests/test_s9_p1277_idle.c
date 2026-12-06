@@ -178,6 +178,9 @@ static void reset(void){
     hakios_p127543_stop_at=hakios_p1527_stop_seq=p1527_cool_seq=p1527_cool_seq_before=0;
     p1529_var_opt=p1529_var_budget=p1529_var_hints=p1529_var_stops=p1529_var_restores=0;
     p1529_var_token=p1529_var_seq=p1529_var_at=0;
+    p1530_var_last_hint=p1530_work_until=0;
+    p1530_var_attempt_budget=p1530_var_refused=p1530_var_rate=p1530_var_exhausted=0;
+    p1530_var_entries=p1530_var_lock_busy=p1530_work_gen=p1530_work_cmd=p1530_work_state=0;
     fake_thermal_state=fake_thermal_stop=0;temperature=61000;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;

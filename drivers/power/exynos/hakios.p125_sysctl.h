@@ -1387,7 +1387,7 @@ static int p1273_boot_identity_sysctl(__unused struct sysctl_oid *oidp,__unused 
     if(!nonce){
         uint64_t fresh=0,expected=0;
         read_random(&fresh,sizeof(fresh));
-        if(!fresh)return EAGAIN;
+        if(!fresh)return EBUSY; /* terminal refusal, not XNU syscall restart */
         if(!__atomic_compare_exchange_n(&p1273_boot_nonce,&expected,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))fresh=expected;
         nonce=fresh;
     }

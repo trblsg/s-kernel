@@ -34,6 +34,7 @@
 #include <sys/hakios.input.h>
 #include <sys/hakios.sta.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <sys/hakios.xnu.h>
 
 
@@ -70,6 +71,11 @@ unsigned hakios_p143_country_current(void){
 /* what has been asked for and not begun */
 static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave;
 static struct hakios_sta_scan asked_scan_what;
+/* Count real station boundary work separately from iOS result callbacks.
+ * Protected by sta_lock; no SSID, MAC, location data or new polling. */
+extern int hakios_display_requested_on(void);
+static uint64_t p1530_scan_requests,p1530_scan_replaced,p1530_scan_refused,p1530_scan_started,p1530_scan_done,p1530_scan_error,p1530_scan_off,p1530_scan_ticks;
+static uint64_t p1530_scan_dropped;
 static struct hakios_sta_join asked_join_what;
 static struct hakios_sta_join standing;        /* the network joined whenever the radio comes on (ssid_length 0: none) */
 static struct hakios_sta_join fallback;        /* ... as it was before a join that has not come through yet */
@@ -171,6 +177,8 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			quality_after(QUALITY_EVERY_S);
 		} else {
 			do_scan = true;
+			p1530_scan_started++;
+			if(hakios_display_requested_on()==0)p1530_scan_off++;
 			scan = asked_scan_what;
 			asked_scan = false;
 		}
@@ -221,8 +229,12 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			bzero(&fallback, sizeof(fallback));
 			lck_mtx_unlock(&sta_lock);
 		} else if (do_scan) {
+			uint64_t began=mach_absolute_time();
 			error = ops->scan(&scan);
+			uint64_t ended=mach_absolute_time();
 			lck_mtx_lock(&sta_lock);
+			p1530_scan_done++;if(error)p1530_scan_error++;
+			if(ended>=began)p1530_scan_ticks+=ended-began;
 			heard_count = 0;
 			lck_mtx_unlock(&sta_lock);
 			ops->heard(heard_one, NULL);
@@ -248,6 +260,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	if (ops == NULL) {
 		lck_mtx_lock(&sta_lock);
 		sta_ops = NULL;p143_country=0;p143_country_until=0;
+		if(asked_scan)p1530_scan_dropped++;
 		asked_power = asked_scan = asked_join = asked_leave = false;
 		sta_linked = false;
 		while (sta_calls || sta_reads != 0) {
@@ -328,6 +341,7 @@ hakios_sta_ask_power(bool on)
 	asked_power = true;
 	asked_power_on = on;
 	if (!on) {
+		if(asked_scan)p1530_scan_dropped++;
 		asked_scan = asked_join = asked_leave = false;
 	}
 	lck_mtx_unlock(&sta_lock);
@@ -339,10 +353,13 @@ int
 hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 {
 	lck_mtx_lock(&sta_lock);
+    p1530_scan_requests++;
 	if (sta_ops == NULL || !sta_on) {
+        p1530_scan_refused++;
 		lck_mtx_unlock(&sta_lock);
 		return sta_ops == NULL ? ENXIO : ENETDOWN;
 	}
+    if(asked_scan)p1530_scan_replaced++;
 	asked_scan_what = *what;
 	asked_scan = true;
 	lck_mtx_unlock(&sta_lock);
@@ -350,6 +367,17 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 	return 0;
 }
 
+SYSCTL_DECL(_kern_hakios);
+static int p1530_wifi_scan_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&sta_lock))return EBUSY;
+    char out[320];snprintf(out,sizeof(out),"version=1 requests=%llu replaced=%llu refused=%llu started=%llu done=%llu errors=%llu off_started=%llu ticks=%llu dropped=%llu pending=%u scope=station_boundary_not_firmware_internal",
+        (unsigned long long)p1530_scan_requests,(unsigned long long)p1530_scan_replaced,(unsigned long long)p1530_scan_refused,
+        (unsigned long long)p1530_scan_started,(unsigned long long)p1530_scan_done,(unsigned long long)p1530_scan_error,
+        (unsigned long long)p1530_scan_off,(unsigned long long)p1530_scan_ticks,(unsigned long long)p1530_scan_dropped,(unsigned)asked_scan);
+    lck_mtx_unlock(&sta_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_wifi_scan_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_wifi_scan_stats,"A","Station scan request/replacement/completion counters, no SSID");
 int
 hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
 {
