@@ -11,7 +11,7 @@
 #define LCK_GRP_DECLARE(n,s) int n
 #define LCK_MTX_DECLARE(n,g) int n
 #define SYSCTL_PROC(...)
-#define P1277_ADMISSION(enter,legacy) do{if((enter)&&(legacy)&&p1277_auto_blocks())return EBUSY;}while(0)
+#define P1277_ADMISSION(enter,legacy) do{if((enter)&&(legacy)&&(p1277_auto_blocks() || p1533_busy()))return EBUSY;}while(0)
 #define SYSCTL_OUT(req,p,n) (0)
 #define P127_MASK 1023u
 #define P127_FLOOR(m) (((m)>>4)&7u)
@@ -26,6 +26,9 @@ static void lck_spin_unlock(int*p){(void)p;}
 static bool lck_mtx_try_lock(int*p){(void)p;return true;}
 static void lck_mtx_unlock(int*p){(void)p;}
 static uint64_t tick=100000, fault_seq;
+/* Model the governor's real awake-pilot state, not an always-false stub. */
+static uint32_t p1533_phase;
+static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
 static uint64_t p1277_auto_lease,hakios_p127_lease,hakios_p125_lease,hakios_p126_lease,hakios_p1274_deadline,p124_cpu_until,hakios_p1273_offline_duration;
 static uint32_t p1277_auto_permission=1,p1277_auto_enabled=1,p1277_active_enabled,p1277_active_permission,p1277_g2_permission,p1277_psci_permission;
 static uint32_t hakios_p12753_busy,p12_cpu_mode,p8_big_cap_khz,hakios_p1273_offline_fixed,hakios_p1273_trace_state,p1273_cap_state,hakios_p1273_gate_watch;
@@ -181,6 +184,7 @@ static void reset(void){
     p1530_var_last_hint=p1530_work_until=0;
     p1530_var_attempt_budget=p1530_var_refused=p1530_var_rate=p1530_var_exhausted=0;
     p1530_var_entries=p1530_var_lock_busy=p1530_work_gen=p1530_work_cmd=p1530_work_state=0;
+    p1533_phase=0;
     fake_thermal_state=fake_thermal_stop=0;temperature=61000;
     p12710_backoff_reset();p12710_transient_aborts=p12710_last_subreason=p12710_active_samples=0;
     p150_fast_opt=p150_fast_budget=p150_fast_count=0;p150_fast_quiet=p150_fast_last=p150_fast_io_gen=fake_ufs_gen=0;p1523_ufs_quiet_ms=1500;
@@ -201,6 +205,17 @@ static void reset(void){
 }
 static void start_trial(void){advance(1);advance(3000);assert(p1277_auto_state==P77_TRIAL);}
 int main(void){
+    /* Every busy/fault phase blocks OFF qualification; completed/aborted
+     * terminal phases do not block the normal admission path. */
+    for(unsigned phase=0;phase<=6;phase++){
+        reset();p1533_phase=phase;
+        bool blocked=(phase>=1 && phase<=3)||phase==6;
+        assert(p1533_busy()==blocked);
+        advance(1);advance(3000);
+        assert(blocked?!hakios_p127_lease:(p1277_auto_state==P77_TRIAL && hakios_p127_lease));
+    }
+    reset();start_trial();p1533_phase=2;advance(1);assert(!hakios_p127_lease);
+    puts("P1533 awake phase interlock: admission and active OFF lease revocation PASS (mock)");
     reset();p1277_auto_enabled=0;p1279_auto_pending=true;hakios_p12753_busy=1;p1279_auto_admit();assert(p1279_auto_pending&&!p1277_auto_enabled);hakios_p12753_busy=0;p1279_auto_admit();assert(!p1279_auto_pending&&p1277_auto_enabled);p1277_auto_enabled=0;p1279_auto_admit();assert(!p1277_auto_enabled);puts("Rev9 admission: busy refusal, one-shot enable, no rearm PASS");
     reset();display_on=true;advance(6000);assert(!hakios_p127_lease);
     display_on=false;ufs_safe=false;advance(6000);assert(!hakios_p127_lease);
