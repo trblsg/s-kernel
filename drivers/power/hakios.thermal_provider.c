@@ -105,9 +105,9 @@ static unsigned p1533_boot_disabled;
 static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
     /* First TMU to absolute boot 180s; six non-overlapping bins. */
     if(!__atomic_load_n(&hakios_p1532_boot_start,__ATOMIC_ACQUIRE)){
-        uint64_t start=mach_absolute_time(),span=0;unsigned off=0;
-        (void)PE_parse_boot_argn("p1533_boot_trace_off",&off,sizeof(off));
-        p1533_boot_disabled=off==1;
+        uint64_t start=mach_absolute_time(),span=0;unsigned trace=1;
+        (void)PE_parse_boot_argn("b33",&trace,sizeof(trace));
+        p1533_boot_disabled=trace==0;
         nanoseconds_to_absolutetime(30ull*NSEC_PER_SEC,&span);
         __atomic_store_n(&hakios_p1533_boot_span,span,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1532_boot_start,start,__ATOMIC_RELEASE);

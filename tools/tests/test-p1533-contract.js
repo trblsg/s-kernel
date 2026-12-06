@@ -8,7 +8,7 @@ assert(u.indexOf('hakios_p1533_ufs_ref(true); /* reservation')<u.indexOf('bool f
 assert(u.indexOf('if(p33_ref)hakios_p1533_ufs_ref(true);')<u.indexOf('bool floor_ref=ufs_nufs_on && hakios_p12713_ufs_enter()'));
 assert(u.includes('if(p33_ref)hakios_p1533_ufs_ref(false);'));
 for(const k of ['hakios_p1533_boot_banks[6][8]','p1533_boot_add','&~7u','__atomic_add_fetch(&b->dropped,least','bin<6 && begin<end','hakios_p1533_boot_conflict_ticks'])assert(x.includes(k),k);
-for(const k of ['p1533_boot_trace_off','6*span','P33_BIN(5)','p1533_revision','conflict_ticks='])assert(h.includes(k),k);
+for(const k of ['PE_parse_boot_argn("b33"','6*span','P33_BIN(5)','p1533_revision','conflict_ticks='])assert(h.includes(k),k);
 for(const k of ['p1533_scan_block[i]++','block_unlinked','block_age','p1533_wifi_effective','r.effective_freq[j]'])assert(w.includes(k),k);
 const ask=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(_kern_hakios)'));
 assert.equal((ask.match(/return 0;/g)||[]).length,1);
