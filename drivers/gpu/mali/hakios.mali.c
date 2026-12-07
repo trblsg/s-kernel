@@ -245,6 +245,7 @@ static uint32_t p68_mode; /* read-only PMU/quiet-window correlation, independent
 /* P9: user-opt-in production screen-OFF GPU policy. Never infer OFF from quiet frames alone. */
 static uint32_t p9_auto_gpu;
 static unsigned p1537_gpu_used,p1537_gpu_active,p1537_gpu_result,p1537_gpu_off0,p1537_gpu_job_ok,p1537_gpu_wake_failed;
+static unsigned p1538_gpu_round,p1538_gpu_off_delta;
 static uint64_t p1537_gpu_until;
 extern int hakios_battery_temperature(void);
 /* P12: request P9 autonomous G3D gate once per boot, ONLY after STEPS

@@ -4,7 +4,7 @@ function cut(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);
 const p=read('drivers/display/panel/hakios.s6e3ha8.c');
 const rev=cut(p,'static int p1278_panel_review_sysctl','static int p1278_panel_stats_sysctl');
 assert(rev.includes('if(v==3 && (hakios_display_requested_on()!=1 || !hakios_p1524_disp_no_attempt()))return EPERM'));
-assert(rev.includes('if(v==3)p1524_host_reviews++;else p144_visual_pass++'));
+assert(rev.includes('if(v==3 || v==4)p1524_host_reviews++;else p144_visual_pass++'));
 assert(rev.includes('if(v==1){hakios_p152_disp_review();return 0;}'));
 assert(rev.includes('p1278_off_mode!=P147_OFF_GUARDED_SHALLOW'));
 assert(rev.includes('p147_sleep_in_attempts || p147_sleep_out_attempts'));

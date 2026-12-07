@@ -262,6 +262,8 @@ static unsigned p1521_disp_reason,p1521_disp_phase;
 /* Separate reviewed hold ladder; pulse qualifications remain per boot.
  * The sysctl caller holds admission ownership, NOT acpm_lock while asleep. */
 static unsigned p1522_hold_request,p1522_hold_pending,p1522_hold_qual;
+/* Ordering bits may contain host-only qualification. Never call those optical. */
+static unsigned p1538_disp_assumed,p1538_hold_assumed;
 static unsigned p1522_hold_samples,p1522_hold_elapsed,p1522_hold_last;
 static unsigned p1524_stock_qual; /* endpoint stock control, not optical proof */
 static unsigned p1525_worker_qual; /* transport-only, never a clock prerequisite */
@@ -315,6 +317,27 @@ bool hakios_p1524_disp_no_attempt(void){
     if(!lck_mtx_try_lock(&acpm_lock))return false;
     bool ok=!p152_disp_attempts && !p152_disp_pending && !p1522_hold_pending &&
         !p152_disp_busy && !p152_disp_fault && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain;
+    lck_mtx_unlock(&acpm_lock);return ok;
+}
+bool hakios_p1538_disp_host_ready(void);
+bool hakios_p1538_disp_host_ready(void){
+    if(!lck_mtx_try_lock(&acpm_lock))return false;
+    bool ok=!p152_disp_fault && !p152_disp_busy && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain &&
+        (!p152_disp_pending || (p545_disp_rate_match(p152_disp_restored,400000) && hakios_p152_review_epoch()==p152_disp_epoch)) &&
+        (!p1522_hold_pending || p152_disp_pending);
+    lck_mtx_unlock(&acpm_lock);return ok;
+}
+/* Called after guarded panel host closure, not from panel_lock. No writes. */
+bool hakios_p1538_disp_host_review(void);
+bool hakios_p1538_disp_host_review(void){
+    lck_mtx_lock(&acpm_lock);
+    bool ok=!p152_disp_fault && !p152_disp_busy && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain &&
+        hakios_display_requested_on()==1 && (!p152_disp_pending || (p545_disp_rate_match(p152_disp_restored,400000) && hakios_p152_review_epoch()==p152_disp_epoch)) && (!p1522_hold_pending || p152_disp_pending);
+    if(ok && p152_disp_pending){
+        if(p1522_hold_pending){unsigned bit=p1522_hold_bit(p152_disp_pending,p1522_hold_pending);p1522_hold_qual|=bit;p1538_hold_assumed|=bit;p1522_hold_pending=0;}
+        else{unsigned bit=p152_disp_pending==200000?1u:2u;p152_disp_qual|=bit;p1538_disp_assumed|=bit;}
+        p152_disp_pending=0;
+    }
     lck_mtx_unlock(&acpm_lock);return ok;
 }
 void hakios_p152_disp_review(void);
@@ -427,6 +450,7 @@ static bool p152_disp_pulse_locked(unsigned want){
     if(!restored){
         __atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);
         p152_disp_qual=p152_disp_pending=p1522_hold_pending=p1522_hold_qual=0;
+        p1538_disp_assumed=p1538_hold_assumed=0;
         p1521_disp_phase=6;p1521_disp_reason=D21_RESTORE;
         if(p545_dvfs_uncertain)p1521_disp_reason|=D21_TRANSPORT;
         __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return false;
@@ -548,9 +572,9 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
     lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();return ok?0:EIO;
 }
 static int p1522_disp_hold_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    char out[260];lck_mtx_lock(&acpm_lock);
-    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0 stock_control=%u worker_control=%u",
-        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault,p1524_stock_qual,__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE));
+    char out[300];lck_mtx_lock(&acpm_lock);
+    snprintf(out,sizeof(out),"version=1 qual=%u pending_ms=%u requested_ms=%u elapsed_ms=%u samples=%u active=%u fault=%u composite=0 stock_control=%u worker_control=%u assumed=%u",
+        p1522_hold_qual,p1522_hold_pending,p1522_hold_last,p1522_hold_elapsed,p1522_hold_samples,p152_disp_busy,p152_disp_fault,p1524_stock_qual,__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE),p1538_hold_assumed);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_DECL(_kern_hakios);
@@ -571,9 +595,9 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_disp_hold_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_disp_hold_stats,"A","Bounded isolated park hold evidence");
 static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[400];lck_mtx_lock(&acpm_lock);
-    snprintf(out,sizeof(out),"version=2 attempts=%u pulses=%u refused=%u epoch=%u target=%u seen=%u restored=%u pending=%u qual=%u fault=%u active=%u transport_uncertain=%u persistent=0 refusal_phase=%u refusal_mask=%u",
+    snprintf(out,sizeof(out),"version=2 attempts=%u pulses=%u refused=%u epoch=%u target=%u seen=%u restored=%u pending=%u qual=%u fault=%u active=%u transport_uncertain=%u persistent=0 refusal_phase=%u refusal_mask=%u assumed=%u",
         p152_disp_attempts,p152_disp_pulses,p152_disp_refused,p152_disp_epoch,p152_disp_last,p152_disp_seen,p152_disp_restored,
-        p152_disp_pending,p152_disp_qual,p152_disp_fault,p152_disp_busy,p545_dvfs_uncertain,p1521_disp_phase,p1521_disp_reason);
+        p152_disp_pending,p152_disp_qual,p152_disp_fault,p152_disp_busy,p545_dvfs_uncertain,p1521_disp_phase,p1521_disp_reason,p1538_disp_assumed);
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_disp_probe,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_disp_probe_sysctl,"I","Explicit guarded parked 20ms DISP pulse; stock restored before visual review");

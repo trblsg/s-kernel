@@ -6,14 +6,15 @@
 static void p1537_gpu_finish_locked(void){
     if(!p1537_gpu_active)return;
     if(g3d_lab_fault || p1537_gpu_wake_failed || (!g3d_awake && !g3d_power_on()) || !p1272_mmio_ok()){
-        p1537_gpu_result=4;g3d_lab_trip(7);p1537_gpu_active=0;return;
+        p1537_gpu_result=4;p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0;g3d_lab_trip(7);p1537_gpu_active=0;return;
     }
     g3d_lab_gate=2;p9_auto_gpu=1;g3d_sleep=1;
+    p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0;
     p1537_gpu_result=p1537_gpu_job_ok?2u:g3d_lab_off_count==p1537_gpu_off0+1?3u:1u;
     p1537_gpu_active=0;
 }
 static bool p1537_gpu_ready_locked(uint64_t now){
-    if(p1537_gpu_used || !p9_auto_gpu || g3d_lab_gate!=2 || !g3d_sleep || !gov_on ||
+    if(p1537_gpu_active || p1538_gpu_round>=3 || (p1537_gpu_used && p1537_gpu_result!=2) || !p9_auto_gpu || g3d_lab_gate!=2 || !g3d_sleep || !gov_on ||
        g3d_lab_fault || p1277_dvs_live || gov_dvs || g3d_lab_mv!=950 || !p1272_mmio_ok() ||
        !__atomic_load_n(&p1272_cap_ready,__ATOMIC_ACQUIRE) ||
        hakios_display_requested_on()!=1 || !p1537_gpu_thermal() || !hakios_p123_input_quiet(now) ||
@@ -34,20 +35,21 @@ static int p1537_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(!p1537_gpu_ready_locked(now)){
         lck_mtx_unlock(&mali_job_lock);return EBUSY;
     }
-    p1537_gpu_used=1;p1537_gpu_active=1;p1537_gpu_result=0;p1537_gpu_off0=g3d_lab_off_count;
+    p1537_gpu_used=1;p1538_gpu_round++;p1538_gpu_off_delta=0;p1537_gpu_job_ok=0;p1537_gpu_wake_failed=0;
+    p1537_gpu_active=1;p1537_gpu_result=0;p1537_gpu_off0=g3d_lab_off_count;
     clock_interval_to_deadline((unsigned)v*1000u,NSEC_PER_MSEC,&p1537_gpu_until);
     p9_auto_gpu=0;g3d_lab_gate=3;
     lck_mtx_unlock(&mali_job_lock);
     g3d_lab_monitor_start();return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_ctl,"I","One awake quiet gate, 60/120s deadline, restores P9 mode2");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_ctl,"I","One awake quiet gate per round, max three only after successful job wake, restores P9 mode2");
 static int p1537_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
     unsigned domain=pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==G3D_ON;
-    char out[320];snprintf(out,sizeof(out),"version=1 used=%u active=%u result=%u off_delta=%u job_ok=%u wake_failed=%u mode=%u auto=%u domain=%u safe=%u fault=%u eligible=%u scope=one_gate",
-        p1537_gpu_used,p1537_gpu_active,p1537_gpu_result,p1537_gpu_used?g3d_lab_off_count-p1537_gpu_off0:0,p1537_gpu_job_ok,p1537_gpu_wake_failed,
-        g3d_lab_gate,p9_auto_gpu,domain,(unsigned)p1272_mmio_ok(),g3d_lab_fault,(unsigned)p1537_gpu_ready_locked(mach_absolute_time()));
+    char out[320];snprintf(out,sizeof(out),"version=1 used=%u active=%u result=%u off_delta=%u job_ok=%u wake_failed=%u mode=%u auto=%u domain=%u safe=%u fault=%u eligible=%u round=%u scope=one_gate",
+        p1537_gpu_used,p1537_gpu_active,p1537_gpu_result,p1537_gpu_active?g3d_lab_off_count-p1537_gpu_off0:p1538_gpu_off_delta,p1537_gpu_job_ok,p1537_gpu_wake_failed,
+        g3d_lab_gate,p9_auto_gpu,domain,(unsigned)p1272_mmio_ok(),g3d_lab_fault,(unsigned)p1537_gpu_ready_locked(mach_absolute_time()),p1538_gpu_round);
     lck_mtx_unlock(&mali_job_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_stats,"A","Exact job wake and verified restoration, not optical evidence");

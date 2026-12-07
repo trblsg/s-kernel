@@ -8,7 +8,7 @@ assert(g.includes('g3d_lab_off_count!=p1537_gpu_off0')&&g.includes('gate_mode!=(
 for(const k of ['p1537_gpu_ready_locked','g3d_lab_idle_ms!=10000','p1537_gpu_finish_locked','p1537_gpu_job_ok?2u','g3d_lab_gate=2;p9_auto_gpu=1;g3d_sleep=1','now>=p1537_gpu_until','g3d_lab_fault || p1537_gpu_wake_failed'])assert(l.includes(k),k);
 assert(u.includes('p1537_irq_requested=ufs_nufs && PE_parse_boot_argn("i37"')&&u.includes('!hakios_p124_ufs_safe())return;'));
 assert(u.indexOf('p1537_irq_try_boot();')<u.indexOf('unsigned p34_tag=hakios_p1533_ufs_ref(true,0'));
-assert(h.includes('hakios_p1537_irq_boot(void){return p1522_irq_apply(100);}')&&h.includes('hc_in_flight || hc_read(UFSHC_UTRLDBR)'));
+assert(h.includes('if(!hc_own_list_in || *hc_own_list_in!=1)return EBUSY;')&&h.includes('return p1522_irq_apply(100);')&&h.includes('hc_in_flight || hc_read(UFSHC_UTRLDBR)'));
 assert(a.includes('p1537_arrival_head=(srd(c->out_base+front*c->elem)&SEQ_MASK)>>SEQ_SHIFT')&&a.includes('scope=observed_not_retired'));
 assert(a.includes('swr(c->out_rear,front)')&&a.includes('p150_mismatch++'));
 console.log('PASS P1537 bounded adaptive budget, guarded one-shot GPU job wake, native post-handoff IRQ and ACPM snapshot preservation');

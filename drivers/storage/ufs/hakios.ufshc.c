@@ -1559,7 +1559,11 @@ static int p1522_irq_apply(int v){
 }
 /* Called before the first eligible native read, never under a UFS data lock. */
 int hakios_p1537_irq_boot(void);
-int hakios_p1537_irq_boot(void){return p1522_irq_apply(100);}
+int hakios_p1537_irq_boot(void){
+    /* The loader's protocol excludes UEFI requests while our own list is in. */
+    if(!hc_own_list_in || *hc_own_list_in!=1)return EBUSY;
+    return p1522_irq_apply(100);
+}
 static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
@@ -2888,6 +2892,10 @@ ufshc_release(const char *why)
 	}
 	lck_mtx_lock(&hc_lock);
 	hc_closed = true;               /* nothing more taken from here on */
+    /* IRQ must be disconnected before UEFI gets its own list and IE back.
+     * Existing waiters use normal bounded polling/sleep after mask. */
+    p1522_irq_mask();
+    if(p1522_irq_attached){gic_v3_spi_detach(P1522_UFS_INTID);p1522_irq_attached=false;}
 	wakeup(&hc_free);
 	lck_mtx_unlock(&hc_lock);
 	for (uint64_t t = mach_absolute_time(); hc_in_flight != 0 && hc_us_since(t) < 2000000;) {

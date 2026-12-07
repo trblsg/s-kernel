@@ -417,14 +417,23 @@ hakios_p124_ufs_safe(void)
         __atomic_load_n(&ufs_write_refused,__ATOMIC_RELAXED)==0;
 }
 extern int hakios_p1537_irq_boot(void);
-static unsigned p1537_irq_requested,p1537_irq_boot_state;
+static unsigned p1537_irq_requested,p1537_irq_boot_state,p1538_irq_early,p1538_irq_loader_gone;
 static int p1537_irq_boot_error;
 extern void hakios_p15371_irq_sample(uint64_t out[4]);
 static uint64_t p15371_irq_begin,p15371_irq_end,p15371_irq_a[4],p15371_irq_z[4];
 static void p1537_irq_try_boot(void){
-    if(!p1537_irq_requested || __atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE) || !hakios_p124_ufs_safe())return;
+    if(!p1537_irq_requested || __atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE))return;
+    /* Native controller ownership is distinct from CPU0 handoff. Early IRQ
+     * needs the completed fenced native switch and loader mailbox exclusion.
+     * The CPU floor still requires hakios_p124_ufs_safe (LOADER_CORE_GONE). */
+    bool early=p1538_irq_early && ufs_nufs && ufs_nufs_on && nufs_sum.step==5 && nufs_sum.selftest==1 && nufs_sum.fences==1 &&
+        !ufs_dead && ufs_page && ufs_page->kernel_native.list_in==1 && ufshc_list_in() &&
+        !__atomic_load_n(&nufs_sum.reads_loader,__ATOMIC_RELAXED) && !__atomic_load_n(&nufs_sum.read_errors,__ATOMIC_RELAXED) &&
+        !__atomic_load_n(&ufs_write_errors,__ATOMIC_RELAXED) && !__atomic_load_n(&nufs_sum.refused,__ATOMIC_RELAXED) && !__atomic_load_n(&ufs_write_refused,__ATOMIC_RELAXED);
+    if(!early && !hakios_p124_ufs_safe())return;
     unsigned expected=0;
     if(!__atomic_compare_exchange_n(&p1537_irq_boot_state,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    p1538_irq_loader_gone=hakios_p124_loader_gone()?1u:0u;
     p15371_irq_begin=mach_absolute_time();hakios_p15371_irq_sample(p15371_irq_a);
     p1537_irq_boot_error=hakios_p1537_irq_boot();
     hakios_p15371_irq_sample(p15371_irq_z);p15371_irq_end=mach_absolute_time();
@@ -433,7 +442,7 @@ static void p1537_irq_try_boot(void){
 static int p1537_irq_boot_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned s=__atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE);
-    char out[160];snprintf(out,sizeof(out),"version=1 requested=%u state=%u error=%d scope=post_handoff_once",p1537_irq_requested,s,s>=2?p1537_irq_boot_error:0);
+    char out[160];snprintf(out,sizeof(out),"version=1 requested=%u state=%u error=%d early=%u loader_gone_at_attempt=%u scope=post_native_switch_once",p1537_irq_requested,s,s>=2?p1537_irq_boot_error:0,p1538_irq_early,s>=2?p1538_irq_loader_gone:0);
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_irq_boot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_irq_boot_stats,"A","Opt-in early native IRQ100 attempt after verified handoff");
@@ -3774,6 +3783,7 @@ ufs_nufs_start(void)
 	ufs_native_mapped = true;
 	ufs_native_on = true;
 	ufs_nufs_on = true;
+    if(p1538_irq_early)p1537_irq_try_boot(); /* exact step5, before core take; HC admission still authoritative */
 	hakios_loader_core_take();      /* core0=1: the loader's core (nothing happens without it) */
 out:
 	nufs_soak_free();
@@ -3891,7 +3901,8 @@ hakios_ufs_init(void)
 	/* ufs=3: the loader serves as with ufs=2, and this kernel's own driver takes over after its self-test */
 	check = 0;
 	ufs_nufs = PE_parse_boot_argn("ufs", &check, sizeof(check)) && check == 3;
-    int i37=0;p1537_irq_requested=ufs_nufs && PE_parse_boot_argn("i37",&i37,sizeof(i37)) && i37==1;
+    int i37=0;p1537_irq_requested=ufs_nufs && PE_parse_boot_argn("i37",&i37,sizeof(i37)) && (i37==1 || i37==2);
+    p1538_irq_early=p1537_irq_requested && i37==2;
 	check = 0;
 	ufs_nufs_ro = PE_parse_boot_argn("ufs_native_ro", &check, sizeof(check)) && check != 0;
 	if (!PE_parse_boot_argn("ufs_shared_pa", &pa, sizeof(pa)) || pa == 0) {

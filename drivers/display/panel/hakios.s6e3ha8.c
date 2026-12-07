@@ -2347,17 +2347,21 @@ static int p1278_panel_mode_sysctl(__unused struct sysctl_oid *o,__unused void *
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_mode,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_mode_sysctl,"I","Rev8 1 DCS28 only; 2 full WQHD sleep with checked decoder restore (requires visual review)");
 static uint32_t p1278_review_command,p1524_host_reviews;
 extern bool hakios_p1524_disp_no_attempt(void);
+extern bool hakios_p1538_disp_host_ready(void);
+extern bool hakios_p1538_disp_host_review(void);
 static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p1278_review_command;
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
-    if(v!=1 && v!=2 && v!=3)return EINVAL;
+    if(v!=1 && v!=2 && v!=3 && v!=4)return EINVAL;
     if(!p1278_permission || !panel_lock)return ENODEV;
     /* Host-only closure never approves a clock pilot. Check before panel_lock
      * to preserve ACPM -> panel ordering. Guarded OFF is already revoked. */
     if(v==3 && (hakios_display_requested_on()!=1 || !hakios_p1524_disp_no_attempt()))return EPERM;
+    /* Explicit unattended ladder closure: only restored isolated clocks, never optical. */
+    if(v==4 && (hakios_display_requested_on()!=1 || !hakios_p1538_disp_host_ready()))return EPERM;
     lck_mtx_lock(panel_lock);
-    if(v==3 && (p147_selector!=P147_GUARDED_SHALLOW || p1278_off_mode!=P147_OFF_GUARDED_SHALLOW ||
+    if((v==3 || v==4) && (p147_selector!=P147_GUARDED_SHALLOW || p1278_off_mode!=P147_OFF_GUARDED_SHALLOW ||
        p144_post_result!=1 || p144_post_gen || p144_visual_fail || p146_rx_fenced ||
        p147_sleep_in_attempts || p147_sleep_out_attempts || p147_decoder_attempts || p147_replay_attempts ||
        p147_dcs28!=p1278_clean_cycles || p147_dcs29!=p1278_clean_cycles ||
@@ -2386,14 +2390,15 @@ static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void
         lck_mtx_unlock(panel_lock);return EPERM;
     }
     p1278_review_cycle=p1278_clean_cycles;p1278_reviewed|=1u<<(p1278_off_mode-1u);p1278_review_command=(uint32_t)v;
-    if(v==3)p1524_host_reviews++;else p144_visual_pass++;
+    if(v==3 || v==4)p1524_host_reviews++;else p144_visual_pass++;
     p143_review_pending=false;if(p1279_panel)hakios_p12711_pilot_release(2);
     lck_mtx_unlock(panel_lock);
     /* Actual kernel visual approval, outside panel_lock. */
     if(v==1){hakios_p152_disp_review();return 0;}
+    if(v==4 && !hakios_p1538_disp_host_review())return EIO;
     return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","1 optical accept, 2 reject, 3 guarded host-only closure (no DISP attempt)");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1278_panel_review,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1278_panel_review_sysctl,"I","1 optical accept, 2 reject, 3 guarded host-only closure (no DISP attempt), 4 restored isolated DISP host-only closure");
 static int p1278_panel_stats_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(!panel_lock)return ENODEV;
     lck_mtx_lock(panel_lock);
