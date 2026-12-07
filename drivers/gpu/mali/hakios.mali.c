@@ -244,6 +244,9 @@ static uint32_t p5_mode, p5_phase, p5_threads;
 static uint32_t p68_mode; /* read-only PMU/quiet-window correlation, independent of real G3D gating */
 /* P9: user-opt-in production screen-OFF GPU policy. Never infer OFF from quiet frames alone. */
 static uint32_t p9_auto_gpu;
+static unsigned p1537_gpu_used,p1537_gpu_active,p1537_gpu_result,p1537_gpu_off0,p1537_gpu_job_ok,p1537_gpu_wake_failed;
+static uint64_t p1537_gpu_until;
+extern int hakios_battery_temperature(void);
 /* P12: request P9 autonomous G3D gate once per boot, ONLY after STEPS
  * and the governor are running. Opt-in boot argument, default OFF. */
 static uint32_t p12_gpu_boot_auto, p12_gpu_boot_status;
@@ -2342,7 +2345,9 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 		obs->attempted=!g3d_awake;
 		obs->begin=mach_absolute_time();
 	}
+	bool p37_wake=p1537_gpu_active && !g3d_awake && g3d_lab_off_count==p1537_gpu_off0+1;
 	bool on=g3d_ensure_on();
+    if(p37_wake && !on)p1537_gpu_wake_failed=1;
 	if(obs){
 		obs->end=mach_absolute_time();
 		obs->success=on;
@@ -2443,6 +2448,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 	if (mali_irq_attached) {
 		gic_v3_spi_unmask(MALI_JOB_INTID);      /* (the handler masked it; the slot's bits are clear now) */
 	}
+    if(p37_wake){if(finished && !status)p1537_gpu_job_ok=1;else p1537_gpu_wake_failed=1;}
 	__atomic_store_n(&g3d_last_busy, mach_absolute_time(), __ATOMIC_RELAXED);
 	lck_mtx_unlock(&mali_lock);
 	lck_mtx_unlock(&mali_job_lock);
@@ -3361,6 +3367,10 @@ g3d_lab_age_ms(uint64_t now, uint64_t last)
  * first job will run g3d_ensure_on before touching the GPU. The 10fps
  * static panel never meets the >=1.5s long-quiet condition.
  */
+static bool p1537_gpu_thermal(void){
+    int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1),g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
+    return b>0 && b<67000 && l>0 && l<66000 && g>0 && g<68000 && bat>0 && bat<45 && hakios_exynos_tmu_age_ms()<=2000;
+}
 static void
 g3d_idle_gate(void)
 {
@@ -3397,7 +3407,12 @@ g3d_idle_gate(void)
 		lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
-	now = mach_absolute_time();
+    now = mach_absolute_time();
+    if(gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)){lck_mtx_unlock(&mali_job_lock);return;}
+    if(p1537_gpu_active && (gate_mode!=3 || now>=p1537_gpu_until || hakios_display_requested_on()!=1 || !p1537_gpu_thermal() ||
+        !hakios_p123_input_quiet(now) || g3d_lab_off_count!=p1537_gpu_off0 || p1277_dvs_live)){
+        lck_mtx_unlock(&mali_job_lock);return;
+    }
 	job_age = g3d_lab_age_ms(now, __atomic_load_n(&g3d_last_busy, __ATOMIC_RELAXED));
 	frame_age = g3d_lab_age_ms(now, __atomic_load_n(&gov_frame_last, __ATOMIC_RELAXED));
 	lck_mtx_lock(&mali_queue_lock);
@@ -3529,7 +3544,7 @@ g3d_sleep_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused
 			return ENODEV;
 		}
 		lck_mtx_lock(&mali_job_lock);
-		if (p1277_dvs_live || g3d_lab_mv != 950 || g3d_lab_fault || !g3d_lab_gpu_safe || !g3d_lab_protection_ok) {
+		if (p1537_gpu_active || p1277_dvs_live || g3d_lab_mv != 950 || g3d_lab_fault || !g3d_lab_gpu_safe || !g3d_lab_protection_ok) {
 			lck_mtx_unlock(&mali_job_lock);
 			return EBUSY; /* existing sysctl cannot bypass Lab rail/fault guards */
 		}
@@ -3546,6 +3561,7 @@ g3d_sleep_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused
 	}
 	lck_mtx_lock(&mali_job_lock);
 	if (p1277_dvs_live){lck_mtx_unlock(&mali_job_lock);return EBUSY;}
+	if(p1537_gpu_active){lck_mtx_unlock(&mali_job_lock);return EBUSY;}
 	if (g3d_awake && !p1272_mmio_ok()) {
 		lck_mtx_unlock(&mali_job_lock);
 		return EIO; /* use g3d_lab_reset for GPU reinit before dispatch */

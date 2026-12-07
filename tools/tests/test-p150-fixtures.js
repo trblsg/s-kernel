@@ -21,6 +21,7 @@ static uint32_t mem[128],irq,inject_slot,inject_front,inject_seq;
 static uint32_t mbox,clears;
 static bool inject;
 static uint64_t p150_arrivals,p150_answers,p150_mismatch;
+static uint32_t p1537_arrival_seq,p1537_arrival_rear,p1537_arrival_front,p1537_arrival_next,p1537_arrival_found,p1537_arrival_head;
 static uint32_t srd(uint32_t off){
     uint32_t v=mem[off];
     if(inject && off==inject_slot){
@@ -40,6 +41,7 @@ int main(void){
  inject=true;inject_slot=16;inject_front=2;inject_seq=8;
  assert(!take_answer(&c,0,8,cmd));
  assert(mem[1]==1 && mem[2]==2 && p150_arrivals==1 && p150_mismatch==1);
+ assert(p1537_arrival_seq==8 && p1537_arrival_rear==0 && p1537_arrival_front==1 && p1537_arrival_next==2 && !p1537_arrival_found && p1537_arrival_head==8);
  assert(!irq); /* polling indices still sees the new response */
  assert(take_answer(&c,0,8,cmd) && cmd[1]==1234 && mem[1]==2);
  mem[1]=2;mem[2]=0;mem[48]=9u<<16;irq=1;

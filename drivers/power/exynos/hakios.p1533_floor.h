@@ -11,6 +11,12 @@ static uint64_t p1533_queue_until,p1533_begin,p1533_until,p1533_restore_until,p1
 static int p1533_initial[3];
 #define P1534_ATTEMPT_LIMIT 3u
 static unsigned p1534_attempts[3];
+/* One host-paced adaptive window per boot; never a sustained low floor. */
+static unsigned p1537_used,p1537_active;
+static uint64_t p1537_until,p1537_ack_ticks;
+#define P1537_LIMIT 6u
+static bool p1537_is_active(void){return __atomic_load_n(&p1537_active,__ATOMIC_ACQUIRE)!=0;}
+static unsigned p1537_attempt_limit(unsigned mode){return p1537_is_active() && mode==1?P1537_LIMIT:P1534_ATTEMPT_LIMIT;}
 static uint64_t p1534_flush_at,p1534_restore_at,p1534_low_begin,p1534_low_total;
 static bool p1534_flush_fresh(uint64_t now){
     uint64_t at=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
@@ -18,7 +24,7 @@ static bool p1534_flush_fresh(uint64_t now){
 }
 static bool p1534_retry_ok(unsigned mode,unsigned state){
     return mode>=1 && mode<=2 && state==5 && p1533_mode==mode &&
-        p1534_attempts[mode]<P1534_ATTEMPT_LIMIT && p1533_stock_mhz && p1533_restore_mhz &&
+        p1534_attempts[mode]<p1537_attempt_limit(mode) && p1533_stock_mhz && p1533_restore_mhz &&
         p1533_restore_khz>=1053000u && p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) &&
         (p1533_reason==128u || p1533_reason==144u) &&
         __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
@@ -68,7 +74,7 @@ static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){
        !hakios_p124_ufs_safe() || p13_ufs_block_floor())why|=8;
     if(__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) || hakios_p124_ufs_busy())why|=16;
     if(clusters[0].sum_now>=80u || clusters[1].sum_now>=160u)why|=32;
-    if(!start && __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE))why|=64;
+    if(!start && (__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) || (p1537_is_active() && now>=p1537_until)))why|=64;
     if(!start && __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE))why|=128;
     return why;
 }
@@ -83,6 +89,7 @@ static void p1533_restore(uint64_t now,unsigned reason){
 }
 static void p1533_tick(uint64_t now){
     unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    if(p1537_is_active() && now>=p1537_until && (state==1 || state==2))__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
     if(state==1){
         unsigned why=p1533_guard(p1533_mode,now,true);
         if(__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) || now>=p1533_queue_until){
@@ -128,6 +135,7 @@ static void p1533_tick(uint64_t now){
         if(cur==clusters[0].cur && p1273_rate_matches(m,cur)){
             p1533_restore_mhz=m;p1533_restore_khz=cur;p1534_restore_at=mach_absolute_time();
             p1534_rate_observe(p1534_restore_at,cur);
+            if(p1537_is_active())__atomic_add_fetch(&p1537_ack_ticks,p1534_low_total,__ATOMIC_RELEASE);
             if(__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE)){p1533_reason|=2048;__atomic_store_n(&p1533_phase,6,__ATOMIC_RELEASE);return;}
             bool pass=!p1533_reason && p1533_samples>=(p1536_long?5u:3u) && p1533_low_ticks>=p1274_ticks_ms(p1536_long?2000:1200) &&
                 !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p1533_overlap,__ATOMIC_ACQUIRE) &&
@@ -152,14 +160,17 @@ static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unus
         if(state==1 || state==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         lck_mtx_unlock(&p1277_auto_lock);return state==6?EIO:0;
     }
-    if(p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=P1534_ATTEMPT_LIMIT || ((p1533_used&(1u<<v)) && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
+    bool adaptive=p1537_is_active() && v==1;
+    bool prior_ok=adaptive && state==4 && p1533_mode==1 && p1533_pass949 && !p1533_reason && !p1533_dvfs_error && !p1533_transition;
+    if((p1537_is_active() && (v!=1 || mach_absolute_time()>=p1537_until || __atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(12500))) ||
+       p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=p1537_attempt_limit((unsigned)v) || ((p1533_used&(1u<<v)) && !prior_ok && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
     bool worker=v==1 && p1530_work_state==2 && p1530_work_cmd==5 && p1536_stage==0 && p1536_worker() && !p1533_used;
     if(!p1530_work_awake() || p1530_work_state==1 || (p1530_work_state==2 && !worker) || !p1277_auto_table() || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
         lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
     }
-    p1536_long=!worker && v==1 && p1536_qualified;
+    p1536_long=!worker && v==1 && p1536_qualified && !adaptive;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
     if(worker){
         hakios_p1273_identity(&p1536_tid,&p1536_task,&p1536_pid);
@@ -372,4 +383,38 @@ static int p1536_write_stats(__unused struct sysctl_oid *o,__unused void *a,__un
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1536_write_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1536_write_stats,"A","Fixed scratch write evidence, qualified only after exact child exit");
+/* Host-paced window uses existing 2.5s pulses and ordinary I/O abort.
+ * No automatic re-arm; each new request still runs original admission.
+ * A successful earlier boot is evidence, not a carried qualification bit. */
+static int p1537_adaptive_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=60 && v!=120)return EINVAL;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    if(!v){
+        if(state==1 || state==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
+        if(p1533_busy()){lck_mtx_unlock(&p1277_auto_lock);return EBUSY;}
+        __atomic_store_n(&p1537_active,0,__ATOMIC_RELEASE);lck_mtx_unlock(&p1277_auto_lock);return 0;
+    }
+    if(p1537_used || state || p1533_used || p1536_used || p1533_guard(1,mach_absolute_time(),true)){
+        lck_mtx_unlock(&p1277_auto_lock);return EPERM;
+    }
+    p1537_used=1;__atomic_store_n(&p1537_ack_ticks,0,__ATOMIC_RELAXED);
+    p1537_until=mach_absolute_time()+p1274_ticks_ms((unsigned)v*1000u);
+    __atomic_store_n(&p1537_active,1,__ATOMIC_RELEASE);
+    lck_mtx_unlock(&p1277_auto_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1537_adaptive_ctl,"I","One explicit 60/120s host-paced 949 window, max six short pulses");
+static int p1537_adaptive_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t now=mach_absolute_time(),ns=0,rem=0;
+    absolutetime_to_nanoseconds(__atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE),&ns);
+    if(p1537_is_active() && p1537_until>now)absolutetime_to_nanoseconds(p1537_until-now,&rem);
+    char out[256];snprintf(out,sizeof(out),"version=1 used=%u active=%u remaining_ms=%llu attempts=%u ack_low_us=%llu scope=bounded_pulses_not_sustained",
+        p1537_used,(unsigned)p1537_is_active(),(unsigned long long)(rem/1000000u),p1534_attempts[1],(unsigned long long)(ns/1000u));
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1537_adaptive_stats,"A","Adaptive window budget and accumulated ACK residency");
 #endif

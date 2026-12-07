@@ -48,7 +48,7 @@ static void reset(unsigned mode){
     p1534_attempts[mode]=1;p1534_flush_at=999;p1534_restore_at=p1534_low_begin=p1534_low_total=0;
     p1533_ufs_refs=p1534_io_ready=p1534_io_errors=0;p1534_io_error=0;
     p1535_sample_seq=0;p1535_sample_epoch=p1535_sample_at=0;p1535_rate_epoch=2;
-    clusters[0].cur=1053000;physical=1053;guard=0;p1536_long=0;
+    clusters[0].cur=1053000;physical=1053;guard=0;p1536_long=0;p1537_used=p1537_active=0;p1537_until=p1537_ack_ticks=0;
 }
 int main(void){
     reset(1);p1534_flush_at=0;step(1000);assert(p1533_phase==1);
@@ -67,6 +67,14 @@ int main(void){
     step(1400);step(1800);step(2200);step(2600);step(3000);step(3400);step(3800);step(4200);
     assert(p1533_phase==2 && p1533_samples==8);step(4500);assert(p1533_phase==3);
     clusters[0].cur=1053000;physical=1053;step(4600);assert(p1533_phase==4);
+    reset(1);p1537_used=p1537_active=1;p1537_until=9000;
+    assert(p1537_used==1 && p1537_attempt_limit(1)==6 && p1537_attempt_limit(2)==3);
+    step(1000);clusters[0].cur=949000;physical=949;p1534_rate_observe(1100,949000);
+    guard=128;p1533_io_abort=1;p1533_overlap=1;step(1400);
+    clusters[0].cur=1053000;physical=1053;step(1500);
+    assert(p1533_phase==5 && p1537_ack_ticks==400);
+    p1534_io_ready=2;p1534_attempts[1]=5;assert(p1534_retry_ok(1,5));p1534_attempts[1]=6;assert(!p1534_retry_ok(1,5));
+    reset(1);p1537_active=1;p1537_until=1000;step(1000);assert(p1533_phase==5 && p1533_reason==64);
     reset(2);step(1000);clusters[0].cur=832000;physical=832;
     p1533_io_abort=1;p1533_overlap=1;guard=128;step(1200);assert(p1533_phase==3);
     clusters[0].cur=1053000;physical=1053;step(1300);assert(p1533_phase==5&&p1533_reason==128);

@@ -416,6 +416,23 @@ hakios_p124_ufs_safe(void)
         __atomic_load_n(&nufs_sum.refused,__ATOMIC_RELAXED)==0 &&
         __atomic_load_n(&ufs_write_refused,__ATOMIC_RELAXED)==0;
 }
+extern int hakios_p1537_irq_boot(void);
+static unsigned p1537_irq_requested,p1537_irq_boot_state;
+static int p1537_irq_boot_error;
+static void p1537_irq_try_boot(void){
+    if(!p1537_irq_requested || __atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE) || !hakios_p124_ufs_safe())return;
+    unsigned expected=0;
+    if(!__atomic_compare_exchange_n(&p1537_irq_boot_state,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    p1537_irq_boot_error=hakios_p1537_irq_boot();
+    __atomic_store_n(&p1537_irq_boot_state,p1537_irq_boot_error?3u:2u,__ATOMIC_RELEASE);
+}
+static int p1537_irq_boot_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned s=__atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE);
+    char out[160];snprintf(out,sizeof(out),"version=1 requested=%u state=%u error=%d scope=post_handoff_once",p1537_irq_requested,s,s>=2?p1537_irq_boot_error:0);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_irq_boot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1537_irq_boot_stats,"A","Opt-in early native IRQ100 attempt after verified handoff");
 bool hakios_p124_ufs_busy(void);
 bool hakios_p124_ufs_busy(void) { return ufs_write_busy || __atomic_load_n(&p124_native_inflight,__ATOMIC_ACQUIRE)!=0; }
 unsigned hakios_p12712_ufs_state(void);
@@ -837,6 +854,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 	}
 	if (ufs_nufs_on) {
 		/* ufs=3: this kernel's own driver has the controller; the loader is not asked while it does */
+        p1537_irq_try_boot();
 		unsigned p34_tag=hakios_p1533_ufs_ref(true,0,part,len,0,0); /* reservation before controller locks */
 		bool floor_ref=hakios_p12713_ufs_enter(); /* before controller locks */
         if(!floor_ref)__atomic_fetch_add(&p13_ufs_untracked,1,__ATOMIC_ACQ_REL);
@@ -3854,6 +3872,7 @@ hakios_ufs_init(void)
 	/* ufs=3: the loader serves as with ufs=2, and this kernel's own driver takes over after its self-test */
 	check = 0;
 	ufs_nufs = PE_parse_boot_argn("ufs", &check, sizeof(check)) && check == 3;
+    int i37=0;p1537_irq_requested=ufs_nufs && PE_parse_boot_argn("i37",&i37,sizeof(i37)) && i37==1;
 	check = 0;
 	ufs_nufs_ro = PE_parse_boot_argn("ufs_native_ro", &check, sizeof(check)) && check != 0;
 	if (!PE_parse_boot_argn("ufs_shared_pa", &pa, sizeof(pa)) || pa == 0) {

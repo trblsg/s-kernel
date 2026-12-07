@@ -158,6 +158,7 @@ static uint32_t p149_dvfs_timeouts,p149_dvfs_first[4];
 static uint64_t p149_dvfs_first_at;
 /* Rev15 channel0 queue lifecycle. Under existing acpm_lock only. */
 static uint64_t p150_answers,p150_mismatch,p150_arrivals,p150_retry_ok,p150_retry_fail,p150_full,p150_stale_drained;
+static uint32_t p1537_arrival_seq,p1537_arrival_rear,p1537_arrival_front,p1537_arrival_next,p1537_arrival_found,p1537_arrival_head;
 static uint32_t p150_first_queue[5],p150_first_attempt,p150_first_screen,p150_first_consumed;
 static uint32_t p150_first_outcome,p150_first_reply[4];
 static uint64_t p150_first_elapsed;
@@ -355,7 +356,10 @@ static void p150_retire_answer(struct channel *c,uint32_t id,uint32_t front){
     swr(c->out_rear,front);
     __builtin_arm_dsb(15);
     wr(mbox,MBOX_INTCR1,1u<<id);
-    if(id==HAKIOS_ACPM_CH_DVFS && srd(c->out_front)!=front)p150_arrivals++;
+    if(id==HAKIOS_ACPM_CH_DVFS){
+        uint32_t next=srd(c->out_front);
+        if(next!=front){p150_arrivals++;p1537_arrival_next=next;}
+    }
 }
 static void p150_timeout_context(struct channel *c,uint32_t attempt,uint32_t next){
     if(p149_dvfs_timeouts!=1)return;
@@ -398,7 +402,13 @@ take_answer(struct channel *c, uint32_t id, uint32_t seq, uint32_t cmd[4])
             if(id==HAKIOS_ACPM_CH_DVFS)p150_answers++;
 		}else if(id==HAKIOS_ACPM_CH_DVFS)p150_mismatch++;
 	}
+    uint64_t arrivals=p150_arrivals;
     p150_retire_answer(c,id,front);
+    if(id==HAKIOS_ACPM_CH_DVFS && arrivals!=p150_arrivals){
+        p1537_arrival_seq=seq;p1537_arrival_rear=rear;p1537_arrival_front=front;
+        p1537_arrival_found=found;p1537_arrival_head=UINT32_MAX;
+        if(p1537_arrival_next<c->len){__builtin_arm_dsb(15);p1537_arrival_head=(srd(c->out_base+front*c->elem)&SEQ_MASK)>>SEQ_SHIFT;}
+    }
 	return found;
 }
 
@@ -941,6 +951,18 @@ static int p150_transport_stats(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p150_transport_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p150_transport_stats,"A","DVFS snapshot retirement, timeout queue and final request outcome; no write authority");
+
+static int p1537_acpm_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&acpm_lock))return EBUSY;
+    struct channel *c=&channels[HAKIOS_ACPM_CH_DVFS];
+    bool valid=c->usable && !c->buffer;
+    uint32_t f=valid?srd(c->out_front):UINT32_MAX,r=valid?srd(c->out_rear):UINT32_MAX;
+    char out[320];snprintf(out,sizeof(out),"version=1 arrivals=%llu seq=%u rear=%u front=%u next=%u found=%u head_seq=%u live_front=%u live_rear=%u len=%u valid=%u scope=observed_not_retired",
+        (unsigned long long)p150_arrivals,p1537_arrival_seq,p1537_arrival_rear,p1537_arrival_front,p1537_arrival_next,p1537_arrival_found,p1537_arrival_head,f,r,c->len,(unsigned)valid);
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_acpm_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_acpm_stats,"A","Latest publication race snapshot; no drain or write authority");
 
 /* Rev14.8 Stage0: build the exact FVP candidate from the loader's
  * validated ECT MINLOCK and two matching FVMAP snapshots. No channel1

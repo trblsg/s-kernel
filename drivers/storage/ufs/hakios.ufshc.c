@@ -1524,10 +1524,7 @@ static void p1522_irq_mask(void){
     gic_v3_spi_mask(P1522_UFS_INTID);
     hc_write(UFSHC_IE,0);
 }
-static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    int v=(int)__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
-    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
-    if(e || !req->newptr)return e;
+static int p1522_irq_apply(int v){
     if(v!=0 && v!=50 && v!=100 && v!=250)return EINVAL;
     /* Slot zero control commands do not contribute to hc_in_flight. */
     if(!lck_mtx_try_lock(&hc_ctl_lock))return EBUSY;
@@ -1559,6 +1556,15 @@ static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         gic_v3_spi_unmask(P1522_UFS_INTID);
     }
     lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return 0;
+}
+/* Called before the first eligible native read, never under a UFS data lock. */
+int hakios_p1537_irq_boot(void);
+int hakios_p1537_irq_boot(void){return p1522_irq_apply(100);}
+static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=(int)__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    return p1522_irq_apply(v);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_irq,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_irq_ctl,"I","S9 isolated hybrid IRQ spin 50/100/250us or zero polling");
 /*
