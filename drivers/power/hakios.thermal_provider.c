@@ -410,7 +410,7 @@ static int p15371_poster_ctl SYSCTL_HANDLER_ARGS {
     if(!__atomic_compare_exchange_n(&p15371_poster_until,&until,now+span,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
     return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_poster,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p15371_poster_ctl,"I","Scoped poster render-pipeline reuse lease, 120/300s; zero cancels");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_poster,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_poster_ctl,"I","Scoped poster render-pipeline reuse lease, 120/300s; zero cancels");
 static int p1532_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1532;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_revision,"I","Rev15.2.12 scan history and boot witnesses");
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}

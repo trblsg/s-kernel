@@ -40,7 +40,7 @@ static int p1537_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     lck_mtx_unlock(&mali_job_lock);
     g3d_lab_monitor_start();return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1537_gpu_ctl,"I","One awake quiet gate, 60/120s deadline, restores P9 mode2");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_ctl,"I","One awake quiet gate, 60/120s deadline, restores P9 mode2");
 static int p1537_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
@@ -50,7 +50,7 @@ static int p1537_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
         g3d_lab_gate,p9_auto_gpu,domain,(unsigned)p1272_mmio_ok(),g3d_lab_fault,(unsigned)p1537_gpu_ready_locked(mach_absolute_time()));
     lck_mtx_unlock(&mali_job_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1537_gpu_stats,"A","Exact job wake and verified restoration, not optical evidence");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_stats,"A","Exact job wake and verified restoration, not optical evidence");
 static void
 g3d_lab_mon(__unused void *arg, __unused wait_result_t why)
 {

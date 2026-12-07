@@ -1,6 +1,8 @@
 // Compile the actual patched eligibility and two-stream comparison logic.
 const fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
 const v=fs.readFileSync(path.join(process.argv[2],'bsd/miscfs/apfs/apfs_vnops.c'),'utf8').replace(/\r\n/g,'\n');
+for(const name of ['p1534_apfs_lease','p15371_apfs_lease'])
+ assert(v.includes('SYSCTL_PROC(_kern_hakios,OID_AUTO,'+name+',CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL'),name+' generated XNU USB ABI');
 function cut(a,b){const i=v.indexOf(a),j=v.indexOf(b,i+1);assert(i>=0&&j>i,a);return v.slice(i,j);}
 const pre=String.raw`
 #include <assert.h>

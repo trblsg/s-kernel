@@ -12,4 +12,23 @@ assert(w.indexOf('ops->heard(heard_one, NULL);')<w.indexOf('p15371_published_sca
 assert(ap.includes('!asked->name_count && !asked->flags')&&ap.includes('what->frequency_count==asked->channel_count'));
 assert(u.includes('p15371_irq_begin=mach_absolute_time();hakios_p15371_irq_sample(p15371_irq_a)')&&u.includes('hakios_p15371_irq_sample(p15371_irq_z);p15371_irq_end=mach_absolute_time()'));
 assert(h.includes('out[1]=p152_us(os_atomic_load(&p152_spin_ticks,relaxed))'));
-console.log('PASS P15371 independent roots, exact scoped pipeline cache, latest-only scan replay, boot IRQ bracket');
+// USB shell kernel_sysctlbyname requires CTLFLAG_KERN; symbol existence alone is insufficient.
+const floor=r('drivers/power/exynos/hakios.p1533_floor.h'),gpu=r('drivers/gpu/mali/hakios.mali_lab.h'),thermal=r('drivers/power/hakios.thermal_provider.c'),lease=r('xnu/p1534-apfs-lease.mjs'),acpm=r('drivers/soc/exynos/hakios.exynos_acpm.c');
+const hostNodes=[
+ [u,'p1537_irq_boot_stats','RD','STRING'],[u,'p15371_irq_boot_window','RD','STRING'],
+ [floor,'p1537_adaptive','RW','INT'],[floor,'p1537_adaptive_stats','RD','STRING'],
+ [gpu,'p1537_gpu','RW','INT'],[gpu,'p1537_gpu_stats','RD','STRING'],
+ [thermal,'p15371_poster','RW','INT'],[thermal,'p15371_revision','RD','INT'],
+ [lease,'p1534_apfs_lease','RW','INT'],[lease,'p1534_apfs_lease_stats','RD','STRING'],
+ [a,'p15371_apfs_lease','RW','INT'],[a,'p15371_apfs_stats','RD','STRING'],
+ [a,'p15371_apfs_qual2','RD','STRING'],[a,'p15371_apfs_qual3','RD','STRING'],
+ [w,'p15371_wifi_reuse','RW','INT'],[w,'p15371_wifi_stats','RD','STRING'],
+ [acpm,'p1537_acpm_stats','RD','STRING'],[h,'p1522_ufs_irq','RW','INT']
+];
+for(const [src,name,access,type] of hostNodes)
+ assert(src.includes('SYSCTL_PROC(_kern_hakios,OID_AUTO,'+name+',CTLTYPE_'+type+'|CTLFLAG_'+access+'|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL'),name+' USB ABI');
+for(const name of ['p1534_flush_pending','p1534_flush_done','p1536_write_claim','p1536_write_finish']){
+ const line=floor.split('\n').find(l=>l.includes('SYSCTL_PROC(_kern_hakios,OID_AUTO,'+name+','));
+ assert(line && !line.includes('CTLFLAG_KERN'),name+' must remain worker-only');
+}
+console.log('PASS P15371 independent roots, exact scoped pipeline cache, latest-only scan replay, boot IRQ bracket and USB ABI');

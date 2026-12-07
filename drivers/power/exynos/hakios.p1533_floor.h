@@ -405,7 +405,7 @@ static int p1537_adaptive_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     __atomic_store_n(&p1537_active,1,__ATOMIC_RELEASE);
     lck_mtx_unlock(&p1277_auto_lock);return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1537_adaptive_ctl,"I","One explicit 60/120s host-paced 949 window, max six short pulses");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_adaptive_ctl,"I","One explicit 60/120s host-paced 949 window, max six short pulses");
 static int p1537_adaptive_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
@@ -416,5 +416,5 @@ static int p1537_adaptive_stats(__unused struct sysctl_oid *o,__unused void *a,_
         p1537_used,(unsigned)p1537_is_active(),(unsigned long long)(rem/1000000u),p1534_attempts[1],(unsigned long long)(ns/1000u));
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1537_adaptive_stats,"A","Adaptive window budget and accumulated ACK residency");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_adaptive_stats,"A","Adaptive window budget and accumulated ACK residency");
 #endif

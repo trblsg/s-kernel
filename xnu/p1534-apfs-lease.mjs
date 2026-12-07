@@ -5,7 +5,13 @@ import assert from 'node:assert/strict';
 const file=path.join(process.argv[2]||'.','bsd/miscfs/apfs/apfs_vnops.c');
 let s=fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n');
 if(s.includes('p1534_apfs_lease_sysctl')){
-    assert(s.includes('p1534_apfs_live()')&&s.includes('p1534_apfs_slots'));console.log('P1534 APFS lease already applied');process.exit(0);
+    assert(s.includes('p1534_apfs_live()')&&s.includes('p1534_apfs_slots'));
+    // Upgrade cached/pre-existing overlay too; only the host-facing lease.
+    const old='SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_apfs_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL';
+    const fixed=old.replace('CTLFLAG_LOCKED,NULL','CTLFLAG_LOCKED|CTLFLAG_KERN,NULL');
+    if(s.includes(old)){assert.equal(s.split(old).length,2);s=s.replace(old,fixed);fs.writeFileSync(file,s);}
+    assert.equal(s.split(fixed).length,2);
+    console.log('P1534 APFS lease already applied (USB ABI checked)');process.exit(0);
 }
 function rep(a,b){assert.equal(s.split(a).length,2,a.slice(0,100));s=s.replace(a,b);}
 rep('static unsigned p1529_probe_trial; /* 0 ordinary, 1 stock, 2 candidate */',`static unsigned p1529_probe_trial; /* 0 ordinary, 1 stock, 2 candidate */
@@ -38,7 +44,7 @@ static int p1534_apfs_lease_sysctl(__unused struct sysctl_oid *o,__unused void *
     __atomic_store_n(&p1525_probe_thread,NULL,__ATOMIC_RELEASE);
     return 0;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_apfs_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1534_apfs_lease_sysctl,"I","120/300s fixed-root mode3 lease; qualify both on current boot");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_apfs_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1534_apfs_lease_sysctl,"I","120/300s fixed-root mode3 lease; qualify both on current boot");
 static int p1534_apfs_lease_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     uint64_t until=os_atomic_load(&p1534_apfs_deadline,acquire),now=mach_absolute_time(),ns=0;
     unsigned mode=os_atomic_load(&p1523_apfs_cursor_opt,acquire),slots=os_atomic_load(&p1534_apfs_slots,acquire);
