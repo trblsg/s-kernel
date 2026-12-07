@@ -374,11 +374,16 @@ static void p1273Unsupported(unsigned selector,bool baselinePrint,NSString *mess
 /* Rev14.1: scoped CPU/wall measurements, no fake pipeline success.
  * The drawable pilot is off by default; never wait in commit/present/fence paths. */
 static bool p141_target();
+static bool p15371_poster_target(){
+ static const bool eligible=[](){const char *n=getprogname();return n && (!strcmp(n,"PosterBoard") || !strcmp(n,"CollectionsPoster"));}();
+ return eligible;
+}
+static bool p15371_cost_target(){return p141_target() || p15371_poster_target();}
 struct P141Cost {std::atomic<uint64_t> n{0},wall{0},cpu{0},cpuValid{0};};
 static P141Cost p141_cost[4]; /* library, function, pipeline, submit */
 struct P141Scope {
  unsigned stage;uint64_t began;uint32_t cpu;
- explicit P141Scope(unsigned s):stage(s),began(0),cpu(0){if(p141_target()){began=nowUs();cpu=threadCpuUs();}}
+ explicit P141Scope(unsigned s):stage(s),began(0),cpu(0){if(p15371_cost_target()){began=nowUs();cpu=threadCpuUs();}}
  ~P141Scope(){if(!began)return;uint32_t end=threadCpuUs();auto &c=p141_cost[stage];c.n++;c.wall+=nowUs()-began;
   if(cpu && end>=cpu){c.cpu+=end-cpu;c.cpuValid++;}}
 };
@@ -392,8 +397,9 @@ static bool p141_target(){
 static int p141_read_int(const char *key){
  int v=0;size_t n=sizeof(v);return sysctlbyname(key,&v,&n,NULL,0)==0 && n==sizeof(v)?v:0;
 }
+static std::atomic<uint64_t> p15371_cache_hits{0},p15371_cache_misses{0},p15371_cache_bypass{0},p15371_cache_stored{0};
 static void p141_report(){
- if(!p141_target())return;
+ if(!p15371_cost_target())return;
  uint64_t now=nowUs(),next=p141_nextReport.load(std::memory_order_relaxed);
  if(now<next || !p141_nextReport.compare_exchange_strong(next,now+5000000))return;
  for(unsigned s=0;s<4;s++){
@@ -402,6 +408,7 @@ static void p141_report(){
     getpid(),getprogname(),(unsigned long long)mach_absolute_time(),s,(unsigned long long)c.n.load(),
     (unsigned long long)c.wall.load(),(unsigned long long)c.cpu.load(),(unsigned long long)c.cpuValid.load());
  }
+ if(p15371_poster_target())NBSAY(@"p15371-metal: pid=%d proc=%s ticks=%llu hits=%llu misses=%llu bypass=%llu stored=%llu scope=exact_live_function_pipeline",getpid(),getprogname(),(unsigned long long)mach_absolute_time(),(unsigned long long)p15371_cache_hits.load(),(unsigned long long)p15371_cache_misses.load(),(unsigned long long)p15371_cache_bypass.load(),(unsigned long long)p15371_cache_stored.load());
  NmbShaderCacheStats cache={};bool ok=gDevice && nmb_device_shader_cache_stats(gDevice,&cache);
  NBSAY(@"p127141-metal-producer: pid=%d proc=%s ticks=%llu drawables=%llu waits=%llu wait_us=%llu library_refused=%llu cache_valid=%u hits=%llu misses=%llu driver_hits=%llu driver_misses=%llu",
     getpid(),getprogname(),(unsigned long long)mach_absolute_time(),(unsigned long long)p141_drawables.load(),
@@ -1080,9 +1087,10 @@ static std::string quartzCoreCallers();
 @end
 @interface NBRenderPipeline : NBObject
 @property(nonatomic) NmbRenderPipeline *handle;
+@property(nonatomic,strong) NBRenderPipeline *p15371_owner; /* private immutable backing, never a caller's wrapper */
 @end
 @implementation NBRenderPipeline
-- (void)dealloc {nmb_render_pipeline_release(_handle);}
+- (void)dealloc {if(!_p15371_owner)nmb_render_pipeline_release(_handle);}
 // The threadgroup size a tile dispatch of this pipeline could use: the device's limit (no tile shaders are offered).
 - (NSUInteger)maxTotalThreadsPerThreadgroup {
  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))return 0;
@@ -2169,6 +2177,52 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NmbRenderPipelineDes
  return true;
 }
 
+/* Scope: the exact bridge descriptor and retained live NBFunction objects,
+ * same device, no archive/option/reflection requests. The private owner
+ * keeps one immutable native state alive; each API call gets a fresh wrapper.
+ * Eight entries, no eviction while enabled; release on next call after close.
+ * No lock held across compilation or caller callbacks. */
+struct P15371RenderEntry {
+ NmbRenderPipelineDescriptor key{};
+ __strong NBFunction *vertex=nil;
+ __strong NBFunction *fragment=nil;
+ __strong NBRenderPipeline *owner=nil;
+ NmbDevice *device=nullptr;
+};
+static std::mutex p15371_render_lock;
+static P15371RenderEntry p15371_render_entries[8];
+static std::atomic<unsigned> p15371_render_live{0};
+static bool p15371_same_render(const NmbRenderPipelineDescriptor &a,const NmbRenderPipelineDescriptor &b){
+ return a.vertex==b.vertex && a.fragment==b.fragment &&
+   a.depth_format==b.depth_format && a.stencil_format==b.stencil_format && a.samples==b.samples &&
+   a.topology==b.topology && a.rasterization==b.rasterization && a.vertex_inputs==b.vertex_inputs &&
+   !memcmp(a.colors,b.colors,sizeof(a.colors)) && !memcmp(a.attributes,b.attributes,sizeof(a.attributes)) &&
+   !memcmp(a.layouts,b.layouts,sizeof(a.layouts));
+}
+static NBRenderPipeline *p15371_alias(NBRenderPipeline *owner){
+ NBRenderPipeline *state=[NBRenderPipeline new];state.p15371_owner=owner;state.handle=owner.handle;return state;
+}
+static NBRenderPipeline *p15371_find_render(const NmbRenderPipelineDescriptor &p,NBFunction *v,NBFunction *f){
+ std::lock_guard<std::mutex> lock(p15371_render_lock);
+ for(auto &entry:p15371_render_entries)if(entry.owner && entry.device==gDevice && entry.vertex==v && entry.fragment==f && p15371_same_render(entry.key,p))return entry.owner;
+ return nil;
+}
+static NBRenderPipeline *p15371_store_render(const NmbRenderPipelineDescriptor &p,NBFunction *v,NBFunction *f,NBRenderPipeline *owner){
+ std::lock_guard<std::mutex> lock(p15371_render_lock);
+ for(auto &entry:p15371_render_entries)if(entry.owner && entry.device==gDevice && entry.vertex==v && entry.fragment==f && p15371_same_render(entry.key,p))return entry.owner;
+ for(auto &entry:p15371_render_entries)if(!entry.owner){
+  entry.key=p;entry.vertex=v;entry.fragment=f;entry.device=gDevice;entry.owner=owner;p15371_render_live++;p15371_cache_stored++;return owner;
+ }
+ return nil;
+}
+static void p15371_clear_render(){
+ // Keep references outside the lock until it is released.
+ P15371RenderEntry retired[8];
+ {std::lock_guard<std::mutex> lock(p15371_render_lock);
+  for(unsigned i=0;i<8;i++){retired[i]=p15371_render_entries[i];p15371_render_entries[i]=P15371RenderEntry{};}
+  p15371_render_live=0;
+ }
+}
 // ---- heaps ----
 // Metal heaps over the runtime's: an automatic heap places each resource, a placement heap takes an offset. Resources made from one keep it
 // alive (their `heap`); a heap's resources share its storage mode, CPU cache mode and (here) hazard tracking mode.
@@ -2623,11 +2677,30 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  std::vector<NmbBinaryArchive *> archives;
  if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
- P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
- NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);delete p;gTimePipeline.add(pipelineBegan);
+ P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
+ bool poster=p15371_poster_target(),enabled=poster && p141_read_int("kern.hakios.p15371_poster")==1;
+ if(poster && !enabled && p15371_render_live.load())p15371_clear_render();
+ bool eligible=enabled && !options && !reflection && archives.empty();
+ NBFunction *vertex=(NBFunction *)d.vertexFunction,*fragment=(NBFunction *)d.fragmentFunction;
+ if(eligible){
+  NBRenderPipeline *owner=p15371_find_render(*p,vertex,fragment);
+  if(owner){
+   delete p;uint64_t hits=p15371_cache_hits.fetch_add(1)+1;gTimePipeline.add(pipelineBegan);
+   if(hits<=4)NBSAY(@"p15371-metal-hit: pid=%d proc=%s ticks=%llu hits=%llu avoided_compile=1 scope=exact_live_function_pipeline",getpid(),getprogname(),(unsigned long long)mach_absolute_time(),(unsigned long long)hits);
+   if(error)*error=nil;return (id<MTLRenderPipelineState>)p15371_alias(owner);
+  }
+  p15371_cache_misses++;
+ }else if(poster)p15371_cache_bypass++;
+ const NBCost costBegan=NBCost::now();
+ NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);gTimePipeline.add(pipelineBegan);
  journalRenderPipeline(d,pipelineBegan,handle?nullptr:nmb_last_error(),gJournalPath.empty()?std::string():NBCost::now().since(costBegan));
- if(!handle)return failWith<id<MTLRenderPipelineState>>(error,@"render pipeline",nil);
- NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLRenderPipelineState>)state;
+ if(!handle){delete p;return failWith<id<MTLRenderPipelineState>>(error,@"render pipeline",nil);}
+ NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;gPipelines++;
+ if(eligible && p141_read_int("kern.hakios.p15371_poster")==1){
+  NBRenderPipeline *owner=p15371_store_render(*p,vertex,fragment,state);
+  if(owner)state=p15371_alias(owner);
+ }
+ delete p;if(error)*error=nil;return (id<MTLRenderPipelineState>)state;
 }
 // The asynchronous forms make the pipeline on the caller's thread and call the handler before returning, as the library's
 // newFunctionWithName:constantValues:completionHandler: does (RenderBox's pipeline loader, Core Image's bilateral solver).

@@ -393,6 +393,24 @@ static int p1536_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1536_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1536_revision,"I","Rev15.2.16 fixed scratch write and guarded longer floor");
 static int p1537_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1537;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_revision,"I","Rev15.2.17 independent bounded idle candidates");
+static int p15371_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=15371;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_revision,"I","Rev15.2.17.1 scoped workload and independent roots");
+static uint64_t p15371_poster_until;
+static int p15371_poster_ctl SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1,arg2)
+    uint64_t now=mach_absolute_time(),until=__atomic_load_n(&p15371_poster_until,__ATOMIC_ACQUIRE);
+    int v=until>now?1:0;
+    int e=sysctl_handle_int(oidp,&v,0,req);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=120 && v!=300)return EINVAL;
+    if(!v){__atomic_store_n(&p15371_poster_until,0,__ATOMIC_RELEASE);return 0;}
+    if(!hakios_p12714_enabled())return ENOTSUP;
+    if(until>now)return EBUSY;
+    uint64_t span=0;nanoseconds_to_absolutetime((uint64_t)v*NSEC_PER_SEC,&span);
+    if(!__atomic_compare_exchange_n(&p15371_poster_until,&until,now+span,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
+    return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_poster,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p15371_poster_ctl,"I","Scoped poster render-pipeline reuse lease, 120/300s; zero cancels");
 static int p1532_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1532;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1532_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1532_revision,"I","Rev15.2.12 scan history and boot witnesses");
 static int p1527_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1527;return SYSCTL_OUT(req,&v,sizeof(v));}

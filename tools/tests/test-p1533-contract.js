@@ -11,9 +11,9 @@ for(const k of ['hakios_p1533_boot_banks[6][8]','p1533_boot_add','&~7u','__atomi
 for(const k of ['PE_parse_boot_argn("b33"','6*span','P33_BIN(5)','p1533_revision','conflict_ticks='])assert(h.includes(k),k);
 for(const k of ['p1533_scan_block[i]++','block_unlinked','block_age','p1533_wifi_effective','r.effective_freq[j]'])assert(w.includes(k),k);
 const ask=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(_kern_hakios)'));
-assert.equal((ask.match(/return 0;/g)||[]).length,1);
+assert.equal((ask.match(/return 0;/g)||[]).length,2);
 assert(ask.includes('asked_scan_what = *what')&&!ask.includes('HAKIOS_STA_SCAN_DONE'));
 const pred=c.match(/^static bool p1533_busy\(void\)\{[^\n]+\}$/m);
 assert(pred && r('tools/tests/test_s9_p1277_idle.c').includes(pred[0]),'portable owner must model exact P1533 busy predicate');
 assert(r('tools/tests/test-p1531-ticket-fixture.js').includes('pre+c.slice(p,q)'), 'ticket fixture must extract actual P1533 busy predicate');
-console.log('PASS P1533 quiet floor and restore gates, native reservations, bounded boot eviction, no scan suppression, fixture dependencies');
+console.log('PASS P1533 quiet floor and restore gates, native reservations, bounded boot eviction, scan history authority remains separate, fixture dependencies');

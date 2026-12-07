@@ -419,11 +419,15 @@ hakios_p124_ufs_safe(void)
 extern int hakios_p1537_irq_boot(void);
 static unsigned p1537_irq_requested,p1537_irq_boot_state;
 static int p1537_irq_boot_error;
+extern void hakios_p15371_irq_sample(uint64_t out[4]);
+static uint64_t p15371_irq_begin,p15371_irq_end,p15371_irq_a[4],p15371_irq_z[4];
 static void p1537_irq_try_boot(void){
     if(!p1537_irq_requested || __atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE) || !hakios_p124_ufs_safe())return;
     unsigned expected=0;
     if(!__atomic_compare_exchange_n(&p1537_irq_boot_state,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    p15371_irq_begin=mach_absolute_time();hakios_p15371_irq_sample(p15371_irq_a);
     p1537_irq_boot_error=hakios_p1537_irq_boot();
+    hakios_p15371_irq_sample(p15371_irq_z);p15371_irq_end=mach_absolute_time();
     __atomic_store_n(&p1537_irq_boot_state,p1537_irq_boot_error?3u:2u,__ATOMIC_RELEASE);
 }
 static int p1537_irq_boot_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -433,6 +437,21 @@ static int p1537_irq_boot_stats(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_irq_boot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1537_irq_boot_stats,"A","Opt-in early native IRQ100 attempt after verified handoff");
+static int p15371_irq_boot_window(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned s=__atomic_load_n(&p1537_irq_boot_state,__ATOMIC_ACQUIRE);
+    uint64_t begin=0,end=0,aa[4]={0},zz[4]={0};
+    if(s>=2){
+        absolutetime_to_nanoseconds(p15371_irq_begin,&begin);absolutetime_to_nanoseconds(p15371_irq_end,&end);
+        memcpy(aa,p15371_irq_a,sizeof(aa));memcpy(zz,p15371_irq_z,sizeof(zz));
+    }
+    char out[384];snprintf(out,sizeof(out),"version=1 state=%u begin_us=%llu end_us=%llu waits_a=%llu waits_z=%llu spin_a_us=%llu spin_z_us=%llu sleep_a_us=%llu sleep_z_us=%llu timeouts_a=%llu timeouts_z=%llu scope=cumulative_bracket_not_cpu",
+        s,(unsigned long long)(begin/1000u),(unsigned long long)(end/1000u),
+        (unsigned long long)aa[0],(unsigned long long)zz[0],(unsigned long long)aa[1],(unsigned long long)zz[1],
+        (unsigned long long)aa[2],(unsigned long long)zz[2],(unsigned long long)aa[3],(unsigned long long)zz[3]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_irq_boot_window,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p15371_irq_boot_window,"A","Boot IRQ activation bracket and cumulative wait counters");
 bool hakios_p124_ufs_busy(void);
 bool hakios_p124_ufs_busy(void) { return ufs_write_busy || __atomic_load_n(&p124_native_inflight,__ATOMIC_ACQUIRE)!=0; }
 unsigned hakios_p12712_ufs_state(void);

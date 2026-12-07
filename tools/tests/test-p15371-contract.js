@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const a=r('xnu/p15371-apfs-roots.mjs'),m=r('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),w=r('drivers/wifi/hakios.sta.c'),ap=r('drivers/wifi/hakios.apple80211.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),h=r('drivers/storage/ufs/hakios.ufshc.c');
+for(const k of ['an_p15371_slot','p15371_independent','/System/Library','/usr/lib','p15371_apfs_qual2','p15371_apfs_qual3','p15371_root_hits','slots&(1u<<an->an_p15371_slot)','else if(slots!=3)'])assert(a.includes(k),k);
+assert(r('xnu/fork.sh').includes('p15371-apfs-roots.mjs'));
+assert(r('drivers/usb/hakios.dwc3.c').includes('i>=-6')&&r('drivers/usb/hakios.dwc3.c').includes('p15371_apfs_qual3'));
+for(const k of ['p15371_cost_target','p15371_poster_target','p15371_render_entries[8]','entry.vertex==v && entry.fragment==f','a.vertex==b.vertex && a.fragment==b.fragment','memcmp(a.colors,b.colors','memcmp(a.attributes,b.attributes','memcmp(a.layouts,b.layouts','enabled && !options && !reflection && archives.empty()','state.p15371_owner=owner','if(!_p15371_owner)nmb_render_pipeline_release','p15371_cache_hits.fetch_add(1)+1'])assert(m.includes(k),k);
+assert(m.includes('static void p141_watchDrawables(){\n if(!p141_target())return;'));
+assert(m.indexOf('p15371_cache_hits.fetch_add(1)+1;gTimePipeline.add')<m.lastIndexOf('nmb_render_pipeline_new_with_options(gDevice,p,&creation)'));
+for(const k of ['p15371_published_serial!=p1532_serial','p15371_published_epoch!=p1531_scan_epoch','ns>3ULL*NSEC_PER_SEC','heard[i].age_ms>5000u-age','heard[i].age_ms+=age','p15371_published_serial=0; /* exactly one replay per real scan */','key.n==p1533_effective_n','memcmp(key.freq,p1533_effective_freq','p15371_pending_saved++','p15371_replay_cancelled++','if(emit)hakios_apple80211_event(HAKIOS_STA_SCAN_DONE,0)'])assert(w.includes(k),k);
+assert(w.indexOf('ops->heard(heard_one, NULL);')<w.indexOf('p15371_published_scan=scan;'));
+assert(ap.includes('!asked->name_count && !asked->flags')&&ap.includes('what->frequency_count==asked->channel_count'));
+assert(u.includes('p15371_irq_begin=mach_absolute_time();hakios_p15371_irq_sample(p15371_irq_a)')&&u.includes('hakios_p15371_irq_sample(p15371_irq_z);p15371_irq_end=mach_absolute_time()'));
+assert(h.includes('out[1]=p152_us(os_atomic_load(&p152_spin_ticks,relaxed))'));
+console.log('PASS P15371 independent roots, exact scoped pipeline cache, latest-only scan replay, boot IRQ bracket');

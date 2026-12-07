@@ -20,10 +20,10 @@ typedef void *thread_t,*vnode_t,*vfs_context_t;
 typedef uintptr_t user_addr_t;
 typedef long user_ssize_t;
 struct apfs_mount {unsigned am_mp;struct {struct {uint64_t root;} tree;uint64_t integrity_meta_oid;} am_vol;struct {uint64_t xid;} am_nx;};
-struct apfs_node {vnode_t an_vp;uint64_t an_p1529_gen,an_p1529_root,an_p1529_xid,an_p1529_integrity;};
+struct apfs_node {vnode_t an_vp;uint64_t an_p1529_gen,an_p1529_root,an_p1529_xid,an_p1529_integrity;unsigned an_p15371_slot;};
 static unsigned p1523_apfs_cursor_opt,p1529_probe_trial;
 static uint64_t p1525_policy_gen,p1534_apfs_deadline;
-static unsigned p1534_apfs_slots;
+static unsigned p1534_apfs_slots,p15371_independent;
 static uint64_t time_now;
 static uint64_t mach_absolute_time(void){return time_now;}
 static thread_t p1525_probe_thread,thread;
@@ -69,7 +69,11 @@ int main(void){
     am.am_vol.integrity_meta_oid++;assert(!p1523_apfs_eligible(&am,&an));am.am_vol.integrity_meta_oid--;
     p1534_apfs_deadline=100;time_now=99;p1534_apfs_slots=1;
     assert(!p1523_apfs_eligible(&am,&an));p1534_apfs_slots=3;assert(p1523_apfs_eligible(&am,&an));
-    time_now=100;assert(!p1523_apfs_eligible(&am,&an));
+    p15371_independent=1;an.an_p15371_slot=2;p1534_apfs_slots=4;
+    assert(p1523_apfs_eligible(&am,&an));p1534_apfs_slots=1;assert(!p1523_apfs_eligible(&am,&an));
+    p1534_apfs_slots=4;an.an_p15371_slot=4;assert(!p1523_apfs_eligible(&am,&an));
+    an.an_p15371_slot=2;p1525_policy_gen++;assert(!p1523_apfs_eligible(&am,&an));p1525_policy_gen--;
+    time_now=100;assert(!p1523_apfs_eligible(&am,&an));p15371_independent=0;
     thread=&a;p1529_probe_trial=2;assert(!p1523_apfs_eligible(&am,&an));
     p1534_apfs_deadline=0;p1534_apfs_slots=0;thread=&b;p1529_probe_trial=0;
     p1523_apfs_cursor_opt=0;assert(!p1523_apfs_eligible(&am,&an));

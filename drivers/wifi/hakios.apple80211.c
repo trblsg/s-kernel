@@ -584,7 +584,16 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 		lck_mtx_lock(&apple80211_lock);
 		result_next = 0;
 		lck_mtx_unlock(&apple80211_lock);
-		error = hakios_sta_ask_scan(what);
+		/* Only a plain explicit passive wildcard request may participate.
+         * Preserve the old path for every ignored Apple80211 option. */
+        extern int hakios_sta_ask_scan_strict(const struct hakios_sta_scan *,bool);
+        bool wildcard_bssid=true;
+        for(unsigned i=0;i<sizeof(asked->bssid);i++)if(asked->bssid[i])wildcard_bssid=false;
+        bool strict=asked->scan_type==2 && !asked->ssid_length && !asked->name_count && !asked->flags &&
+            !asked->short_ssid && !asked->bss_type && !asked->phy_mode && !asked->rest_ms && wildcard_bssid &&
+            asked->channel_count>0 && asked->channel_count<=64 && !unknown &&
+            what->frequency_count==asked->channel_count;
+        error = hakios_sta_ask_scan_strict(what,strict);
 	}
 out:
 	if (asked != NULL) {

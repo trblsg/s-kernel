@@ -65,7 +65,12 @@ static bool p1532_backend_seen;
 static uint16_t p1533_effective_freq[64];static unsigned p1533_effective_n;
 static uint64_t p1533_link_requests[2],p1533_link_off_requests[2],p1533_link_off_started[2],p1533_scan_block[7];
 static uint64_t p1533_off_match,p1533_off_no_match;
-static void p1531_scan_invalidate(unsigned reason){p1531_scan_last_valid=false;p1531_scan_epoch++;if(reason<6)p1532_scan_invalid[reason]++;}
+/* Reuse only the exact latest fully published BSS list. All fields under sta_lock. */
+static uint64_t p15371_wifi_until,p15371_published_at,p15371_published_epoch,p15371_published_serial;
+static uint64_t p15371_reused,p15371_replay_cancelled,p15371_pending_same,p15371_pending_saved,p15371_strict_requests,p15371_strict_real,p15371_reuse_age_ms;
+static bool p15371_asked_strict;
+static struct hakios_sta_scan p15371_published_scan;
+static void p1531_scan_invalidate(unsigned reason){p15371_published_serial=0;p1531_scan_last_valid=false;p1531_scan_epoch++;if(reason<6)p1532_scan_invalid[reason]++;}
 static unsigned p143_country;
 static uint64_t p143_country_until;
 void hakios_p143_country_publish(unsigned country);
@@ -153,6 +158,26 @@ heard_one(const struct hakios_sta_bss *bss, __unused void *context)
 	}
 }
 
+/* No cached completion for another request, older history row, lost
+ * link, stale country, incomplete/truncated list or a second replay.
+ * Backend frequency proof must match the full explicit request. */
+static bool p15371_reuse_locked(uint64_t now){
+    if(!p15371_wifi_until || now>=p15371_wifi_until || !p15371_asked_strict ||
+       !sta_ops || !sta_on || !sta_linked || asked_power || asked_leave || asked_join ||
+       !p143_country || now>=p143_country_until || hakios_display_requested_on()!=0 ||
+       !p15371_published_serial || p15371_published_serial!=p1532_serial ||
+       p15371_published_epoch!=p1531_scan_epoch || now<p15371_published_at ||
+       !heard_count || heard_count>=HEARD_MOST ||
+       memcmp(&asked_scan_what,&p15371_published_scan,sizeof(asked_scan_what)))return false;
+    uint64_t ns=0;absolutetime_to_nanoseconds(now-p15371_published_at,&ns);
+    if(ns>3ULL*NSEC_PER_SEC)return false;
+    unsigned age=(unsigned)((ns+NSEC_PER_MSEC-1)/NSEC_PER_MSEC);
+    for(unsigned i=0;i<heard_count;i++)if(heard[i].age_ms>5000u-age)return false;
+    for(unsigned i=0;i<heard_count;i++)heard[i].age_ms+=age;
+    p15371_published_serial=0; /* exactly one replay per real scan */
+    p15371_reuse_age_ms=age;
+    return true;
+}
 static void
 sta_runs(__unused void *parameter, __unused wait_result_t result)
 {
@@ -162,6 +187,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 	for (;;) {
 		const struct hakios_sta_ops *ops;
 		bool power = false, power_on = false, leave = false, do_join = false, do_scan = false, do_quality = false;
+        bool reuse=false,strict=false;
 		int error = 0;
         uint64_t scan_epoch=0;
 
@@ -195,8 +221,12 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			/* (before a scan: Darwin asks for those one after the other for as long as it likes) */
 			do_quality = true;
 			quality_after(QUALITY_EVERY_S);
-		} else {
+		} else if(p15371_reuse_locked(mach_absolute_time())){
+            reuse=true;scan=asked_scan_what;scan_epoch=p1531_scan_epoch;asked_scan=false;p15371_asked_strict=false;
+        } else {
 			do_scan = true;
+            strict=p15371_asked_strict;p15371_asked_strict=false;p15371_published_serial=0;
+            if(strict)p15371_strict_real++;
 			p1530_scan_started++;p1532_scan_inflight=1;p1532_backend_seen=false;
 			if(hakios_display_requested_on()==0){p1530_scan_off++;p1533_link_off_started[sta_linked?1:0]++;}
 			scan = asked_scan_what;scan_epoch=p1531_scan_epoch;
@@ -248,7 +278,26 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			}
 			bzero(&fallback, sizeof(fallback));
 			lck_mtx_unlock(&sta_lock);
-		} else if (do_scan) {
+		} else if(reuse){
+            /* Same station-thread event and cursor reset as a real scan.
+             * No fake backend count, no new sample age, no epoch refresh. */
+            lck_mtx_lock(&sta_lock);
+            uint64_t now=mach_absolute_time();
+            bool emit=sta_ops==ops && sta_on && sta_linked && scan_epoch==p1531_scan_epoch &&
+                !asked_power && !asked_leave && !asked_join && !asked_scan && p143_country &&
+                now<p143_country_until && now<p15371_wifi_until && hakios_display_requested_on()==0;
+            if(emit)p15371_reused++;
+            else{
+                p15371_replay_cancelled++;
+                /* If only wake/expiry intervened, run the original request
+                 * normally. A newer request or link change wins as before. */
+                if(sta_ops==ops && sta_on && scan_epoch==p1531_scan_epoch && !asked_power && !asked_leave && !asked_join && !asked_scan){
+                    asked_scan_what=scan;asked_scan=true;p15371_asked_strict=true;
+                }
+            }
+            lck_mtx_unlock(&sta_lock);
+            if(emit)hakios_apple80211_event(HAKIOS_STA_SCAN_DONE,0);
+        } else if (do_scan) {
 			uint64_t began=mach_absolute_time();
 			error = ops->scan(&scan);
 			uint64_t ended=mach_absolute_time();
@@ -272,6 +321,15 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			lck_mtx_unlock(&sta_lock);
 			ops->heard(heard_one, NULL);
 			hakios_apple80211_event(HAKIOS_STA_SCAN_DONE, error);
+            lck_mtx_lock(&sta_lock);
+            /* Publish authority only after the real result list and event. */
+            if(strict && !error && sta_on && sta_linked && sta_ops==ops && scan_epoch==p1531_scan_epoch &&
+               !asked_power && !asked_join && !asked_leave && p1532_backend_seen && heard_count && heard_count<HEARD_MOST &&
+               p1532_scan_key(&key,&scan) && key.passive && key.n && key.n==p1533_effective_n &&
+               !memcmp(key.freq,p1533_effective_freq,key.n*sizeof(key.freq[0]))){
+                p15371_published_scan=scan;p15371_published_at=ended;p15371_published_epoch=scan_epoch;p15371_published_serial=serial;
+            }
+            lck_mtx_unlock(&sta_lock);
 		} else if (do_quality) {
 			quality_measure(ops);
 		}
@@ -382,8 +440,12 @@ hakios_sta_ask_power(bool on)
 	return 0;
 }
 
+int hakios_sta_ask_scan_strict(const struct hakios_sta_scan *what,bool strict);
 int
 hakios_sta_ask_scan(const struct hakios_sta_scan *what)
+{return hakios_sta_ask_scan_strict(what,false);}
+int
+hakios_sta_ask_scan_strict(const struct hakios_sta_scan *what,bool strict)
 {
     int pid=proc_selfpid();
     bool wifi=false;
@@ -442,7 +504,20 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
             }
         }else if(off)p1533_off_no_match++;
     }else {p1532_no_key++;if(off)p1533_scan_block[6]++;}
-    if(asked_scan)p1530_scan_replaced++;
+    strict=strict && wifi && what->passive && !what->ssid_length && what->frequency_count>0;
+    if(strict)p15371_strict_requests++;
+    if(asked_scan){
+        p1530_scan_replaced++;
+        if(strict && p15371_asked_strict && !memcmp(what,&asked_scan_what,sizeof(*what))){
+            p15371_pending_same++;
+            if(p15371_wifi_until>now && sta_linked && off && !asked_power && !asked_join && !asked_leave && p143_country && now<p143_country_until){
+                /* Existing pending slot already represents this exact request;
+                 * keep its one completion rather than replacing/waking again. */
+                p15371_pending_saved++;lck_mtx_unlock(&sta_lock);return 0;
+            }
+        }
+    }
+    p15371_asked_strict=strict;
 	asked_scan_what = *what;
 	asked_scan = true;
 	lck_mtx_unlock(&sta_lock);
@@ -451,6 +526,32 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 }
 
 SYSCTL_DECL(_kern_hakios);
+static int p15371_wifi_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=60 && v!=120)return EINVAL;
+    lck_mtx_lock(&sta_lock);
+    uint64_t now=mach_absolute_time();
+    if(v && (p15371_wifi_until>now || !sta_on || !sta_linked || !sta_ops || sta_calls || asked_scan || asked_join || asked_leave || asked_power)){
+        lck_mtx_unlock(&sta_lock);return EBUSY;
+    }
+    p15371_published_serial=0; /* new lease must observe its own real scan */
+    p15371_wifi_until=0;
+    if(v)clock_interval_to_deadline((unsigned)v,NSEC_PER_SEC,&p15371_wifi_until);
+    lck_mtx_unlock(&sta_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_wifi_reuse,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_wifi_ctl,"I","One latest exact linked passive result replay within 3s, bounded opt-in");
+static int p15371_wifi_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    lck_mtx_lock(&sta_lock);
+    char out[384];snprintf(out,sizeof(out),"version=1 active=%u linked=%u on=%u epoch=%llu strict=%llu real=%llu replay=%llu cancelled=%llu pending_same=%llu pending_saved=%llu age_ms=%llu published=%llu eligible=%u scope=latest_only",
+        (unsigned)(p15371_wifi_until>mach_absolute_time()),(unsigned)sta_linked,(unsigned)sta_on,(unsigned long long)p1531_scan_epoch,
+        (unsigned long long)p15371_strict_requests,(unsigned long long)p15371_strict_real,(unsigned long long)p15371_reused,(unsigned long long)p15371_replay_cancelled,
+        (unsigned long long)p15371_pending_same,(unsigned long long)p15371_pending_saved,(unsigned long long)p15371_reuse_age_ms,(unsigned long long)p15371_published_serial,
+        (unsigned)(sta_ops && sta_on && sta_linked && !sta_calls && !asked_scan && !asked_join && !asked_leave && !asked_power && p143_country && mach_absolute_time()<p143_country_until));
+    lck_mtx_unlock(&sta_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_wifi_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_wifi_stats,"A","Real scan versus cached latest completion, no identity data");
 static int p1530_wifi_scan_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&sta_lock))return EBUSY;

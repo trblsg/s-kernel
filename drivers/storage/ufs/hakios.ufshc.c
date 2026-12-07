@@ -1611,6 +1611,11 @@ static void p1521_wait_account(unsigned bucket,uint64_t spin,uint64_t sleep,bool
 static uint64_t p152_wait_calls,p152_wait_timeouts,p152_read_db_ticks,p152_write_db_ticks;
 static uint64_t p152_read_n,p152_write_n,p152_copy_bytes,p152_read_copy_ticks,p152_write_copy_ticks;
 static uint64_t p152_us(uint64_t ticks){uint64_t ns=0;absolutetime_to_nanoseconds(ticks,&ns);return ns/1000u;}
+void hakios_p15371_irq_sample(uint64_t out[4]);
+void hakios_p15371_irq_sample(uint64_t out[4]){
+    out[0]=os_atomic_load(&p152_wait_calls,relaxed);out[1]=p152_us(os_atomic_load(&p152_spin_ticks,relaxed));
+    out[2]=p152_us(os_atomic_load(&p152_sleep_ticks,relaxed));out[3]=os_atomic_load(&p152_wait_timeouts,relaxed);
+}
 static void p152_wait_note(uint64_t spin,uint64_t sleep,uint64_t n,bool timeout){
     os_atomic_add(&p152_spin_ticks,spin,relaxed);
     os_atomic_add(&p152_sleep_ticks,sleep,relaxed);
