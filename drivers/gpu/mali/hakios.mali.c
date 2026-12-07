@@ -247,6 +247,9 @@ static uint32_t p9_auto_gpu;
 static unsigned p1537_gpu_used,p1537_gpu_active,p1537_gpu_result,p1537_gpu_off0,p1537_gpu_job_ok,p1537_gpu_wake_failed;
 static unsigned p1538_gpu_round,p1538_gpu_off_delta;
 static uint64_t p1537_gpu_until;
+/* All lease fields are serialized by mali_job_lock. */
+static unsigned p1539_gpu_used,p1539_gpu_lease,p1539_gpu_jobs,p1539_gpu_limit,p1539_gpu_stop,p1539_gpu_forced;
+static uint64_t p1539_gpu_start,p1539_gpu_end,p1539_gpu_off_ns0,p1539_gpu_off_ns;
 extern int hakios_battery_temperature(void);
 /* P12: request P9 autonomous G3D gate once per boot, ONLY after STEPS
  * and the governor are running. Opt-in boot argument, default OFF. */
@@ -2346,7 +2349,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 		obs->attempted=!g3d_awake;
 		obs->begin=mach_absolute_time();
 	}
-	bool p37_wake=p1537_gpu_active && !g3d_awake && g3d_lab_off_count==p1537_gpu_off0+1;
+	bool p37_wake=p1537_gpu_active && !g3d_awake && g3d_lab_off_count-p1537_gpu_off0==(p1539_gpu_lease?p1539_gpu_jobs+1:1u);
 	bool on=g3d_ensure_on();
     if(p37_wake && !on)p1537_gpu_wake_failed=1;
 	if(obs){
@@ -2449,7 +2452,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 	if (mali_irq_attached) {
 		gic_v3_spi_unmask(MALI_JOB_INTID);      /* (the handler masked it; the slot's bits are clear now) */
 	}
-    if(p37_wake){if(finished && !status)p1537_gpu_job_ok=1;else p1537_gpu_wake_failed=1;}
+    if(p37_wake){if(finished && !status){p1537_gpu_job_ok=1;if(p1539_gpu_lease)p1539_gpu_jobs++;}else p1537_gpu_wake_failed=1;}
 	__atomic_store_n(&g3d_last_busy, mach_absolute_time(), __ATOMIC_RELAXED);
 	lck_mtx_unlock(&mali_lock);
 	lck_mtx_unlock(&mali_job_lock);
@@ -3411,7 +3414,8 @@ g3d_idle_gate(void)
     now = mach_absolute_time();
     if(gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)){lck_mtx_unlock(&mali_job_lock);return;}
     if(p1537_gpu_active && (gate_mode!=3 || now>=p1537_gpu_until || hakios_display_requested_on()!=1 || !p1537_gpu_thermal() ||
-        !hakios_p123_input_quiet(now) || g3d_lab_off_count!=p1537_gpu_off0 || p1277_dvs_live)){
+        !hakios_p123_input_quiet(now) ||
+        (p1539_gpu_lease?(g3d_lab_off_count-p1537_gpu_off0!=p1539_gpu_jobs || p1539_gpu_jobs>=p1539_gpu_limit):g3d_lab_off_count!=p1537_gpu_off0) || p1277_dvs_live)){
         lck_mtx_unlock(&mali_job_lock);return;
     }
 	job_age = g3d_lab_age_ms(now, __atomic_load_n(&g3d_last_busy, __ATOMIC_RELAXED));

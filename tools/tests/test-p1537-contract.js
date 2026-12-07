@@ -3,12 +3,12 @@ const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r
 const f=r('drivers/power/exynos/hakios.p1533_floor.h'),g=r('drivers/gpu/mali/hakios.mali.c'),l=r('drivers/gpu/mali/hakios.mali_lab.h'),u=r('drivers/storage/ufs/hakios.ufs.c'),h=r('drivers/storage/ufs/hakios.ufshc.c'),a=r('drivers/soc/exynos/hakios.exynos_acpm.c');
 for(const k of ['P1537_LIMIT 6u','v!=0 && v!=60 && v!=120','p1537_is_active() && now>=p1537_until','p1274_ticks_ms(12500)','p1536_qualified && !adaptive','__atomic_add_fetch(&p1537_ack_ticks','p1533_guard(1,mach_absolute_time(),true)','p1534_retry_ok'])assert(f.includes(k),k);
 assert(f.includes('p1536_long?3500:2500')&&f.includes('p1533_io_abort'));
-assert(g.includes('p1537_gpu_active && !g3d_awake')&&g.includes('if(finished && !status)p1537_gpu_job_ok=1'));
+assert(g.includes('p1537_gpu_active && !g3d_awake')&&g.includes('if(finished && !status){p1537_gpu_job_ok=1;'));
 assert(g.includes('g3d_lab_off_count!=p1537_gpu_off0')&&g.includes('gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)'));
 for(const k of ['p1537_gpu_ready_locked','g3d_lab_idle_ms!=10000','p1537_gpu_finish_locked','p1537_gpu_job_ok?2u','g3d_lab_gate=2;p9_auto_gpu=1;g3d_sleep=1','now>=p1537_gpu_until','g3d_lab_fault || p1537_gpu_wake_failed'])assert(l.includes(k),k);
 assert(u.includes('p1537_irq_requested=ufs_nufs && PE_parse_boot_argn("i37"')&&u.includes('!hakios_p124_ufs_safe())return;'));
 assert(u.indexOf('p1537_irq_try_boot();')<u.indexOf('unsigned p34_tag=hakios_p1533_ufs_ref(true,0'));
-assert(h.includes('if(!hc_own_list_in || *hc_own_list_in!=1)return EBUSY;')&&h.includes('return p1522_irq_apply(100);')&&h.includes('hc_in_flight || hc_read(UFSHC_UTRLDBR)'));
+assert(h.includes('if(!hc_own_list_in || *hc_own_list_in!=1)return EBUSY;')&&h.includes('return p1539_irq_apply((int)spin,spin==250u);')&&h.includes('hc_in_flight || hc_read(UFSHC_UTRLDBR)'));
 assert(a.includes('p1537_arrival_head=(srd(c->out_base+front*c->elem)&SEQ_MASK)>>SEQ_SHIFT')&&a.includes('scope=observed_not_retired'));
 assert(a.includes('swr(c->out_rear,front)')&&a.includes('p150_mismatch++'));
 console.log('PASS P1537 bounded adaptive budget, guarded one-shot GPU job wake, native post-handoff IRQ and ACPM snapshot preservation');

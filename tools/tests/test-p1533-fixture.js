@@ -73,7 +73,10 @@ int main(void){
     guard=128;p1533_io_abort=1;p1533_overlap=1;step(1400);
     clusters[0].cur=1053000;physical=1053;step(1500);
     assert(p1533_phase==5 && p1537_ack_ticks==400);
-    p1534_io_ready=2;p1534_attempts[1]=5;assert(p1534_retry_ok(1,5));p1534_attempts[1]=6;assert(!p1534_retry_ok(1,5));
+    p1534_io_ready=2;p1534_attempts[1]=5;assert(p1534_retry_ok(1,5));
+    p1533_reason=160;assert(p1534_retry_ok(1,5));p1537_active=0;assert(!p1534_retry_ok(1,5));p1537_active=1;
+    p1533_reason=162;assert(!p1534_retry_ok(1,5));p1533_reason=160;p1533_ufs_refs=1;assert(!p1534_retry_ok(1,5));p1533_ufs_refs=0;
+    p1534_attempts[1]=6;assert(!p1534_retry_ok(1,5));
     reset(1);p1537_active=1;p1537_until=1000;step(1000);assert(p1533_phase==5 && p1533_reason==64);
     reset(1);p1537_active=1;p1538_adaptive_long=1;p1537_until=20000;p1538_adaptive_quiet=1;step(1000);assert(p1533_until==3500);
     reset(1);p1537_active=1;p1538_adaptive_long=1;p1537_until=20000;p1538_adaptive_quiet=2;step(1000);assert(p1533_until==5000 && p1537_attempt_limit(1)==8);
@@ -85,7 +88,7 @@ int main(void){
     p1534_attempts[2]=3;assert(!p1534_retry_ok(2,5));p1534_attempts[2]=2;
     p1533_ufs_refs=1;assert(!p1534_retry_ok(2,5));p1533_ufs_refs=0;
     p1534_io_errors=1;assert(!p1534_retry_ok(2,5));p1534_io_errors=0;
-    p1533_reason=130;assert(!p1534_retry_ok(2,5));p1533_reason=144;assert(p1534_retry_ok(2,5));
+    p1533_reason=160;assert(!p1534_retry_ok(2,5));p1533_reason=130;assert(!p1534_retry_ok(2,5));p1533_reason=144;assert(p1534_retry_ok(2,5));
     reset(1);guard=2;step(9000);assert(p1533_phase==5&&p1533_stock_mhz==0);
     reset(1);step(1000);clusters[0].cur=949000;physical=949;guard=4;step(1200);step(4200);
     assert(p1533_phase==6);

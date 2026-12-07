@@ -2349,6 +2349,7 @@ static uint32_t p1278_review_command,p1524_host_reviews;
 extern bool hakios_p1524_disp_no_attempt(void);
 extern bool hakios_p1538_disp_host_ready(void);
 extern bool hakios_p1538_disp_host_review(void);
+extern bool hakios_p1539_disp_rearm_ready(void);
 static int p1278_panel_review_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)p1278_review_command;
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
@@ -2769,17 +2770,19 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p127147_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLA
  * Keep all cumulative counters and original one-shot arm semantics.
  * No rearm after a visual refusal, missing post29, thermal stop or fault.
  * The next OFF still goes through the original 30s arm and admission. */
+static bool p1539_review_closed(unsigned command){return command==1 || command==3 || command==4;}
 static int p148_rearm_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
     if(v!=1)return EINVAL;
     if(!panel_lock || !dsim || !p1463_direct)return ENODEV;
     P545_DISP_GUARD(true,EBUSY);
+    if(!hakios_p1539_disp_rearm_ready())return EBUSY;
     lck_mtx_lock(panel_lock);
     if(p147_selector!=P147_GUARDED_SHALLOW || !p1463_attempted || p1467_direct_armed ||
        p1278_off_mode!=P147_OFF_GUARDED_SHALLOW || !p146_awake_idle() ||
        p143_review_pending || p144_post_gen || p144_post_result!=1 ||
-       (p1278_review_command!=1 && p1278_review_command!=3) || p1278_review_cycle!=p1278_clean_cycles ||
+       !p1539_review_closed(p1278_review_command) || p1278_review_cycle!=p1278_clean_cycles ||
        !p1278_clean_cycles || p1278_clean_cycles!=p1278_off_count ||
        p144_visual_pass+p1524_host_reviews!=p1278_clean_cycles || p144_visual_fail ||
        p147_dcs28!=p1278_clean_cycles || p147_dcs29!=p1278_clean_cycles ||

@@ -1491,6 +1491,8 @@ extern void gic_v3_spi_unmask(uint32_t);
 extern void gic_v3_spi_detach(uint32_t);
 static bool p1522_irq_attached;
 static uint64_t p1522_irq_gen,p1522_irq_waits,p1522_irq_timeouts;
+static unsigned p1539_irq_hybrid,p1539_irq_sleepers;
+static uint64_t p1539_irq_250,p1539_irq_500,p1539_irq_no_waiter;
 /* Per-mode completion-observation latency; no sampling in IRQ context.
  * Mode changes already require an idle controller. Failures/transition
  * observations stay separate from successful latency distributions. */
@@ -1513,18 +1515,22 @@ static void p1528_wait_record(unsigned spin,uint64_t us,bool error){
 static void p1522_irq_handler(__unused void *ctx,uint32_t intid){
     gic_v3_spi_mask(intid);
     if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
-        __atomic_add_fetch(&p1522_irq_gen,1,__ATOMIC_RELEASE);
-        thread_wakeup((event_t)&p1522_irq_gen);
+        __atomic_add_fetch(&p1522_irq_gen,1,__ATOMIC_SEQ_CST);
+        /* Generation is still published even when nobody is registered.
+         * A racing waiter checks generation after assert_wait. */
+        if(!__atomic_load_n(&p1539_irq_hybrid,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1539_irq_sleepers,__ATOMIC_SEQ_CST))thread_wakeup((event_t)&p1522_irq_gen);
+        else os_atomic_inc(&p1539_irq_no_waiter,relaxed);
     }
 }
 /* Only with no requests in flight, or final quiesce. */
 static void p1522_irq_mask(void){
     if(!p1522_irq_attached)return;
     __atomic_store_n(&p1522_irq_spin,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1539_irq_hybrid,0,__ATOMIC_RELEASE);
     gic_v3_spi_mask(P1522_UFS_INTID);
     hc_write(UFSHC_IE,0);
 }
-static int p1522_irq_apply(int v){
+static int p1539_irq_apply(int v,bool boot_hybrid){
     if(v!=0 && v!=50 && v!=100 && v!=250)return EINVAL;
     /* Slot zero control commands do not contribute to hc_in_flight. */
     if(!lck_mtx_try_lock(&hc_ctl_lock))return EBUSY;
@@ -1547,6 +1553,7 @@ static int p1522_irq_apply(int v){
             p1522_irq_attached=true;
         }
         hc_write(UFSHC_IS,IS_UTRCS);
+        __atomic_store_n(&p1539_irq_hybrid,boot_hybrid?1u:0u,__ATOMIC_RELEASE);
         __atomic_store_n(&p1522_irq_spin,(unsigned)v,__ATOMIC_RELEASE);
         hc_write(UFSHC_IE,IS_UTRCS);
         if(hc_read(UFSHC_IE)!=IS_UTRCS){
@@ -1557,12 +1564,13 @@ static int p1522_irq_apply(int v){
     }
     lck_mtx_unlock(&hc_lock);lck_mtx_unlock(&hc_ctl_lock);return 0;
 }
+static int p1522_irq_apply(int v){return p1539_irq_apply(v,false);}
 /* Called before the first eligible native read, never under a UFS data lock. */
-int hakios_p1537_irq_boot(void);
-int hakios_p1537_irq_boot(void){
+int hakios_p1537_irq_boot(unsigned spin);
+int hakios_p1537_irq_boot(unsigned spin){
     /* The loader's protocol excludes UEFI requests while our own list is in. */
     if(!hc_own_list_in || *hc_own_list_in!=1)return EBUSY;
-    return p1522_irq_apply(100);
+    return p1539_irq_apply((int)spin,spin==250u);
 }
 static int p1522_irq_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
@@ -1765,6 +1773,14 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 	int by;
     unsigned irq_spin=__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE);
     unsigned spin_us=irq_spin?irq_spin:hc_spin_us;
+    bool hybrid=irq_spin==250 && __atomic_load_n(&p1539_irq_hybrid,__ATOMIC_ACQUIRE);
+    if(hybrid){
+        /* One doorbell snapshot, not a new hardware transaction. During the
+         * first minute, concurrent slots get a bounded longer spin window. */
+        uint32_t pending=hc_read(UFSHC_UTRLDBR);
+        if(bucket==0 && (pending & (pending-1u))){spin_us=500;os_atomic_inc(&p1539_irq_500,relaxed);}
+        else os_atomic_inc(&p1539_irq_250,relaxed);
+    }
 
 	for (;;) {
         phase=mach_absolute_time();
@@ -1821,7 +1837,8 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
 		}
         phase=mach_absolute_time();
         if(__atomic_load_n(&p1522_irq_spin,__ATOMIC_ACQUIRE)){
-            uint64_t gen=__atomic_load_n(&p1522_irq_gen,__ATOMIC_ACQUIRE),deadline;
+            if(hybrid)__atomic_add_fetch(&p1539_irq_sleepers,1,__ATOMIC_SEQ_CST);
+            uint64_t gen=__atomic_load_n(&p1522_irq_gen,__ATOMIC_SEQ_CST),deadline;
             clock_interval_to_deadline(1000,NSEC_PER_USEC,&deadline);
             wait_result_t w=assert_wait_deadline((event_t)&p1522_irq_gen,THREAD_UNINT,deadline);
             if(w==THREAD_WAITING){
@@ -1830,6 +1847,7 @@ hc_wait(struct hc_slot *s, const char *what, bool count)
                 os_atomic_inc(&p1522_irq_waits,relaxed);
                 w=thread_block(THREAD_CONTINUE_NULL);
             }
+            if(hybrid)__atomic_sub_fetch(&p1539_irq_sleepers,1,__ATOMIC_SEQ_CST);
             if(w==THREAD_TIMED_OUT)os_atomic_inc(&p1522_irq_timeouts,relaxed);
         }else IOSleep(1);
         sleep+=mach_absolute_time()-phase;sleep_n++;
@@ -2983,6 +3001,14 @@ static int p1522_ufs_irq_stats(__unused struct sysctl_oid *o,__unused void *a,__
     lck_mtx_unlock(&hc_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_ufs_irq_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_ufs_irq_stats,"A","Optional IRQ witness and runtime PRDT layout");
+static int p1539_irq_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 active=%u sleepers=%u spin250=%llu spin500=%llu skipped_empty_wake=%llu scope=boot_hybrid_wait_entry",
+      __atomic_load_n(&p1539_irq_hybrid,__ATOMIC_ACQUIRE),__atomic_load_n(&p1539_irq_sleepers,__ATOMIC_SEQ_CST),
+      (unsigned long long)os_atomic_load(&p1539_irq_250,relaxed),(unsigned long long)os_atomic_load(&p1539_irq_500,relaxed),(unsigned long long)os_atomic_load(&p1539_irq_no_waiter,relaxed));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1539_irq_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1539_irq_stats,"A","Hybrid spin and empty broadcast avoidance observations");
 static int p1528_wait_stats(__unused struct sysctl_oid *o,__unused void *a,int i,struct sysctl_req *req){
     static const unsigned modes[]={0,50,100,250};
     if(i<0 || i>=4)return EINVAL;

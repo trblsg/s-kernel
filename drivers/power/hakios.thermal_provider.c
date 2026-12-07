@@ -397,6 +397,8 @@ static int p15371_revision(__unused struct sysctl_oid *o,__unused void *a,__unus
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_revision,"I","Rev15.2.17.1 scoped workload and independent roots");
 static int p1538_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1538;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1538_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1538_revision,"I","Rev15.2.18 bounded unattended idle candidates");
+static int p1539_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1539;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1539_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1539_revision,"I","Rev15.2.19 extended guarded awake GPU lease");
 static uint64_t p15371_poster_until;
 static int p15371_poster_ctl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1,arg2)

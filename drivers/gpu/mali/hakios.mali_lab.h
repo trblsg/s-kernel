@@ -5,16 +5,23 @@
 /* One-shot awake gate; a watchdog-induced power-on is not a job witness. */
 static void p1537_gpu_finish_locked(void){
     if(!p1537_gpu_active)return;
+    bool lease=p1539_gpu_lease!=0;
+    if(lease && !g3d_awake)p1539_gpu_forced=1;
     if(g3d_lab_fault || p1537_gpu_wake_failed || (!g3d_awake && !g3d_power_on()) || !p1272_mmio_ok()){
-        p1537_gpu_result=4;p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0;g3d_lab_trip(7);p1537_gpu_active=0;return;
+        p1537_gpu_result=4;p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0;g3d_lab_trip(7);p1537_gpu_active=0;
+        if(lease){p1539_gpu_stop=5;p1539_gpu_end=mach_absolute_time();p1539_gpu_lease=0;}return;
     }
     g3d_lab_gate=2;p9_auto_gpu=1;g3d_sleep=1;
     p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0;
     p1537_gpu_result=p1537_gpu_job_ok?2u:g3d_lab_off_count==p1537_gpu_off0+1?3u:1u;
     p1537_gpu_active=0;
+    if(lease){
+        p1539_gpu_off_ns=g3d_lab_off_residency_ns-p1539_gpu_off_ns0;
+        p1539_gpu_end=mach_absolute_time();p1539_gpu_lease=0;
+    }
 }
 static bool p1537_gpu_ready_locked(uint64_t now){
-    if(p1537_gpu_active || p1538_gpu_round>=3 || (p1537_gpu_used && p1537_gpu_result!=2) || !p9_auto_gpu || g3d_lab_gate!=2 || !g3d_sleep || !gov_on ||
+    if(p1537_gpu_active || p1539_gpu_used || p1538_gpu_round>=3 || (p1537_gpu_used && p1537_gpu_result!=2) || !p9_auto_gpu || g3d_lab_gate!=2 || !g3d_sleep || !gov_on ||
        g3d_lab_fault || p1277_dvs_live || gov_dvs || g3d_lab_mv!=950 || !p1272_mmio_ok() ||
        !__atomic_load_n(&p1272_cap_ready,__ATOMIC_ACQUIRE) ||
        hakios_display_requested_on()!=1 || !p1537_gpu_thermal() || !hakios_p123_input_quiet(now) ||
@@ -30,7 +37,7 @@ static int p1537_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(e || !req->newptr)return e;
     if(v!=0 && v!=60 && v!=120)return EINVAL;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
-    if(!v){p1537_gpu_finish_locked();e=p1537_gpu_result==4?EIO:0;lck_mtx_unlock(&mali_job_lock);return e;}
+    if(!v){if(p1539_gpu_lease){lck_mtx_unlock(&mali_job_lock);return EBUSY;}p1537_gpu_finish_locked();e=p1537_gpu_result==4?EIO:0;lck_mtx_unlock(&mali_job_lock);return e;}
     uint64_t now=mach_absolute_time();
     if(!p1537_gpu_ready_locked(now)){
         lck_mtx_unlock(&mali_job_lock);return EBUSY;
@@ -53,6 +60,51 @@ static int p1537_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
     lck_mtx_unlock(&mali_job_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_gpu_stats,"A","Exact job wake and verified restoration, not optical evidence");
+/* Lease uses the qualified mode3 path; no independent power transition.
+ * Every next gate requires an actual completed first job from the prior OFF.
+ * Expiry/thermal/display change can restore without a job, counted separately. */
+static int p1539_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=300 && v!=600)return EINVAL;
+    if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
+    if(!v){
+        if(p1537_gpu_active && !p1539_gpu_lease){lck_mtx_unlock(&mali_job_lock);return EBUSY;}
+        if(p1539_gpu_lease){p1539_gpu_stop=6;p1537_gpu_finish_locked();}
+        e=p1537_gpu_result==4?EIO:0;lck_mtx_unlock(&mali_job_lock);return e;
+    }
+    uint64_t now=mach_absolute_time();
+    if(p1537_gpu_used || !p1537_gpu_ready_locked(now) || !__atomic_load_n(&g3d_lab_monitor_started,__ATOMIC_ACQUIRE)){
+        lck_mtx_unlock(&mali_job_lock);return EBUSY;
+    }
+    p1539_gpu_used=1;p1539_gpu_lease=(unsigned)v;p1539_gpu_limit=v==300?12u:24u;
+    p1539_gpu_jobs=p1539_gpu_stop=p1539_gpu_forced=0;
+    p1539_gpu_start=now;p1539_gpu_end=0;p1539_gpu_off_ns=0;p1539_gpu_off_ns0=g3d_lab_off_residency_ns;
+    p1537_gpu_used=p1537_gpu_active=1;p1537_gpu_result=p1537_gpu_job_ok=p1537_gpu_wake_failed=0;
+    p1537_gpu_off0=g3d_lab_off_count;p1538_gpu_off_delta=0;
+    clock_interval_to_deadline((unsigned)v*1000u,NSEC_PER_MSEC,&p1537_gpu_until);
+    p9_auto_gpu=0;g3d_lab_gate=3;
+    lck_mtx_unlock(&mali_job_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1539_gpu_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1539_gpu_ctl,"I","One bounded 300/600s awake lease, 12/24 gates; zero restores");
+static int p1539_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
+    uint64_t now=mach_absolute_time(),elapsed=0,remain=0,off=p1539_gpu_off_ns;
+    if(p1539_gpu_used && p1539_gpu_start)absolutetime_to_nanoseconds((p1539_gpu_lease?now:p1539_gpu_end)-p1539_gpu_start,&elapsed);
+    if(p1539_gpu_lease){
+        off=g3d_lab_off_residency_ns-p1539_gpu_off_ns0;
+        if(!g3d_awake && g3d_off_at && now>=g3d_off_at){uint64_t ns=0;absolutetime_to_nanoseconds(now-g3d_off_at,&ns);off+=ns;}
+        if(now<p1537_gpu_until)absolutetime_to_nanoseconds(p1537_gpu_until-now,&remain);
+    }
+    unsigned domain=pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==G3D_ON;
+    char out[384];snprintf(out,sizeof(out),"version=1 used=%u active=%u stop=%u gates=%u jobs=%u limit=%u forced=%u elapsed_ms=%llu remaining_ms=%llu off_ms=%llu mode=%u auto=%u domain=%u safe=%u fault=%u wake_failed=%u scope=physical_gate_first_job",
+        p1539_gpu_used,(unsigned)(p1539_gpu_lease!=0),p1539_gpu_stop,p1539_gpu_used?(p1539_gpu_lease?g3d_lab_off_count-p1537_gpu_off0:p1538_gpu_off_delta):0,
+        p1539_gpu_jobs,p1539_gpu_limit,p1539_gpu_forced,(unsigned long long)(elapsed/1000000),(unsigned long long)(remain/1000000),(unsigned long long)(off/1000000),
+        g3d_lab_gate,p9_auto_gpu,domain,(unsigned)p1272_mmio_ok(),g3d_lab_fault,p1537_gpu_wake_failed);
+    lck_mtx_unlock(&mali_job_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1539_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1539_gpu_stats,"A","Lease residency and actual first job completions, forced close separate");
 static void
 g3d_lab_mon(__unused void *arg, __unused wait_result_t why)
 {
@@ -83,7 +135,17 @@ g3d_lab_mon(__unused void *arg, __unused wait_result_t why)
 		now = mach_absolute_time();
 		/* P7 only: auto-expire any real long-quiet gate started during a
 		 * connected serial A/B. This remains live if the host unplugs. */
-		if(p1537_gpu_active && (now>=p1537_gpu_until || p1537_gpu_job_ok || p1537_gpu_wake_failed || g3d_lab_fault || g3d_lab_gate!=3 || hakios_display_requested_on()!=1 || !p1537_gpu_thermal()))p1537_gpu_finish_locked();
+		if(p1537_gpu_active){
+            if(p1539_gpu_lease){
+                unsigned why=0;
+                if(p1537_gpu_wake_failed || g3d_lab_fault || g3d_lab_gate!=3)why=5;
+                else if(hakios_display_requested_on()!=1 || !p1537_gpu_thermal())why=3;
+                else if(g3d_awake && g3d_lab_off_count-p1537_gpu_off0!=p1539_gpu_jobs)why=4;
+                else if(p1539_gpu_jobs>=p1539_gpu_limit)why=2;
+                else if(now>=p1537_gpu_until)why=1;
+                if(why){p1539_gpu_stop=why;p1537_gpu_finish_locked();}
+            }else if(now>=p1537_gpu_until || p1537_gpu_job_ok || p1537_gpu_wake_failed || g3d_lab_fault || g3d_lab_gate!=3 || hakios_display_requested_on()!=1 || !p1537_gpu_thermal())p1537_gpu_finish_locked();
+        }
 		p7_gpu_gate_watchdog(now);
 		absolutetime_to_nanoseconds(now, &up_ns);
 		status = rd(pmu, PMU_G3D_STATUS);

@@ -364,7 +364,7 @@ struct eagl {
 	struct s9_gl_cost glcost;               /* grouped GL slot timings; reset every 60 frames */
 	struct s9_p122_frame_window p122_window;
     struct s9_p1279_gl p1279;
-    uint64_t p11_poll_us;
+    uint64_t p11_poll_us,p1539_policy_shared,p1539_policy_reads;
     unsigned p11_mode,p12_epoch;
     unsigned p1522_hash_stride,p1522_hash_serial,p1524_gl_epoch;
     unsigned p1526_diag_serial,p1526_p611_serial;
@@ -846,6 +846,13 @@ static void p1524_gl_flush(struct eagl *e,const char *why){
         (unsigned long long)e->p1524_gl.diag_suppressed,(unsigned long long)e->p1524_gl.p611_suppressed);
     memset(&e->p1524_gl,0,sizeof(e->p1524_gl));
 }
+/* Share only successful read-only policy samples across backboardd contexts.
+ * Context timestamp is the original sample time, not cache-hit time.
+ * No caching of unchecked/sampling mode 2, no extension of 250ms TTL,
+ * no change to texture freshness, actual hash, copy or synchronization. */
+static pthread_mutex_t p1539_policy_lock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t p1539_policy_at;
+static int p1539_policy_mode,p1539_policy_stride;
 static void p11_policy_poll(struct eagl *e){
     if(!p1279_gl_on)return;
     uint64_t now=now_us();
@@ -854,12 +861,30 @@ static void p11_policy_poll(struct eagl *e){
     e->p11_poll_us=now;
     /* Timing only: never sample the freshness decision, fence deadlines,
      * generation checks, or actual byte comparisons. */
-    int stride=1;size_t sn=sizeof(stride);
-    if(sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)!=0 ||
-       sn!=sizeof(stride) || (stride!=1 && stride!=16 && stride!=256))stride=1;
-    int mode=0;size_t n=sizeof(mode);
-    if(sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)!=0 ||
-       n!=sizeof(mode) || mode<0 || mode>2)mode=0;
+    const char *proc=getprogname();
+    bool locked=proc && !strcmp(proc,"backboardd") && pthread_mutex_trylock(&p1539_policy_lock)==0;
+    int stride=1,mode=0;
+    if(locked && !retired && e->p11_mode!=2 && p1539_policy_at &&
+       now>=p1539_policy_at && now-p1539_policy_at<250000u){
+        stride=p1539_policy_stride;mode=p1539_policy_mode;
+        e->p11_poll_us=p1539_policy_at;e->p1539_policy_shared++;
+    }else{
+        size_t sn=sizeof(stride),n=sizeof(mode);
+        bool stride_ok=sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)==0 &&
+            sn==sizeof(stride) && (stride==1 || stride==16 || stride==256);
+        bool mode_ok=sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)==0 &&
+            n==sizeof(mode) && mode>=0 && mode<=2;
+        if(!stride_ok)stride=1;
+        if(!mode_ok)mode=0;
+        e->p1539_policy_reads++;
+        if(locked){
+            p1539_policy_at=0;
+            if(stride_ok && mode_ok && mode!=2 && !retired){
+                p1539_policy_mode=mode;p1539_policy_stride=stride;p1539_policy_at=now;
+            }
+        }
+    }
+    if(locked)pthread_mutex_unlock(&p1539_policy_lock);
     if(mode==2 && __atomic_load_n(&p11_sampling_retired,__ATOMIC_ACQUIRE))mode=0;
     if(!e->p1524_gl_epoch || e->p11_mode!=(unsigned)mode ||
        e->p1522_hash_stride!=(unsigned)stride){
@@ -2638,6 +2663,8 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
                     p->zero_frames,(unsigned long long)p->zero_wall,(unsigned long long)p->zero_hash_bytes,(unsigned long long)p->zero_hash_us,
                     (unsigned long long)p->hash_bytes,(unsigned long long)p->hash_us,p->hash_same,p->hash_dirty,
                     p->cpu_n,(unsigned long long)p->cpu,(unsigned long long)p->paired_wall);
+                say("p1539-gl-policy: pid=%d ctx=%p shared=%llu reads=%llu scope=policy_poll_only\n",
+                    getpid(),(void*)e,(unsigned long long)e->p1539_policy_shared,(unsigned long long)e->p1539_policy_reads);
                 say("p1522-gl-timing: ctx=%p last_stride=%u hashes=%u timed=%u timed_bytes=%llu timed_us=%llu scope=observed_not_scaled\n",
                     (void*)e,e->p1522_hash_stride?e->p1522_hash_stride:1u,p->p1522_hash_n,p->p1522_timed_n,
                     (unsigned long long)p->p1522_timed_bytes,(unsigned long long)p->hash_us);

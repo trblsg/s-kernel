@@ -319,6 +319,13 @@ bool hakios_p1524_disp_no_attempt(void){
         !p152_disp_busy && !p152_disp_fault && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain;
     lck_mtx_unlock(&acpm_lock);return ok;
 }
+bool hakios_p1539_disp_rearm_ready(void);
+bool hakios_p1539_disp_rearm_ready(void){
+    if(!lck_mtx_try_lock(&acpm_lock))return false;
+    bool ok=!p152_disp_pending && !p1522_hold_pending && !p152_disp_fault && !p152_disp_busy && !p545_disp_active && !p545_disp_pending && !p545_disp_fault && !p545_disp_closed() && !p545_dvfs_uncertain &&
+        (!p152_disp_attempts || p545_disp_rate_match(p152_disp_restored,400000));
+    lck_mtx_unlock(&acpm_lock);return ok;
+}
 bool hakios_p1538_disp_host_ready(void);
 bool hakios_p1538_disp_host_ready(void){
     if(!lck_mtx_try_lock(&acpm_lock))return false;

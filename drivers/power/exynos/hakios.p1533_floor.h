@@ -26,7 +26,8 @@ static bool p1534_retry_ok(unsigned mode,unsigned state){
     return mode>=1 && mode<=2 && state==5 && p1533_mode==mode &&
         p1534_attempts[mode]<p1537_attempt_limit(mode) && p1533_stock_mhz && p1533_restore_mhz &&
         p1533_restore_khz>=1053000u && p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) &&
-        (p1533_reason==128u || p1533_reason==144u) &&
+        (p1533_reason==128u || p1533_reason==144u ||
+         (mode==1 && p1537_is_active() && p1533_reason==160u)) &&
         __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) &&
