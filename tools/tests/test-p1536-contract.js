@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),w=r('userland/src/p1536_ufs_write.c'),d=r('userland/src/p1530_work_dispatch.h'),v=r('userland/src/var_sync.c');
+for(const k of ['p1536_worker_identity()','p1536_stage==1','p1536_payload_hash==p1536_expected_hash(p1536_ticket)','p1534_io_tid==p1536_tid','p1534_io_op==1 && p1534_io_bytes==16384','if(src[i]!=(uint8_t)(seed>>24))return','p1535_same_rate_window','p1536_long=!worker && v==1 && p1536_qualified','p1536_long?3500:2500','p1536_long?2000:1200','p1536_long?5u:3u'])assert(f.includes(k),k);
+assert(c.includes('v==5 && (p1536_used')&&c.includes('else if(p1536_stage==4)p1536_qualified=1')&&c.includes('p1533_busy()'));
+assert(c.includes('__atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE)'));
+assert(u.indexOf('hakios_p1536_write_payload(p34_tag,src,len)')<u.indexOf('error = ufs_nufs_write(part, offset, src, len)'));
+for(const k of ['mkdtemp(dir)','O_EXCL|O_NOFOLLOW','/dev/ufs_USERDATA_data','F_NOCACHE','F_FULLFSYNC','memcmp(want,got,N)','p1536_write_claim','p1536_write_finish','scope=scratch_fullfsync_reopen_not_power_loss'])assert(w.includes(k),k);
+assert(!/open\s*\(\s*"\/dev/.test(w));assert(!w.includes('ufs_write('));
+assert(w.indexOf('stock(&f,seq)')<w.indexOf('durable=verify'));
+assert(d.includes('/redwood/bin/p1536_ufs_write')&&d.includes('WNOHANG'));
+assert(v.includes('p1530_active_ticket%8==5')&&v.indexOf('p1534_flush_pending')>v.indexOf('fcntl(fd,F_FULLFSYNC)'));
+assert(r('userland/build.sh').includes('$DYN -o obj/p1536_ufs_write src/p1536_ufs_write.c'));
+console.log('PASS P1536 exact native payload, worker lifecycle, bounded continuation and unchanged normal abort/flush');

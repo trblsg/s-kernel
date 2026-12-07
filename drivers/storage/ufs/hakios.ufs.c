@@ -301,6 +301,7 @@ static bool ufs_write_out, ufs_write_was_native;        /* the list is out for w
 static uint64_t ufs_writes, ufs_write_bytes, ufs_write_errors, ufs_write_refused;
 static uint32_t p124_native_inflight,p12_read_inflight,p12_write_inflight,p13_ufs_untracked;
 extern unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t bytes,unsigned token,int error);
+extern void hakios_p1536_write_payload(unsigned tag,const uint8_t *src,uint64_t len);
 static uint64_t p13_ufs_io_seq[2];
 /* Rev15: bounded, best-effort native submission attribution. Slot locks
  * are try-only, never held across I/O, logging or owner callbacks.
@@ -942,6 +943,7 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
 		__atomic_fetch_add(&p12_write_inflight,1,__ATOMIC_ACQ_REL);
 		__atomic_fetch_add(&p124_native_inflight,1,__ATOMIC_ACQ_REL);
         uint64_t began=mach_absolute_time();
+        hakios_p1536_write_payload(p34_tag,src,len);
 		error = ufs_nufs_write(part, offset, src, len);
         uint64_t ended=mach_absolute_time();
 		__atomic_fetch_add(&p124_write_ticks,ended-began,__ATOMIC_RELAXED);

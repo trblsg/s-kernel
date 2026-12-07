@@ -69,7 +69,7 @@ int main(int argc,char **argv){
         p1530_dispatch(display,terminating,ok);
         /* Only after the original successful flush AND log/dispatch work.
          * Do not defer the next flush, add timers, or wait for the governor. */
-        if(!terminating && every==5 && !requested && display==1 && ok && !p1530_active_ticket){
+        if(!terminating && every==5 && !requested && display==1 && ok && (!p1530_active_ticket || p1530_active_ticket%8==5)){
             int ticket=getint("kern.hakios.p1534_flush_pending",0);
             if(ticket>0)(void)p1530_send("kern.hakios.p1534_flush_done",ticket);
         }

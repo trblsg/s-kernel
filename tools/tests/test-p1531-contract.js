@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),h=r('drivers/power/exynos/hakios.p1277_idle.h'),w=r('drivers/wifi/hakios.sta.c'),t=r('drivers/power/hakios.thermal_provider.c');
-for(const k of ['p1531_work_gate(true,&heat)','p1531_work_gate(false,&heat)','p143_thermal_mask(b+2000,l+2000,g+2000,bat+2)','p1530_work_state=5','p1531_work_claimed=p1531_work_terminal=0','p1531_work_claimed=mach_absolute_time();p1530_work_state=2','p1531_work_reason=(v&1)?5u:0u','p1531_work_check();','sample=%llu','hakios_p1279_tmu_snapshot(readings,&at)'])assert(c.includes(k),k);
+for(const k of ['p1531_work_gate(true,&heat)','p1531_work_gate(false,&heat)','p143_thermal_mask(b+2000,l+2000,g+2000,bat+2)','p1530_work_state=5','p1531_work_claimed=p1531_work_terminal=0','p1531_work_claimed=mach_absolute_time();p1530_work_state=2','p1531_work_reason=failed?5u:0u','p1531_work_check();','sample=%llu','hakios_p1279_tmu_snapshot(readings,&at)'])assert(c.includes(k),k);
 assert(h.includes('State 5 is terminal pre-claim cancellation'));
 assert(t.includes('p1531_revision'));
 const scan=w.slice(w.indexOf('hakios_sta_ask_scan(const'),w.indexOf('SYSCTL_DECL(_kern_hakios)'));

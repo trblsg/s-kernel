@@ -40,6 +40,16 @@ static void p1534_rate_observe(uint64_t now,uint32_t khz){
         p1534_low_begin=0;
     }
 }
+static bool p1536_worker_window(unsigned mode){return mode==1 && p1530_work_state==2 && p1530_work_cmd==5 && (__atomic_load_n(&p1536_stage,__ATOMIC_ACQUIRE)==1 || __atomic_load_n(&p1536_stage,__ATOMIC_ACQUIRE)==2);}
+static bool p1536_worker(void){
+    proc_t p=proc_find(proc_selfpid());if(!p)return false;
+    const char *name=proc_best_name(p);bool ok=name && !strcmp(name,"p1536_ufs_write");proc_rele(p);return ok;
+}
+static bool p1536_worker_identity(void){
+    uint64_t tid=0,task=0;uint32_t pid=0;hakios_p1273_identity(&tid,&task,&pid);
+    return p1536_worker() && p1530_work_state==2 && p1530_work_cmd==5 && p1536_ticket==(unsigned)p1530_work_ticket() &&
+        tid==p1536_tid && task==p1536_task && pid==p1536_pid;
+}
 static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){
     unsigned why=0;
     int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1),g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
@@ -48,7 +58,7 @@ static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){
        big_cores!=SCION_BIG_CORES || !__atomic_load_n(&p152_start_done,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&p124_cpu_until,__ATOMIC_ACQUIRE) || __atomic_load_n(&p12_cpu_mode,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&hakios_p1274_deadline,__ATOMIC_ACQUIRE) || hakios_p127_mode() ||
-       p1530_work_state==1 || p1530_work_state==2)why|=1;
+       p1530_work_state==1 || (p1530_work_state==2 && !p1536_worker_window(mode)))why|=1;
     if(b<0 || l<0 || g<0 || bat<=0 || hakios_exynos_tmu_age_ms()>2000 ||
        p143_thermal_mask(b,l,g,bat) || hakios_p152_state()>=3 ||
        (!start && !s9_p1241_rise_ok(b,l,g,p1533_initial[0],p1533_initial[1],p1533_initial[2])))why|=2;
@@ -87,7 +97,7 @@ static void p1533_tick(uint64_t now){
         if(!p1273_rate_matches(m,1053000u) || !p1534_flush_fresh(mach_absolute_time()) || p1533_guard(p1533_mode,mach_absolute_time(),true))return;
         p1533_stock_mhz=m;
         p1533_initial[0]=hakios_exynos_tmu_zone_mc(0);p1533_initial[1]=hakios_exynos_tmu_zone_mc(1);p1533_initial[2]=hakios_exynos_tmu_zone_mc(2);
-        p1533_begin=mach_absolute_time();p1533_until=p1533_begin+p1274_ticks_ms(2500);
+        p1533_begin=mach_absolute_time();p1533_until=p1533_begin+p1274_ticks_ms(p1536_long?3500:2500);
         p1533_sample_at=p1533_begin;p1533_low_ticks=0;
         __atomic_store_n(&p1533_phase,2,__ATOMIC_RELEASE);
         /* No added serial log during the quiet pulse. Host reads terminal evidence. */
@@ -119,7 +129,7 @@ static void p1533_tick(uint64_t now){
             p1533_restore_mhz=m;p1533_restore_khz=cur;p1534_restore_at=mach_absolute_time();
             p1534_rate_observe(p1534_restore_at,cur);
             if(__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE)){p1533_reason|=2048;__atomic_store_n(&p1533_phase,6,__ATOMIC_RELEASE);return;}
-            bool pass=!p1533_reason && p1533_samples>=3 && p1533_low_ticks>=p1274_ticks_ms(1200) &&
+            bool pass=!p1533_reason && p1533_samples>=(p1536_long?5u:3u) && p1533_low_ticks>=p1274_ticks_ms(p1536_long?2000:1200) &&
                 !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p1533_overlap,__ATOMIC_ACQUIRE) &&
                 !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_SEQ_CST) && !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && hakios_p124_ufs_safe();
             if(pass && p1533_mode==1)p1533_pass949=1;
@@ -145,10 +155,17 @@ static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unus
     if(p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=P1534_ATTEMPT_LIMIT || ((p1533_used&(1u<<v)) && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
-    if(!p1530_work_awake() || p1530_work_state==1 || p1530_work_state==2 || !p1277_auto_table() || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
+    bool worker=v==1 && p1530_work_state==2 && p1530_work_cmd==5 && p1536_stage==0 && p1536_worker() && !p1533_used;
+    if(!p1530_work_awake() || p1530_work_state==1 || (p1530_work_state==2 && !worker) || !p1277_auto_table() || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
         lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
     }
+    p1536_long=!worker && v==1 && p1536_qualified;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
+    if(worker){
+        hakios_p1273_identity(&p1536_tid,&p1536_task,&p1536_pid);
+        p1536_ticket=(unsigned)p1530_work_ticket();p1536_seq=p1533_seq;
+        p1536_payload_hash=0;p1536_payload_seen=0;__atomic_store_n(&p1536_stage,1,__ATOMIC_RELEASE);
+    }
     __atomic_store_n(&p1535_probe_claimed,0,__ATOMIC_RELEASE);
     __atomic_store_n(&p1535_sample_seq,0,__ATOMIC_RELEASE);
     p1535_io_epoch_a=p1535_io_epoch_z=0;p1535_io_khz_a=p1535_io_khz_z=0;
@@ -237,13 +254,13 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_floor_io,CTLTYPE_STRING|CTLFLAG_RD|CTLFL
  * One read per candidate ticket. A concurrent transition invalidates evidence,
  * never holds up the normal governor or I/O. */
 unsigned hakios_p1535_probe_begin(void);
-unsigned hakios_p1535_probe_begin(void){
-    if(!lck_mtx_try_lock(&p1277_auto_lock))return 0;
+static unsigned p1535_probe_begin_locked(bool scratch){
     uint64_t now=mach_absolute_time();
     uint64_t epoch=__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST);
     unsigned sample_seq=__atomic_load_n(&p1535_sample_seq,__ATOMIC_ACQUIRE);
     uint64_t at=__atomic_load_n(&p1535_sample_at,__ATOMIC_RELAXED);
     bool ok=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==2 && p1533_mode==1 &&
+        (scratch?(p1536_stage==1 && p1536_worker_identity()):!p1536_worker_window(1)) &&
         sample_seq==p1533_seq && sample_seq && at && now>=at && now-at<=p1274_ticks_ms(600) &&
         __atomic_load_n(&p1535_sample_epoch,__ATOMIC_RELAXED)==epoch &&
         now<p1533_until && !p1533_guard(1,now,false) &&
@@ -258,7 +275,11 @@ unsigned hakios_p1535_probe_begin(void){
         __atomic_store_n(&p1535_probe_inflight,1,__ATOMIC_RELEASE);
         p1535_probe_epoch=epoch;p1535_probe_sample_at=at;seq=p1533_seq;
     }
-    lck_mtx_unlock(&p1277_auto_lock);return seq;
+    return seq;
+}
+unsigned hakios_p1535_probe_begin(void){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return 0;
+    unsigned seq=p1535_probe_begin_locked(false);lck_mtx_unlock(&p1277_auto_lock);return seq;
 }
 static bool p1535_same_rate_window(uint32_t a,uint32_t z,uint64_t ea,uint64_t ez,uint64_t expected){
     return a==949000u && z==949000u && ea==ez && ea==expected && !(ea&1u);
@@ -276,4 +297,79 @@ bool hakios_p1535_probe_end(unsigned seq,unsigned part,int error){
     __atomic_store_n(&p1535_probe_inflight,0,__ATOMIC_RELEASE);
     return ok;
 }
+/* The worker writes ONLY a fresh private scratch file. Match the entire
+ * deterministic payload at the existing native write boundary; metadata,
+ * async attribution, split writes and any transition cannot qualify. */
+static uint64_t p1536_expected_hash(unsigned ticket){
+    uint32_t seed=0x15360000u^(ticket*3u+2u);
+    uint64_t h=0xcbf29ce484222325ULL;
+    for(unsigned i=0;i<16384u;i++){seed=seed*1664525u+1013904223u;h=(h^(seed>>24))*0x100000001b3ULL;}
+    return h;
+}
+void hakios_p1536_write_payload(unsigned tag,const uint8_t *src,uint64_t len);
+void hakios_p1536_write_payload(unsigned tag,const uint8_t *src,uint64_t len){
+    if(tag!=2 || len!=16384 || !src || __atomic_load_n(&p1536_stage,__ATOMIC_ACQUIRE)!=2 ||
+       __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)!=1 || p1534_io_tid!=p1536_tid ||
+       p1534_io_task!=p1536_task || p1534_io_pid!=p1536_pid || p1534_io_op!=1)return;
+    /* Never hash/export unrelated payloads: compare the fixed test bytes. */
+    uint32_t seed=0x15360000u^(p1536_ticket*3u+2u);
+    uint64_t h=0xcbf29ce484222325ULL;
+    for(unsigned i=0;i<16384u;i++){
+        seed=seed*1664525u+1013904223u;
+        if(src[i]!=(uint8_t)(seed>>24))return;
+        h=(h^(seed>>24))*0x100000001b3ULL;
+    }
+    p1536_payload_hash=h;__atomic_store_n(&p1536_payload_seen,1,__ATOMIC_RELEASE);
+}
+static int p1536_write_claim(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e==EAGAIN?EBUSY:e;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned seq=v>0 && (unsigned)v==p1536_ticket?p1535_probe_begin_locked(true):0;
+    if(seq)__atomic_store_n(&p1536_stage,2,__ATOMIC_RELEASE);
+    lck_mtx_unlock(&p1277_auto_lock);return seq?0:ECANCELED;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1536_write_claim,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1536_write_claim,"I","Exact fixed scratch worker may claim one measured 949 write");
+static int p1536_write_finish(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e==EAGAIN?EBUSY:e;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    bool ok=v>0 && (unsigned)v==p1536_ticket && p1536_worker_identity() &&
+        (p1536_stage==1 || p1536_stage==2) && p1536_seq==p1533_seq &&
+        (state==4 || state==5) && !__atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) && clusters[0].cur==1053000u &&
+        !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) && hakios_p124_ufs_safe();
+    if(!ok && v>0 && (unsigned)v==(unsigned)p1530_work_ticket() && p1530_work_state==2 && p1530_work_cmd==5 && p1536_worker() && !p1536_stage && state==0 && !p1533_used){
+        p1536_ticket=(unsigned)v;p1536_stage=5;ok=true;
+        lck_mtx_unlock(&p1277_auto_lock);return 0;
+    }
+    if(ok){
+        bool exposed=p1536_stage==2 && state==5 && p1534_retry_ok(1,state) &&
+            p1533_samples && p1273_rate_matches(p1533_low_mhz,949000u) &&
+            __atomic_load_n(&p1533_overlap,__ATOMIC_ACQUIRE)==1 &&
+            p1534_io_tid==p1536_tid && p1534_io_task==p1536_task && p1534_io_pid==p1536_pid &&
+            p1534_io_op==1 && p1534_io_bytes==16384 &&
+            __atomic_load_n(&p1536_payload_seen,__ATOMIC_ACQUIRE) && p1536_payload_hash==p1536_expected_hash(p1536_ticket) &&
+            p1534_io_at>=p1535_probe_sample_at && p1534_io_at-p1535_probe_sample_at<=p1274_ticks_ms(600) &&
+            p1534_io_end>=p1534_io_at && p1534_restore_at>=p1534_io_end &&
+            p1535_same_rate_window(p1535_io_khz_a,p1535_io_khz_z,p1535_io_epoch_a,p1535_io_epoch_z,p1535_probe_epoch);
+        /* Worker only sends finish after fullfsync, reopen/byte comparison
+         * and stock A-after. Reap of exact child must also succeed. */
+        __atomic_store_n(&p1536_stage,exposed?4u:5u,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1535_probe_inflight,0,__ATOMIC_RELEASE);
+    }
+    lck_mtx_unlock(&p1277_auto_lock);return ok?0:ECANCELED;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1536_write_finish,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1536_write_finish,"I","Exact worker verified file and stock terminal, never grants ordinary I/O exemption");
+static int p1536_write_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    unsigned seen=state>=1 && state<=3?0:__atomic_load_n(&p1536_payload_seen,__ATOMIC_ACQUIRE);
+    char out[320];snprintf(out,sizeof(out),"version=1 used=%u stage=%u ticket=%u seq=%u qualified=%u payload_seen=%u payload=%016llx long=%u scope=fixed_file_not_power_loss",
+        p1536_used,p1536_stage,p1536_ticket,p1536_seq,p1536_qualified,seen,(unsigned long long)(seen?p1536_payload_hash:0),p1536_long);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1536_write_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1536_write_stats,"A","Fixed scratch write evidence, qualified only after exact child exit");
 #endif

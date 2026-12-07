@@ -17,7 +17,7 @@ static uint64_t p1530_now_ms(void){
 }
 static int p1530_ticket_parse(const char *s){
     char *end=NULL;long v=strtol(s,&end,10);
-    return *s && end && !*end && v>=9 && v<=516?(int)v:-1;
+    return *s && end && !*end && v>=9 && v<=517?(int)v:-1;
 }
 static int p1530_work_safe(int ticket,uint64_t start){
     uint64_t now=p1530_now_ms();

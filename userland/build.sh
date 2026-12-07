@@ -388,6 +388,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		# the kept data volume to the flash every few seconds: the phone is reset, never shut down (src/var_sync.c)
 		$DYN -o obj/var_sync src/var_sync.c
 		$DYN -o obj/p1529_ufs_verify src/p1529_ufs_verify.c
+		$DYN -o obj/p1536_ufs_write src/p1536_ufs_write.c
 		$DYN -o obj/p1530_apfs_verify src/p1530_apfs_verify.c
 		# the device's name as the computer name, which lockdownd would write: bluetoothd's name, Bonjour's (src/devname.c)
 		$DYN -framework CoreFoundation -framework SystemConfiguration -lMobileGestalt -o obj/devname src/devname.c
@@ -704,6 +705,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 	[ -f obj/widget_boot ] && cp obj/widget_boot root/bin/
 	[ -f obj/var_sync ] && cp obj/var_sync root/bin/
 	[ -f obj/p1529_ufs_verify ] && cp obj/p1529_ufs_verify root/bin/
+	[ -f obj/p1536_ufs_write ] && cp obj/p1536_ufs_write root/bin/
 	[ -f obj/p1530_apfs_verify ] && cp obj/p1530_apfs_verify root/bin/
 	[ -f obj/devname ] && cp obj/devname root/bin/
 	[ -f obj/poster_retry ] && cp obj/poster_retry root/bin/

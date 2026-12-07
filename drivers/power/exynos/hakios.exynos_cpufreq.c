@@ -305,6 +305,10 @@ static int p1534_io_error;
 /* Read-only overlap witness: even epoch = no governor LITTLE request in flight. */
 static uint64_t p1535_rate_epoch,p1535_io_epoch_a,p1535_io_epoch_z,p1535_sample_epoch,p1535_sample_at,p1535_probe_epoch,p1535_probe_sample_at;
 static uint32_t p1535_sample_seq;
+/* One explicit fixed-file worker per boot; no exception for native I/O. */
+static unsigned p1536_used,p1536_stage,p1536_ticket,p1536_seq,p1536_qualified,p1536_long;
+static uint64_t p1536_tid,p1536_task,p1536_payload_hash;
+static uint32_t p1536_pid,p1536_payload_seen;
 static uint32_t p1535_io_khz_a,p1535_io_khz_z,p1535_probe_claimed,p1535_probe_inflight;
 static void p1534_rate_observe(uint64_t now,uint32_t khz);
 static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
@@ -2457,14 +2461,16 @@ static bool p1530_work_saver(void){
 static int p1530_work_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e==EAGAIN?EBUSY:e;
-    if(v<0 || v>4)return EINVAL;
+    if(v<0 || v>5)return EINVAL;
     P1277_ADMISSION(true,false);
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     bool ok=false;
     if(!v && p1530_work_state==1){p1531_work_cancel(7,0);ok=true;}
     else if(!v && p1530_work_state!=2){p1530_work_state=0;p1530_work_cmd=0;ok=true;}
     else if(v && p1530_work_state!=1 && p1530_work_state!=2 && !p1533_busy() && p1530_work_gen<64){
-        unsigned heat=0,reason=p1531_work_gate(true,&heat);
+        if(v==5 && (p1536_used || __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)!=0)){lck_mtx_unlock(&p1277_auto_lock);return EPERM;}
+        unsigned heat=0,reason=v==5?p1531_work_gate(false,&heat):p1531_work_gate(true,&heat);
+        if(v==5)p1536_used=1;
         p1530_work_gen++;p1530_work_cmd=(unsigned)v;p1530_work_state=1;
         p1531_work_queued=mach_absolute_time();p1531_work_claimed=p1531_work_terminal=0;
         p1531_work_reason=p1531_work_heat=0;
@@ -2476,7 +2482,7 @@ static int p1530_work_ctl(__unused struct sysctl_oid *o,__unused void *a,__unuse
     }
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_ctl,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_work_ctl,"I","Fixed awake workload: 1/2 APFS stock/qualified, 3/4 scratch stock/IRQ100, 0 cancel queued");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1530_work_ctl,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1530_work_ctl,"I","Fixed awake workload: 1/2 APFS, 3/4 scratch IRQ, 5 one-shot 949 scratch, 0 cancel queued");
 static int p1530_work_pending(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
@@ -2495,8 +2501,14 @@ static int p1530_work_ack(__unused struct sysctl_oid *o,__unused void *a,int don
         p1531_work_check();
         if(p1530_work_state==1){p1531_work_claimed=mach_absolute_time();p1530_work_state=2;ok=true;}
     }else if(done && p1530_work_state==2 && v/2==p1530_work_ticket()){
-        p1530_work_state=(v&1)?4:3;p1531_work_terminal=mach_absolute_time();
-        p1531_work_reason=(v&1)?5u:0u;ok=true;
+        bool failed=(v&1)!=0;
+        if(p1530_work_cmd==5){
+            failed=failed || (p1536_stage!=4 && p1536_stage!=5) || p1533_busy();
+            if(failed){p1536_stage=6;__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);}
+            else if(p1536_stage==4)p1536_qualified=1;
+        }
+        p1530_work_state=failed?4:3;p1531_work_terminal=mach_absolute_time();
+        p1531_work_reason=failed?5u:0u;ok=true;
     }
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:ECANCELED;
 }

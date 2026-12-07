@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),x=r('xnu/files/hakios_p125_impl.h'),h=r('drivers/power/hakios.thermal_provider.c'),w=r('drivers/wifi/hakios.sta.c');
-for(const k of ['p1274_ticks_ms(2500)','p1274_ticks_ms(8000)','p1274_ticks_ms(3000)','p143_thermal_mask(b,l,g,bat)','p1530_work_awake()','p1277_auto_table()','hakios_p124_ufs_safe()','p1533_samples>=3','p1533_low_ticks>=p1274_ticks_ms(1200)','!p1533_pass949','p1273_rate_matches(m,1053000u)','p1273_rate_matches(m,cur)','__atomic_store_n(&p1533_phase,6'])assert(f.includes(k),k);
+for(const k of ['p1274_ticks_ms(p1536_long?3500:2500)','p1274_ticks_ms(8000)','p1274_ticks_ms(3000)','p143_thermal_mask(b,l,g,bat)','p1530_work_awake()','p1277_auto_table()','hakios_p124_ufs_safe()','p1533_samples>=(p1536_long?5u:3u)','p1533_low_ticks>=p1274_ticks_ms(p1536_long?2000:1200)','!p1533_pass949','p1273_rate_matches(m,1053000u)','p1273_rate_matches(m,cur)','__atomic_store_n(&p1533_phase,6'])assert(f.includes(k),k);
 assert(!f.includes('dvfs_request(')&&!f.includes('set_rate('));
 for(const k of ['p1533_floor(now)','p1533_tick(now)','p1533_transition,1,__ATOMIC_SEQ_CST','p1533_ufs_refs,1,__ATOMIC_SEQ_CST','p1533_overlap,1','p1533_busy() || !p1530_work_awake()'])assert(c.includes(k),k);
 assert(u.indexOf('hakios_p1533_ufs_ref(true,0,part,len,0,0); /* reservation')<u.indexOf('bool floor_ref=hakios_p12713_ufs_enter()'));

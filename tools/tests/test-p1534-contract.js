@@ -4,7 +4,7 @@ const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos
 for(const k of ['P1534_ATTEMPT_LIMIT 3u','p1534_retry_ok','p1533_reason==128u || p1533_reason==144u','p1534_io_ready,__ATOMIC_ACQUIRE)==2','!__atomic_load_n(&p1534_io_errors','p1534_flush_fresh(now)','p1274_ticks_ms(750)','p1530_work_saver()','(unsigned)v==p1533_seq','p1534_rate_observe','p1534_floor_io'])assert(f.includes(k),k);
 assert(!f.includes('say("p1533-floor: begin'));assert(!f.includes('dvfs_request('));
 assert(v.indexOf('p1530_dispatch(display,terminating,ok);')<v.indexOf('p1534_flush_pending'));
-assert(v.includes('every==5 && !requested && display==1 && ok && !p1530_active_ticket'));
+assert(v.includes('every==5 && !requested && display==1 && ok && (!p1530_active_ticket || p1530_active_ticket%8==5)'));
 assert(v.includes('sync();')&&v.includes('fcntl(fd,F_FULLFSYNC)'));
 assert(c.includes('hakios_p1273_identity(&p1534_io_tid,&p1534_io_task,&p1534_io_pid)'));
 assert(c.includes('p1534_io_end=now')&&c.includes('p1534_rate_observe(mach_absolute_time(),c->cur)'));

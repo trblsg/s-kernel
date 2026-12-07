@@ -106,6 +106,8 @@ unsigned hakios_p1535_probe_begin(void);
 unsigned hakios_p1535_probe_begin(void){return 0;}
 bool hakios_p1535_probe_end(unsigned seq,unsigned part,int error);
 bool hakios_p1535_probe_end(__unused unsigned seq,__unused unsigned part,__unused int error){return false;}
+void hakios_p1536_write_payload(unsigned tag,const uint8_t *src,uint64_t len);
+void hakios_p1536_write_payload(__unused unsigned tag,__unused const uint8_t *src,__unused uint64_t len){}
 bool hakios_exynos_cpufreq_gov_start(void);
 bool
 hakios_exynos_cpufreq_gov_start(void)

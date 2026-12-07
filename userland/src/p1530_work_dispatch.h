@@ -32,12 +32,12 @@ static void p1530_dispatch(int display,int ending,int flush_ok){
     }
     if(ending || display!=1 || !flush_ok || p1530_active_ticket)return;
     int ticket=getint("kern.hakios.p1530_work_pending",0),cmd=ticket%8;
-    if(ticket<9 || ticket>516 || cmd<1 || cmd>4)return;
+    if(ticket<9 || ticket>517 || cmd<1 || cmd>5)return;
     if(p1530_send("kern.hakios.p1530_work_claim",ticket))return;
     p1530_active_ticket=ticket;
     char tag[16];snprintf(tag,sizeof(tag),"%d",ticket);
-    char *const args[]={cmd<=2?"/redwood/bin/p1530_apfs_verify":"/redwood/bin/p1529_ufs_verify",
-        cmd==1 || cmd==3?"0":cmd==2?"3":"100",tag,NULL};
+    char *const args[]={cmd==5?"/redwood/bin/p1536_ufs_write":cmd<=2?"/redwood/bin/p1530_apfs_verify":"/redwood/bin/p1529_ufs_verify",
+        cmd==5?"949":cmd==1 || cmd==3?"0":cmd==2?"3":"100",tag,NULL};
     char *const env[]={"PATH=/redwood/bin:/usr/bin:/bin",NULL};
     printf("p1530-work: ticket=%d cmd=%d launch=1\n",ticket,cmd);fflush(stdout);
     pid_t child=0;int err=posix_spawn(&child,args[0],NULL,NULL,args,env);
