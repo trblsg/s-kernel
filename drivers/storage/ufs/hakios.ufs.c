@@ -2943,9 +2943,13 @@ nufs_fnv(const uint8_t *p, uint64_t n)
  * SYSTEM ranges, using the ordinary native path. No writes, no raw contents
  * exported, no user-selected LBA. A match proves only the sampled reads. */
 extern int hakios_display_requested_on(void);
+extern unsigned hakios_p1535_probe_begin(void);
+extern bool hakios_p1535_probe_end(unsigned seq,unsigned part,int error);
 static int p1523_ufs_read_probe(__unused struct sysctl_oid *o,__unused void *a,int which,struct sysctl_req *req){
-    if(req->newptr || which<0 || which>5)return EINVAL;
-    bool timed=which>=3;if(timed)which-=3;
+    if(req->newptr || which<0 || which>6)return EINVAL;
+    bool overlap=which==6;
+    if(overlap && !req->oldptr){char size_only[224]={0};return SYSCTL_OUT(req,size_only,sizeof(size_only));}
+    bool timed=which>=3;if(overlap)which=0;else if(timed)which-=3;
     if(!ufs_ready || ufs_dead || !(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1)return EBUSY;
     uint32_t part=ufs_entry("SYSTEM");
     const uint64_t bytes=16384;
@@ -2958,16 +2962,29 @@ static int p1523_ufs_read_probe(__unused struct sysctl_oid *o,__unused void *a,i
     uint8_t *buf=kalloc_data((vm_size_t)bytes,Z_WAITOK);
     if(!buf)return ENOMEM;
     memset(buf,0xa5,(size_t)bytes);
+    unsigned seq=0;
+    if(overlap){
+        /* Only current native handoff path, no writable LBA and no exemption. */
+        if(ufs_nufs_on && !ufs_own)seq=hakios_p1535_probe_begin();
+        if(!seq){
+            kfree_data(buf,(vm_size_t)bytes);
+            const char *out="version=3 exercised=0 seq=0 exposed=0 scope=not_admitted";
+            return SYSCTL_OUT(req,out,strlen(out)+1);
+        }
+    }
     uint64_t start=mach_absolute_time();
     int error=ufs_read(part,off,buf,bytes);
     uint64_t elapsed=mach_absolute_time()-start,ns=0;
+    bool exposed=overlap && hakios_p1535_probe_end(seq,part,error);
     if(timed)absolutetime_to_nanoseconds(elapsed,&ns);
     if(!error && (!(ufs_own || ufs_nufs_on) || !ufshc_list_in() || hakios_display_requested_on()!=1))error=EIO;
     uint64_t hash=error?0:nufs_fnv(buf,bytes);
     kfree_data(buf,(vm_size_t)bytes);
     if(error)return error;
     char out[224];
-    if(timed)snprintf(out,sizeof(out),"version=2 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx read_us=%llu",
+    if(overlap)snprintf(out,sizeof(out),"version=3 exercised=1 seq=%u exposed=%u part=%u slot=%d offset=%llu bytes=%llu hash=%016llx read_us=%llu scope=ack_rate_no_transition",
+        seq,(unsigned)exposed,part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash,(unsigned long long)(ns/1000u));
+    else if(timed)snprintf(out,sizeof(out),"version=2 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx read_us=%llu",
         part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash,(unsigned long long)(ns/1000u));
     else snprintf(out,sizeof(out),"version=1 part=%u slot=%d offset=%llu bytes=%llu hash=%016llx",
         part,which,(unsigned long long)off,(unsigned long long)bytes,(unsigned long long)hash);
@@ -2979,6 +2996,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1523_ufs_read2,CTLTYPE_STRING|CTLFLAG_RD|CTLF
 #define P28_READ(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1528_ufs_read##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,(n)+3,p1523_ufs_read_probe,"A","Fixed read-only 16KiB SYSTEM sentinel plus read time")
 P28_READ(0);P28_READ(1);P28_READ(2);
 #undef P28_READ
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1535_ufs_read0,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,6,p1523_ufs_read_probe,"A","One fixed SYSTEM sentinel during measured 949 pulse; ordinary abort preserved");
 
 static void
 nufs_free_units(void)

@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),g=r('userland/src/gnssd.m'),a=r('userland/src/gps_app.m');
+for(const k of ['!running && !have_last && [state isEqualToString:@"off"] && !last_error','now-p1535_status_at>=10.0','p1535_status_at=mono_s();p1535_status_idle=idle','idleHeartbeatSeconds','if (running && ++n % 10 == 0) session_stats()'])assert(g.includes(k),k);
+assert(a.includes('#define GPS_STALE_SECONDS 5.0')&&a.includes('isEqualToNumber:@10')&&a.includes('staleSeconds=15.0')&&a.includes('isEqualToNumber:@0'));
+for(const k of ['p1535_sample_seq,p1533_seq,__ATOMIC_RELEASE','now-at<=p1274_ticks_ms(600)','p1535_probe_claimed','p1535_probe_inflight','p1534_io_tid==tid && p1534_io_task==task','p1534_io_op==0','p1534_io_bytes==16384','p1535_same_rate_window'])assert(f.includes(k),k);
+assert(c.includes('p1535_rate_epoch,1,__ATOMIC_SEQ_CST'));
+assert.equal((c.match(/p1535_rate_epoch,1,__ATOMIC_SEQ_CST/g)||[]).length,3);
+assert(c.includes('__atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE)'));
+assert(u.includes('if(ufs_nufs_on && !ufs_own)seq=hakios_p1535_probe_begin()'));
+assert(u.includes('bool overlap=which==6')&&u.includes('if(overlap)which=0'));
+assert(u.includes('int error=ufs_read(part,off,buf,bytes);'));
+assert(u.includes('hakios_p1535_probe_end(seq,part,error)')&&u.includes('scope=ack_rate_no_transition'));
+assert(!f.includes('dvfs_request(')&&!f.includes('set_rate('));
+console.log('PASS P1535 GNSS idle cache, paired freshness, fixed read-only overlap and unchanged I/O abort');

@@ -1384,6 +1384,11 @@ diag_status(NSMutableDictionary *d)
 	pthread_mutex_unlock(&sess_lock);
 }
 
+/* Only the disposable app status cache is coalesced, never fixes or session logs. */
+static double p1535_status_at;
+static bool p1535_status_idle;
+static unsigned long p1535_status_writes,p1535_status_skips;
+static bool p1535_idle_status(void){return !running && !have_last && [state isEqualToString:@"off"] && !last_error;}
 static void
 write_status(void)
 {
@@ -1434,6 +1439,8 @@ write_status(void)
 		if (first_fix_at > 0) d[@"ttffSeconds"] = @((float)(first_fix_at - running_since));
 		d[@"receiverOnSeconds"] = @((float)(running ? mono_s() - running_since : 0));
 		diag_status(d);
+		bool idle=p1535_idle_status();
+		if(idle)d[@"idleHeartbeatSeconds"]=@10;
 		d[@"updated"] = [NSDate date];
 		NSData *data = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0
 		                                                        options:0 error:nil];
@@ -1444,7 +1451,10 @@ write_status(void)
 
 			fchmod(fd, 0644);
 			close(fd);
-			if (ok && rename(STATUS_DIR "/.status.plist.new", STATUS_FILE) == 0) notify_post("com.hakios.gnssd.status");
+			if (ok && rename(STATUS_DIR "/.status.plist.new", STATUS_FILE) == 0) {
+				p1535_status_at=mono_s();p1535_status_idle=idle;p1535_status_writes++;
+				notify_post("com.hakios.gnssd.status");
+			}
 		}
 	}
 }
@@ -1463,8 +1473,11 @@ status_start(void)
 	dispatch_source_set_event_handler(tick, ^{
 		static unsigned n;
 
-		write_status();
+		bool idle=p1535_idle_status();double now=mono_s();
+		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=10.0)write_status();
+		else p1535_status_skips++;
 		if (running && ++n % 10 == 0) session_stats();
+		static unsigned ticks;if(++ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
 	});
 	dispatch_resume(tick);
 	notify_register_dispatch("com.hakios.gnssd.start", &token, q, ^(int t) {

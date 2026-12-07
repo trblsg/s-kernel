@@ -14,6 +14,8 @@ static unsigned p1533_phase,p1533_cancel,p1533_overlap,p1533_transition,p1533_io
 static uint64_t p1533_ufs_last;
 static unsigned p1533_ufs_refs,p1534_io_ready,p1534_io_errors;
 static int p1534_io_error;
+static uint64_t p1535_rate_epoch,p1535_sample_epoch,p1535_sample_at;
+static uint32_t p1535_sample_seq;
 static uint64_t time_now;
 static unsigned guard,physical=1053;
 static struct {unsigned cur;} clusters[1];
@@ -44,6 +46,7 @@ static void reset(unsigned mode){
     p1533_low_ticks=0;p1533_used|=1u<<mode;p1533_ufs_last=0;
     p1534_attempts[mode]=1;p1534_flush_at=999;p1534_restore_at=p1534_low_begin=p1534_low_total=0;
     p1533_ufs_refs=p1534_io_ready=p1534_io_errors=0;p1534_io_error=0;
+    p1535_sample_seq=0;p1535_sample_epoch=p1535_sample_at=0;p1535_rate_epoch=2;
     clusters[0].cur=1053000;physical=1053;guard=0;
 }
 int main(void){
@@ -53,6 +56,7 @@ int main(void){
     clusters[0].cur=949000;physical=949;p1534_rate_observe(1100,949000);
     step(1400);step(1800);step(2200);step(2600);
     assert(p1533_samples==4&&p1533_low_ticks==1600);
+    assert(p1535_sample_seq==p1533_seq && p1535_sample_epoch==2 && p1535_sample_at==2600);
     step(3500);assert(p1533_phase==3&&p1533_floor(3500)==0);
     clusters[0].cur=1053000;physical=1053;p1534_rate_observe(3550,1053000);step(3600);
     assert(p1533_phase==4&&p1533_pass949&&p1533_restore_khz==1053000);

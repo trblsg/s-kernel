@@ -302,6 +302,10 @@ static uint64_t p1533_ufs_last;
 static uint32_t p1534_io_claim,p1534_io_ready,p1534_io_errors,p1534_io_pid,p1534_io_op,p1534_io_part;
 static uint64_t p1534_io_at,p1534_io_end,p1534_io_tid,p1534_io_task,p1534_io_bytes;
 static int p1534_io_error;
+/* Read-only overlap witness: even epoch = no governor LITTLE request in flight. */
+static uint64_t p1535_rate_epoch,p1535_io_epoch_a,p1535_io_epoch_z,p1535_sample_epoch,p1535_sample_at,p1535_probe_epoch,p1535_probe_sample_at;
+static uint32_t p1535_sample_seq;
+static uint32_t p1535_io_khz_a,p1535_io_khz_z,p1535_probe_claimed,p1535_probe_inflight;
 static void p1534_rate_observe(uint64_t now,uint32_t khz);
 static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
 static uint32_t p1533_floor(uint64_t now);
@@ -820,6 +824,8 @@ unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t byte
                 __atomic_store_n(&p1533_io_abort,1,__ATOMIC_RELEASE);
                 if(!__atomic_exchange_n(&p1534_io_claim,1,__ATOMIC_ACQ_REL)){
                     tag=2;p1534_io_at=at;p1534_io_op=op;p1534_io_part=part;p1534_io_bytes=bytes;
+                    p1535_io_epoch_a=__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST);
+                    p1535_io_khz_a=__atomic_load_n(&clusters[0].cur,__ATOMIC_ACQUIRE);
                     hakios_p1273_identity(&p1534_io_tid,&p1534_io_task,&p1534_io_pid);
                     __atomic_store_n(&p1534_io_ready,1,__ATOMIC_RELEASE);
                 }
@@ -831,7 +837,10 @@ unsigned hakios_p1533_ufs_ref(bool enter,unsigned op,unsigned part,uint64_t byte
     }
     uint64_t now=mach_absolute_time();
     if(token && error)__atomic_fetch_add(&p1534_io_errors,1,__ATOMIC_RELAXED);
-    if(token==2){p1534_io_error=error;p1534_io_end=now;__atomic_store_n(&p1534_io_ready,2,__ATOMIC_RELEASE);}
+    if(token==2){p1534_io_error=error;p1534_io_end=now;
+        p1535_io_khz_z=__atomic_load_n(&clusters[0].cur,__ATOMIC_ACQUIRE);
+        p1535_io_epoch_z=__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&p1534_io_ready,2,__ATOMIC_RELEASE);}
     __atomic_store_n(&p1533_ufs_last,now,__ATOMIC_RELEASE);
     __atomic_fetch_sub(&p1533_ufs_refs,1,__ATOMIC_SEQ_CST);
     return 0;
@@ -1681,6 +1690,8 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
             else __atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         }
     }
+    bool p35_little=c==&clusters[0];
+    if(p35_little)__atomic_add_fetch(&p1535_rate_epoch,1,__ATOMIC_SEQ_CST);
 	e = dvfs_request(c->index, khz, answer);
 
 	residency(c, began);
@@ -1698,6 +1709,7 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 		p1274_dvfs_record(c,began,khz,max,e);
         if(p1533_busy()){__atomic_store_n(&p1533_dvfs_error,1,__ATOMIC_RELEASE);__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);}
         if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
+        if(p35_little)__atomic_add_fetch(&p1535_rate_epoch,1,__ATOMIC_SEQ_CST);
 		return;
 	}
 	if (c->changes < ANSWERS_LOGGED) {
@@ -1723,6 +1735,7 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 	p1274_dvfs_record(c,began,khz,max,0);
     if(c==&clusters[0])p1534_rate_observe(mach_absolute_time(),c->cur);
     if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
+    if(p35_little)__atomic_add_fetch(&p1535_rate_epoch,1,__ATOMIC_SEQ_CST);
 	took = mach_absolute_time() - began;
 	nums.acpm_n++;
 	nums.acpm_sum += took;

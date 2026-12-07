@@ -101,6 +101,11 @@ static void p1533_tick(uint64_t now){
             uint32_t cur=clusters[0].cur,m=cur==target?measure_mhz(&clusters[0]):0;
             if(cur==target && p1273_rate_matches(m,target) && !p1533_guard(p1533_mode,mach_absolute_time(),false)){
                 p1533_samples++;p1533_low_mhz=m;p1533_low_ticks+=now-p1533_sample_at;
+                if(p1533_mode==1){
+                    __atomic_store_n(&p1535_sample_epoch,__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST),__ATOMIC_RELAXED);
+                    __atomic_store_n(&p1535_sample_at,mach_absolute_time(),__ATOMIC_RELAXED);
+                    __atomic_store_n(&p1535_sample_seq,p1533_seq,__ATOMIC_RELEASE);
+                }
             }
             p1533_sample_at=now;
         }
@@ -137,13 +142,16 @@ static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unus
         if(state==1 || state==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         lck_mtx_unlock(&p1277_auto_lock);return state==6?EIO:0;
     }
-    if(p1533_busy() || p1534_attempts[v]>=P1534_ATTEMPT_LIMIT || ((p1533_used&(1u<<v)) && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
+    if(p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=P1534_ATTEMPT_LIMIT || ((p1533_used&(1u<<v)) && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
     if(!p1530_work_awake() || p1530_work_state==1 || p1530_work_state==2 || !p1277_auto_table() || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
         lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
     }
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
+    __atomic_store_n(&p1535_probe_claimed,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1535_sample_seq,0,__ATOMIC_RELEASE);
+    p1535_io_epoch_a=p1535_io_epoch_z=0;p1535_io_khz_a=p1535_io_khz_z=0;
     __atomic_store_n(&p1534_flush_at,0,__ATOMIC_RELEASE);
     p1534_restore_at=p1534_low_begin=p1534_low_total=0;
     p1534_io_at=p1534_io_end=p1534_io_tid=p1534_io_task=p1534_io_bytes=0;
@@ -225,4 +233,47 @@ static int p1534_floor_io(__unused struct sysctl_oid *o,__unused void *a,__unuse
     lck_mtx_unlock(&p1277_auto_lock);if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;return SYSCTL_OUT(req,out,(size_t)n+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_floor_io,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1534_floor_io,"A","First native reservation and completion, exact terminal ticket");
+/* Explicit fixed SYSTEM sentinel. No exception to the ordinary I/O abort.
+ * One read per candidate ticket. A concurrent transition invalidates evidence,
+ * never holds up the normal governor or I/O. */
+unsigned hakios_p1535_probe_begin(void);
+unsigned hakios_p1535_probe_begin(void){
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return 0;
+    uint64_t now=mach_absolute_time();
+    uint64_t epoch=__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST);
+    unsigned sample_seq=__atomic_load_n(&p1535_sample_seq,__ATOMIC_ACQUIRE);
+    uint64_t at=__atomic_load_n(&p1535_sample_at,__ATOMIC_RELAXED);
+    bool ok=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==2 && p1533_mode==1 &&
+        sample_seq==p1533_seq && sample_seq && at && now>=at && now-at<=p1274_ticks_ms(600) &&
+        __atomic_load_n(&p1535_sample_epoch,__ATOMIC_RELAXED)==epoch &&
+        now<p1533_until && !p1533_guard(1,now,false) &&
+        __atomic_load_n(&clusters[0].cur,__ATOMIC_ACQUIRE)==949000u &&
+        !(epoch&1u) && epoch==__atomic_load_n(&p1535_rate_epoch,__ATOMIC_SEQ_CST) &&
+        !__atomic_load_n(&p1533_transition,__ATOMIC_SEQ_CST) &&
+        !__atomic_load_n(&p1535_probe_claimed,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1534_io_claim,__ATOMIC_ACQUIRE);
+    unsigned seq=0;
+    if(ok){
+        __atomic_store_n(&p1535_probe_claimed,1,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1535_probe_inflight,1,__ATOMIC_RELEASE);
+        p1535_probe_epoch=epoch;p1535_probe_sample_at=at;seq=p1533_seq;
+    }
+    lck_mtx_unlock(&p1277_auto_lock);return seq;
+}
+static bool p1535_same_rate_window(uint32_t a,uint32_t z,uint64_t ea,uint64_t ez,uint64_t expected){
+    return a==949000u && z==949000u && ea==ez && ea==expected && !(ea&1u);
+}
+bool hakios_p1535_probe_end(unsigned seq,unsigned part,int error);
+bool hakios_p1535_probe_end(unsigned seq,unsigned part,int error){
+    uint64_t tid=0,task=0;uint32_t pid=0;hakios_p1273_identity(&tid,&task,&pid);
+    bool ok=seq && seq==p1533_seq && !error &&
+        __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 &&
+        p1534_io_tid==tid && p1534_io_task==task && p1534_io_pid==pid &&
+        p1534_io_op==0 && p1534_io_part==part && p1534_io_bytes==16384 &&
+        !p1534_io_error && p1534_io_end>=p1534_io_at &&
+        p1534_io_at>=p1535_probe_sample_at && p1534_io_at-p1535_probe_sample_at<=p1274_ticks_ms(600) &&
+        p1535_same_rate_window(p1535_io_khz_a,p1535_io_khz_z,p1535_io_epoch_a,p1535_io_epoch_z,p1535_probe_epoch);
+    __atomic_store_n(&p1535_probe_inflight,0,__ATOMIC_RELEASE);
+    return ok;
+}
 #endif

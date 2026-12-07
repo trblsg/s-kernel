@@ -5,8 +5,8 @@ const u=read('drivers/storage/ufs/hakios.ufs.c'), h=read('drivers/storage/ufs/ha
 const w=read('drivers/wifi/hakios.apple80211.c'), l=read('wifi/lx/brcmfmac/lx_cfg.c');
 const p=read('drivers/power/hakios.thermal_provider.c'), idle=read('drivers/power/exynos/hakios.p1277_idle.h');
 assert(p.includes('p1528_revision'));
-assert(u.includes('if(req->newptr || which<0 || which>5)return EINVAL'));
-assert(u.includes('bool timed=which>=3;if(timed)which-=3'));
+assert(u.includes('if(req->newptr || which<0 || which>6)return EINVAL'));
+assert(u.includes('bool timed=which>=3;if(overlap)which=0;else if(timed)which-=3'));
 assert(u.includes('const uint64_t bytes=16384') && u.includes('ufs_entry("SYSTEM")'));
 assert(u.includes('if(error)return error;') && u.includes('read_us=%llu'));
 assert(u.includes('P28_READ(0);P28_READ(1);P28_READ(2);'));

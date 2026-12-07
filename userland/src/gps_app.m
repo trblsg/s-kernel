@@ -883,7 +883,12 @@ gps_pair(NSDictionary *a, NSDictionary *b, NSString *k)
 {
 	double age;
 	NSDictionary *d = [self readStatus:&age];
-	BOOL fresh = d && age <= GPS_STALE_SECONDS;
+	/* Extended freshness is accepted only for an explicitly idle, no-fix record.
+	 * An old active fix or an old daemon remains on the original 5s limit. */
+	double staleSeconds=GPS_STALE_SECONDS;
+	if([gps_str(d,@"state") isEqualToString:@"off"] && [gps_num(d,@"fixType") isEqualToNumber:@0] &&
+	   [gps_num(d,@"idleHeartbeatSeconds") isEqualToNumber:@10] && !d[@"error"])staleSeconds=15.0;
+	BOOL fresh = d && age >= 0 && age <= staleSeconds;
 	NSString *state = fresh ? (gps_str(d, @"state") ?: @"?") : nil;
 
 	/* a pending Start / Pause ends when gnssd agrees, or after a while */
@@ -911,7 +916,7 @@ gps_pair(NSDictionary *a, NSDictionary *b, NSString *k)
 			_staleText.text = [NSString stringWithFormat:@"The last status is %@ old "
 			    "(more than %.0f s), so it is not shown.\n\ngnssd has stopped writing; "
 			    "this screen updates by itself once it writes again.",
-			    gps_duration(age), GPS_STALE_SECONDS];
+			    gps_duration(age), staleSeconds];
 		if ([_pending isEqualToString:@"start"])
 			sub = @"Start sent, but nothing is answering";
 		else if ([_pending isEqualToString:@"pause"])
