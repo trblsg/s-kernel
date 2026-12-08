@@ -263,7 +263,7 @@ static unsigned p1521_disp_reason,p1521_disp_phase;
  * The sysctl caller holds admission ownership, NOT acpm_lock while asleep. */
 static unsigned p1522_hold_request,p1522_hold_pending,p1522_hold_qual;
 #include "hakios.p1540_disp_trace.h"
-static void p1540_trace_phase(unsigned phase,unsigned samples,unsigned elapsed,unsigned seen,unsigned restored){
+static void p1540_hold_phase(unsigned phase,unsigned samples,unsigned elapsed,unsigned seen,unsigned restored){
     if(p1522_hold_request)p1540_trace_publish(0,phase,samples,elapsed,seen,restored,0,0);
 }
 /* Ordering bits may contain host-only qualification. Never call those optical. */
@@ -366,7 +366,7 @@ void hakios_p152_disp_review(void){
     lck_mtx_unlock(&acpm_lock);
 }
 static bool p152_disp_pulse_locked(unsigned want){
-    p1540_trace_phase(P1540_ENTRY,0,0,0,0);
+    p1540_hold_phase(P1540_ENTRY,0,0,0,0);
     printf("p1524-disp: phase=entry target=%u hold_ms=%u\n",want,p1522_hold_request);
     struct p545_cmu_rates r;
     p152_disp_attempts++;
@@ -388,10 +388,10 @@ static bool p152_disp_pulse_locked(unsigned want){
        (want==134000 && (p152_disp_qual&2u)))reason|=D21_ORDER;
     if(reason)return p1521_refuse(2,reason);
     __atomic_store_n(&p152_disp_busy,true,__ATOMIC_RELEASE);
-    p1540_trace_phase(P1540_GATE_CLOSE,0,0,0,0);
+    p1540_hold_phase(P1540_GATE_CLOSE,0,0,0,0);
     printf("p1524-disp: phase=gate_close\n");
     if(!p545_disp_close()){__atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return p1521_refuse(3,D21_GATE);}
-    p1540_trace_phase(P1540_GATE_CLOSED,0,0,0,0);
+    p1540_hold_phase(P1540_GATE_CLOSED,0,0,0,0);
     printf("p1524-disp: phase=gate_closed\n");
     uint32_t epoch=0;
     if(!hakios_p148_guarded_off())reason|=D21_OFF;
@@ -413,19 +413,19 @@ static bool p152_disp_pulse_locked(unsigned want){
     }
     p152_disp_epoch=epoch;p152_disp_last=want;p152_disp_seen=p152_disp_restored=0;
     p545_disp_touched=false;
-    p1540_trace_phase(P1540_SET200,0,0,0,0);
+    p1540_hold_phase(P1540_SET200,0,0,0,0);
     printf("p1524-disp: phase=set200_begin epoch=%u\n",epoch);
     bool low=p545_disp_set_locked(200000) && p545_disp_wait_rate(200000,false);
     printf("p1524-disp: phase=set200_end ok=%u\n",(unsigned)low);
     if(low && want==134000){
-        p1540_trace_phase(P1540_SET134,0,0,p545_disp_seen,0);
+        p1540_hold_phase(P1540_SET134,0,0,p545_disp_seen,0);
         low=hakios_p148_guarded_off() && !p545_disp_demand() && !hakios_p1271463_thermal_stopped() &&
             (!p1522_hold_request || p1540_trace_budget(p1522_hold_request*1000u+2000000u)) &&
             hakios_p152_ready() && p545_disp_set_locked(134000) && p545_disp_wait_rate(134000,false);
     }
     if(low){
         p152_disp_seen=p545_disp_seen;
-        p1540_trace_phase(P1540_LOW_VERIFIED,0,0,p152_disp_seen,0);
+        p1540_hold_phase(P1540_LOW_VERIFIED,0,0,p152_disp_seen,0);
         printf("p1524-disp: phase=low_verified seen=%u\n",p152_disp_seen);
         if(p1522_hold_request){
             uint64_t start=mach_absolute_time(),until=deadline_us(p1522_hold_request*1000u);
@@ -434,17 +434,17 @@ static bool p152_disp_pulse_locked(unsigned want){
              * and closed reader gate still exclude other display owners.
              * Wake revokes guarded OFF then waits for bounded rollback. */
             do{
-                p1540_trace_phase(P1540_DWELL_SLEEP,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
+                p1540_hold_phase(P1540_DWELL_SLEEP,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
                 if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_unlock\n");
                 lck_mtx_unlock(&acpm_lock);
                 delay_for_interval(50,NSEC_PER_MSEC);
-                p1540_trace_phase(P1540_DWELL_RELOCK,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
+                p1540_hold_phase(P1540_DWELL_RELOCK,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
                 if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_relock_begin\n");
                 lck_mtx_lock(&acpm_lock);
                 if(!p1522_hold_samples)printf("p1524-disp: phase=dwell_relock_end\n");
                 uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
                 p1522_hold_elapsed=(unsigned)(ns/NSEC_PER_MSEC);
-                p1540_trace_phase(P1540_DWELL_CHECK,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
+                p1540_hold_phase(P1540_DWELL_CHECK,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
                 if(!hakios_p148_guarded_off() || p545_disp_demand() ||
                    !hakios_p152_ready() || hakios_p1271463_thermal_stopped() ||
                    !hakios_p152_disp_idle() || p545_dvfs_uncertain || !p1540_trace_budget(1000000u)){low=false;break;}
@@ -463,7 +463,7 @@ static bool p152_disp_pulse_locked(unsigned want){
     bool clean=!reason;
     /* Even an unacknowledged SET could have reached firmware. Never
      * reopen on uncertainty, even if a later snapshot looks stock. */
-    p1540_trace_phase(P1540_RESTORE,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
+    p1540_hold_phase(P1540_RESTORE,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,0);
     printf("p1524-disp: phase=restore_begin clean=%u\n",(unsigned)clean);
     bool restored=(!p545_disp_touched || p545_disp_set_locked(400000)) &&
         p545_disp_wait_rate(400000,true) && p545_disp_domain_on() &&
@@ -480,7 +480,7 @@ static bool p152_disp_pulse_locked(unsigned want){
         __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);return false;
     }
     p152_disp_restored=p545_disp_restored;
-    p1540_trace_phase(P1540_REOPEN,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,p152_disp_restored);
+    p1540_hold_phase(P1540_REOPEN,p1522_hold_samples,p1522_hold_elapsed,p152_disp_seen,p152_disp_restored);
     p545_disp_open();
     printf("p1524-disp: phase=restore_end rate=%u\n",p152_disp_restored);
     if(clean){p152_disp_pending=want;if(p1522_hold_request)p1522_hold_pending=p1522_hold_request;else p152_disp_pulses++;}
