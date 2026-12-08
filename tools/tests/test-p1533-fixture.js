@@ -46,6 +46,7 @@ static void reset(unsigned mode){
     p1533_reason=p1533_samples=p1533_stock_mhz=p1533_low_mhz=p1533_restore_mhz=p1533_restore_khz=0;
     p1533_low_ticks=0;p1533_used|=1u<<mode;p1533_ufs_last=0;
     p1534_attempts[mode]=1;p1534_flush_at=999;p1534_restore_at=p1534_low_begin=p1534_low_total=0;
+    p1540_restore_enter=p1540_restore_ack=0;
     p1533_ufs_refs=p1534_io_ready=p1534_io_errors=0;p1534_io_error=0;
     p1535_sample_seq=0;p1535_sample_epoch=p1535_sample_at=0;p1535_rate_epoch=2;
     clusters[0].cur=1053000;physical=1053;guard=0;p1536_long=0;p1537_used=p1537_active=p1538_adaptive_long=p1538_adaptive_quiet=0;p1537_until=p1537_ack_ticks=0;
@@ -59,7 +60,8 @@ int main(void){
     assert(p1533_samples==4&&p1533_low_ticks==1600);
     assert(p1535_sample_seq==p1533_seq && p1535_sample_epoch==2 && p1535_sample_at==2600);
     step(3500);assert(p1533_phase==3&&p1533_floor(3500)==0);
-    clusters[0].cur=1053000;physical=1053;p1534_rate_observe(3550,1053000);step(3600);
+    clusters[0].cur=1053000;physical=1053;p1540_rate_ack_observe(3550,1053000);p1534_rate_observe(3550,1053000);step(3600);
+    assert(p1540_restore_enter==3500 && p1540_restore_ack==3550 && p1534_restore_at==3600);
     assert(p1533_phase==4&&p1533_pass949&&p1533_restore_khz==1053000);
     assert(p1534_low_total==2450 && !p1534_retry_ok(1,4));
     reset(1);p1536_long=1;step(1000);assert(p1533_until==4500);

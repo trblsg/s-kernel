@@ -99,15 +99,15 @@ int main(void){
     reset();late_demand=true;assert(p152_disp_pulse_locked(200000)&&sets==2&&rate==400000&&!closed&&!p152_disp_pending);
     reset();fail_lower=uncertain_lower=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
     reset();fail_restore=true;assert(!p152_disp_pulse_locked(200000)&&p152_disp_fault&&closed&&!p152_disp_busy);
-    reset();p152_disp_qual=3;p1522_hold_request=20000;
+    reset();p152_disp_qual=3;p1522_hold_request=20000;p1540_trace_publish(200020,P1540_WAIT_ACPM,0,0,0,0,0,0);
     assert(p152_disp_pulse_locked(200000)&&sets==0&&!closed&&p1521_disp_reason==D21_ORDER);
-    p1522_hold_request=5000;lck_mtx_lock(&acpm_lock);
+    p1522_hold_request=5000;p1540_trace_publish(200005,P1540_WAIT_ACPM,0,0,0,0,0,0);lck_mtx_lock(&acpm_lock);
     assert(p152_disp_pulse_locked(200000)&&sets==2&&!closed&&p1522_hold_pending==5000&&p1522_hold_samples==100&&p1522_hold_elapsed==5000);
     lck_mtx_unlock(&acpm_lock);display=1;review_epoch=1;hakios_p152_disp_review();assert(p1522_hold_qual==1&&!p1522_hold_pending);
-    display=0;epoch=2;p1522_hold_request=20000;lck_mtx_lock(&acpm_lock);
+    display=0;epoch=2;p1522_hold_request=20000;p1540_trace_publish(200020,P1540_WAIT_ACPM,0,0,0,0,0,0);lck_mtx_lock(&acpm_lock);
     assert(p152_disp_pulse_locked(200000)&&sets==4&&!closed&&p1522_hold_pending==20000);
     lck_mtx_unlock(&acpm_lock);display=1;review_epoch=2;hakios_p152_disp_review();assert(p1522_hold_qual==3);
-    display=0;epoch=3;p1522_hold_request=60000;late_demand=true;lck_mtx_lock(&acpm_lock);
+    display=0;epoch=3;p1522_hold_request=60000;p1540_trace_publish(200060,P1540_WAIT_ACPM,0,0,0,0,0,0);late_demand=true;lck_mtx_lock(&acpm_lock);
     assert(p152_disp_pulse_locked(200000)&&sets==6&&!closed&&!p1522_hold_pending&&p1522_hold_qual==3&&p1522_hold_elapsed==50);
     lck_mtx_unlock(&acpm_lock);
     puts("Rev15.2.2 actual park pulse/hold ladder, early wake, ordered visual qualification and rollback fence PASS");
@@ -132,7 +132,8 @@ int main(void){
 }
 `;
 assert(process.argv.length===3);
-const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched')+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+cut('static void p1526_control_publish','static int p1522_disp_hold_sysctl')+reset+main;
+const trace=fs.readFileSync(path.join(__dirname,'../../drivers/soc/exynos/hakios.p1540_disp_trace.h'),'utf8');
+const generated=pre+cut('static unsigned p1521_disp_reason,p1521_disp_phase;','/* A thermal stop is already latched').replace('#include "hakios.p1540_disp_trace.h"',trace)+cut('void hakios_p152_disp_review(void){','static bool p152_disp_pulse_locked')+cut('static bool p152_disp_pulse_locked','static int p152_disp_probe_sysctl')+cut('static void p1526_control_publish','static int p1522_disp_hold_sysctl')+reset+main;
 const resetAt=generated.indexOf('static void reset(void){');
 const holdAt=generated.indexOf('static unsigned p1522_hold_request,');
 const samplesAt=generated.indexOf('static unsigned p1522_hold_samples,');

@@ -37,6 +37,7 @@ bool hakios_p152_disp_exit(void);
 void hakios_p152_disp_review(void);
 bool hakios_p1524_disp_no_attempt(void);
 bool hakios_p1539_disp_rearm_ready(void);
+bool hakios_p1540_disp_trace(char *out,size_t capacity);
 bool hakios_p1538_disp_host_ready(void);
 bool hakios_p1538_disp_host_review(void);
 bool hakios_p152_disp_idle(void);
@@ -67,6 +68,7 @@ bool hakios_p152_disp_exit(void){return true;}
 void hakios_p152_disp_review(void){}
 bool hakios_p1524_disp_no_attempt(void){return false;}
 bool hakios_p1539_disp_rearm_ready(void){return false;}
+bool hakios_p1540_disp_trace(__unused char *out,__unused size_t capacity){return false;}
 bool hakios_p1538_disp_host_ready(void){return false;}
 bool hakios_p1538_disp_host_review(void){return false;}
 bool hakios_p545_disp_restored(void){return true;}

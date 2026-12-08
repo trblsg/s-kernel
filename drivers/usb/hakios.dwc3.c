@@ -1402,7 +1402,17 @@ static unsigned p1522_hold_usb_state; /* 0 idle, 1 executing, 2 completed */
 static int32_t p1522_hold_usb_value;
 static int p1522_hold_usb_error;
 static bool p1522_hold_usb_quiescing;
-static uint64_t p1523_hold_usb_progress;
+static uint64_t p1523_hold_usb_progress,p1540_hold_usb_queued_at;
+/* Observational, lock-free ACPM trace. The heartbeat path never calls a
+ * second sysctl or blocks behind the hold worker's lock. */
+extern bool hakios_p1540_disp_trace(char *out,size_t capacity);
+static void p1540_hold_usb_trace(int32_t value){
+    if(value!=200005 && value!=200020 && value!=200060 &&
+       value!=134005 && value!=134020 && value!=134060)return;
+    char out[300];
+    if(hakios_p1540_disp_trace(out,sizeof(out)))con("usb: p1540 disp trace %s\n",out);
+    else con("usb: p1540 disp trace busy (no proof)\n");
+}
 static char p1524_dir_usb_result[256];
 static const char *p1527_dir_node(int32_t v){
     switch(v){
@@ -1427,7 +1437,14 @@ p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
         p1522_hold_usb_error=kernel_sysctlbyname(node,p1524_dir_usb_result,&n,NULL,0);
         if(!p1522_hold_usb_error && (n==0 || n>sizeof(p1524_dir_usb_result) ||
            !memchr(p1524_dir_usb_result,0,n)))p1522_hold_usb_error=EIO;
-    }else p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
+    }else{
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(mach_absolute_time()-p1540_hold_usb_queued_at,&ns);
+        bool low_hold=value==200005 || value==200020 || value==200060 ||
+            value==134005 || value==134020 || value==134060;
+        if(low_hold && ns>NSEC_PER_SEC)p1522_hold_usb_error=ETIMEDOUT;
+        else p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
+    }
     __atomic_store_n(&p1522_hold_usb_state,2u,__ATOMIC_RELEASE);
 }
 static void
@@ -1440,6 +1457,7 @@ p1522_hold_usb_complete(void)
         if(ns>=2ull*NSEC_PER_SEC){
             p1523_hold_usb_progress=now;
             con("usb: p1523 hold worker running value=%d; transport live, not clock proof\n",p1522_hold_usb_value);
+            p1540_hold_usb_trace(p1522_hold_usb_value);
         }
         return;
     }
@@ -1453,6 +1471,7 @@ p1522_hold_usb_complete(void)
         else con("usb: %s = %s\n",node,p1524_dir_usb_result);
         return;
     }
+    p1540_hold_usb_trace(value);
     con("usb: p1522 hold worker complete value=%d error=%d\n",value,error);
     con("usb: sysctl kern.hakios.p1522_disp_hold=%d: %s (%d)\n",
         value,error==0?"set":errno_name(error),error);
@@ -1485,7 +1504,7 @@ p1522_hold_usb_dispatch(const char *arg)
         else con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
     }
     p1522_hold_usb_value=value;
-    p1523_hold_usb_progress=mach_absolute_time();
+    p1540_hold_usb_queued_at=p1523_hold_usb_progress=mach_absolute_time();
     __atomic_store_n(&p1522_hold_usb_state,1u,__ATOMIC_RELEASE);
     thread_t thread;
     if(kernel_thread_start(p1522_hold_usb_worker,NULL,&thread)!=KERN_SUCCESS){

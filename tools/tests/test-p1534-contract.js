@@ -7,7 +7,7 @@ assert(v.indexOf('p1530_dispatch(display,terminating,ok);')<v.indexOf('p1534_flu
 assert(v.includes('every==5 && !requested && display==1 && ok && (!p1530_active_ticket || p1530_active_ticket%8==5)'));
 assert(v.includes('sync();')&&v.includes('fcntl(fd,F_FULLFSYNC)'));
 assert(c.includes('hakios_p1273_identity(&p1534_io_tid,&p1534_io_task,&p1534_io_pid)'));
-assert(c.includes('p1534_io_end=now')&&c.includes('p1534_rate_observe(mach_absolute_time(),c->cur)'));
+assert(c.includes('p1534_io_end=now')&&c.includes('p1534_rate_observe(at,c->cur)'));
 assert(u.includes('hakios_p1533_ufs_ref(false,1,part,len,p34_tag,ENXIO)'));
 for(const k of ['v!=120 && v!=300','p1534_apfs_deadline','mach_absolute_time()<until','p1534_apfs_slots,acquire)!=3','!p1534_apfs_live()','os_atomic_inc(&p1525_policy_gen,acq_rel)','p1523_apfs_cursor_opt,0,release'])assert(a.includes(k),k);
 assert(r('xnu/fork.sh').includes('p1534-apfs-lease.mjs'));

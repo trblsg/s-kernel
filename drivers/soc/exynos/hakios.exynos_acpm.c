@@ -159,6 +159,15 @@ static uint64_t p149_dvfs_first_at;
 /* Rev15 channel0 queue lifecycle. Under existing acpm_lock only. */
 static uint64_t p150_answers,p150_mismatch,p150_arrivals,p150_retry_ok,p150_retry_fail,p150_full,p150_stale_drained;
 static uint32_t p1537_arrival_seq,p1537_arrival_rear,p1537_arrival_front,p1537_arrival_next,p1537_arrival_found,p1537_arrival_head;
+/* P1540: classify observational empty-snapshot races only after the
+ * exact slot is consumed by the SAME request. No change to queue writes,
+ * retry, timeout or DVFS authority. All state under acpm_lock. */
+static uint64_t p1540_arrival_matched,p1540_arrival_unclassified;
+static uint32_t p1540_arrival_seq,p1540_arrival_slot;
+static bool p1540_arrival_pending;
+static void p1540_arrival_abandon(void){
+    if(p1540_arrival_pending){p1540_arrival_pending=false;p1540_arrival_unclassified++;}
+}
 static uint32_t p150_first_queue[5],p150_first_attempt,p150_first_screen,p150_first_consumed;
 static uint32_t p150_first_outcome,p150_first_reply[4];
 static uint64_t p150_first_elapsed;
@@ -244,6 +253,7 @@ copy_string(uint32_t off, char *out, uint32_t len)
 static void
 drain(struct channel *c, uint32_t id)
 {
+    if(id==HAKIOS_ACPM_CH_DVFS)p1540_arrival_abandon();
 	uint32_t front = srd(c->out_front);
 
     uint32_t rear=srd(c->out_rear);
@@ -404,10 +414,21 @@ take_answer(struct channel *c, uint32_t id, uint32_t seq, uint32_t cmd[4])
 	}
     uint64_t arrivals=p150_arrivals;
     p150_retire_answer(c,id,front);
+    if(id==HAKIOS_ACPM_CH_DVFS && p1540_arrival_pending && rear!=front){
+        if(found && seq==p1540_arrival_seq && rear==p1540_arrival_slot &&
+           front==(rear+1u)%c->len){
+            p1540_arrival_pending=false;p1540_arrival_matched++;
+        }else p1540_arrival_abandon();
+    }
     if(id==HAKIOS_ACPM_CH_DVFS && arrivals!=p150_arrivals){
         p1537_arrival_seq=seq;p1537_arrival_rear=rear;p1537_arrival_front=front;
         p1537_arrival_found=found;p1537_arrival_head=UINT32_MAX;
         if(p1537_arrival_next<c->len){__builtin_arm_dsb(15);p1537_arrival_head=(srd(c->out_base+front*c->elem)&SEQ_MASK)>>SEQ_SHIFT;}
+        p1540_arrival_abandon();
+        if(!found && rear==front && p1537_arrival_next==(front+1u)%c->len &&
+           p1537_arrival_head==seq && seq>=1u && seq<=63u){
+            p1540_arrival_pending=true;p1540_arrival_seq=seq;p1540_arrival_slot=front;
+        }else p1540_arrival_unclassified++;
     }
 	return found;
 }
@@ -963,6 +984,20 @@ static int p1537_acpm_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_acpm_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_acpm_stats,"A","Latest publication race snapshot; no drain or write authority");
+static int p1540_acpm_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    lck_mtx_lock(&acpm_lock);
+    struct channel *c=&channels[HAKIOS_ACPM_CH_DVFS];
+    bool valid=acpm_ready && c->usable && !c->buffer && c->len>=2;
+    uint32_t front=valid?srd(c->out_front):UINT32_MAX,rear=valid?srd(c->out_rear):UINT32_MAX;
+    valid=valid && front<c->len && rear<c->len;
+    char out[300];
+    snprintf(out,sizeof(out),"version=1 arrivals=%llu matched=%llu unclassified=%llu pending=%u seq=%u slot=%u live_front=%u live_rear=%u len=%u valid=%u scope=exact_retired_publication",
+        (unsigned long long)p150_arrivals,(unsigned long long)p1540_arrival_matched,
+        (unsigned long long)p1540_arrival_unclassified,(unsigned)p1540_arrival_pending,
+        p1540_arrival_seq,p1540_arrival_slot,front,rear,c->len,(unsigned)valid);
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1540_acpm_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1540_acpm_stats,"A","Exact consumed publication events; observational only");
 
 /* Rev14.8 Stage0: build the exact FVP candidate from the loader's
  * validated ECT MINLOCK and two matching FVMAP snapshots. No channel1

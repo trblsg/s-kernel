@@ -18,6 +18,14 @@ static uint64_t p1537_until,p1537_ack_ticks;
 static bool p1537_is_active(void){return __atomic_load_n(&p1537_active,__ATOMIC_ACQUIRE)!=0;}
 static unsigned p1537_attempt_limit(unsigned mode){return p1537_is_active() && mode==1?(p1538_adaptive_long?8u:P1537_LIMIT):P1534_ATTEMPT_LIMIT;}
 static uint64_t p1534_flush_at,p1534_restore_at,p1534_low_begin,p1534_low_total;
+/* Separate governor response, actual acknowledged stock request, and
+ * subsequent physical measurement. Observational; no faster write path. */
+static uint64_t p1540_restore_enter,p1540_restore_ack;
+static void p1540_rate_ack_observe(uint64_t now,uint32_t khz){
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    if((state==2 || state==3) && khz>=1053000u && !p1540_restore_ack &&
+       (p1534_low_begin || __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE)))p1540_restore_ack=now;
+}
 static bool p1534_flush_fresh(uint64_t now){
     uint64_t at=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
     return at && now>=at && now-at<=p1274_ticks_ms(750);
@@ -85,6 +93,7 @@ static uint32_t p1533_floor(uint64_t now){
     return s9_p124_floor_request(p1533_mode);
 }
 static void p1533_restore(uint64_t now,unsigned reason){
+    p1540_restore_enter=mach_absolute_time();
     p1533_reason=reason;p1533_restore_until=now+p1274_ticks_ms(3000);
     __atomic_store_n(&p1533_phase,3,__ATOMIC_RELEASE);
 }
@@ -187,6 +196,7 @@ static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unus
     p1535_io_epoch_a=p1535_io_epoch_z=0;p1535_io_khz_a=p1535_io_khz_z=0;
     __atomic_store_n(&p1534_flush_at,0,__ATOMIC_RELEASE);
     p1534_restore_at=p1534_low_begin=p1534_low_total=0;
+    p1540_restore_enter=p1540_restore_ack=0;
     p1534_io_at=p1534_io_end=p1534_io_tid=p1534_io_task=p1534_io_bytes=0;
     p1534_io_pid=p1534_io_op=p1534_io_part=0;p1534_io_error=0;
     __atomic_store_n(&p1534_io_claim,0,__ATOMIC_RELEASE);
@@ -266,6 +276,23 @@ static int p1534_floor_io(__unused struct sysctl_oid *o,__unused void *a,__unuse
     lck_mtx_unlock(&p1277_auto_lock);if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;return SYSCTL_OUT(req,out,(size_t)n+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_floor_io,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1534_floor_io,"A","First native reservation and completion, exact terminal ticket");
+static int p1540_floor_timing(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    unsigned ready=__atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE);
+    if((state>=1 && state<=3) || ready==1 || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
+        lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
+    }
+    char out[384];
+    int n=snprintf(out,sizeof(out),"version=1 seq=%u state=%u io_ready=%u io_at=%llu io_end=%llu restore_enter=%llu stock_ack=%llu physical=%llu scope=ordered_ticks_not_forced_restore",
+        p1533_seq,state,ready,(unsigned long long)p1534_io_at,(unsigned long long)p1534_io_end,
+        (unsigned long long)p1540_restore_enter,(unsigned long long)p1540_restore_ack,(unsigned long long)p1534_restore_at);
+    lck_mtx_unlock(&p1277_auto_lock);
+    if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
+    return SYSCTL_OUT(req,out,(size_t)n+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1540_floor_timing,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1540_floor_timing,"A","Terminal governor timing split; no I/O delay or write authority");
 /* Explicit fixed SYSTEM sentinel. No exception to the ordinary I/O abort.
  * One read per candidate ticket. A concurrent transition invalidates evidence,
  * never holds up the normal governor or I/O. */

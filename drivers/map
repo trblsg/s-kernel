@@ -133,6 +133,7 @@ soc/exynos bsd/dev/hakios.exynos_spi.c
 soc/exynos bsd/dev/hakios.exynos_acpm.c
 soc/exynos bsd/dev/hakios.p127545_cmu.h
 soc/exynos bsd/dev/hakios.p127545_disp.h
+soc/exynos bsd/dev/hakios.p1540_disp_trace.h
 soc/exynos bsd/dev/hakios.p127545_ect.h
 soc/exynos bsd/dev/hakios.p127545_ect_abi.h
 soc/exynos bsd/dev/hakios.p127545_int_bounds.h

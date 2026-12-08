@@ -311,6 +311,7 @@ static uint64_t p1536_tid,p1536_task,p1536_payload_hash;
 static uint32_t p1536_pid,p1536_payload_seen;
 static uint32_t p1535_io_khz_a,p1535_io_khz_z,p1535_probe_claimed,p1535_probe_inflight;
 static void p1534_rate_observe(uint64_t now,uint32_t khz);
+static void p1540_rate_ack_observe(uint64_t now,uint32_t khz);
 static bool p1533_busy(void){unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);return (s>=1 && s<=3)||s==6;}
 static uint32_t p1533_floor(uint64_t now);
 static void p1277_admission_exit(bool *held){if(*held)lck_mtx_unlock(&p1277_admission_lock);}
@@ -1737,7 +1738,7 @@ set_rate(struct cluster *c, uint32_t khz, uint32_t max)
 		}
 	}
 	p1274_dvfs_record(c,began,khz,max,0);
-    if(c==&clusters[0])p1534_rate_observe(mach_absolute_time(),c->cur);
+    if(c==&clusters[0]){uint64_t at=mach_absolute_time();p1540_rate_ack_observe(at,c->cur);p1534_rate_observe(at,c->cur);}
     if(p33)__atomic_store_n(&p1533_transition,0,__ATOMIC_SEQ_CST);
     if(p35_little)__atomic_add_fetch(&p1535_rate_epoch,1,__ATOMIC_SEQ_CST);
 	took = mach_absolute_time() - began;
