@@ -20,8 +20,6 @@ struct channel {uint32_t out_rear,out_front,out_base,len,elem;};
 static uint32_t mem[128],irq,inject_slot,inject_front,inject_seq;
 static uint32_t mbox,clears;
 static bool inject;
-static uint64_t p150_arrivals,p150_answers,p150_mismatch;
-static uint32_t p1537_arrival_seq,p1537_arrival_rear,p1537_arrival_front,p1537_arrival_next,p1537_arrival_found,p1537_arrival_head;
 static uint32_t srd(uint32_t off){
     uint32_t v=mem[off];
     if(inject && off==inject_slot){
@@ -50,10 +48,16 @@ int main(void){
  assert(take_answer(&c,0,10,cmd) && mem[1]==1);
  mem[2]=3;unsigned old=clears;assert(!take_answer(&c,0,10,cmd)&&clears==old);
  assert(p150_answers==2 && p150_mismatch==2 && p150_arrivals==2);
+ /* Both legacy races scanned a nonempty snapshot with a mismatch.
+  * Never classify these as the benign empty-snapshot P1540 case. */
+ assert(!p1540_arrival_pending && p1540_arrival_matched==0 && p1540_arrival_unclassified==2);
+ assert(!p150_retry_ok && !p150_retry_fail && !p150_full && !p150_stale_drained);
  puts("Rev15 actual ACPM queue snapshot and wrap race PASS");
 }
 `;
-fs.writeFileSync(process.argv[2],pre+cut(a,'static void p150_retire_answer','static void p150_timeout_context')+cut(a,'static bool\ntake_answer','static int\nrequest_queue')+main);
+// Pull the production accounting declarations and helper together with
+// take_answer, rather than keeping a stale shadow of ACPM state in the mock.
+fs.writeFileSync(process.argv[2],pre+cut(a,'static uint64_t p150_answers','static uint32_t p150_first_queue')+cut(a,'static void p150_retire_answer','static void p150_timeout_context')+cut(a,'static bool\ntake_answer','static int\nrequest_queue')+main);
 const u=read('drivers/storage/ufs/hakios.ufs.c');
 const upre=String.raw`
 #include <assert.h>
