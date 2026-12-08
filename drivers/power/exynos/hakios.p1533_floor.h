@@ -163,14 +163,28 @@ static void p1533_tick(uint64_t now){
     }
     if(now>=p1533_restore_until){p1533_reason|=1024;__atomic_store_n(&p1533_phase,6,__ATOMIC_RELEASE);}
 }
-static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
-    if(e || !req->newptr)return e;
+/* Governor-owned automatic requests use exactly the same admission and
+ * flush-ticket initialization as the host path. No extra rate writer. */
+static unsigned p1541_auto,p1541_auto_stop,p1541_auto_quiet,p1541_auto_seen;
+static uint64_t p1541_auto_next;
+/* Preserve the last completed native abort even if a subsequent ticket
+ * succeeds. Native identity still is not original application identity. */
+static struct {
+    uint32_t seq,reason,pid,part,op;
+    uint64_t task,tid,bytes,at,end,enter,ack,physical;
+} p1541_abort;
+static unsigned p1541_abort_count;
+static int p1533_request(int v,bool automatic){
     if(v<0 || v>2)return EINVAL;
     P1277_ADMISSION(true,false);
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    bool auto_live=__atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE)!=0;
+    if((v && auto_live!=automatic) || (automatic && (!p1537_is_active() || v!=1 || __atomic_load_n(&p1541_auto_stop,__ATOMIC_ACQUIRE)))){
+        lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
+    }
     if(!v){
+        if(auto_live){__atomic_store_n(&p1541_auto_stop,1,__ATOMIC_RELEASE);}
         if(state==1 || state==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         lck_mtx_unlock(&p1277_auto_lock);return state==6?EIO:0;
     }
@@ -213,6 +227,11 @@ static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unus
     lck_mtx_unlock(&p1277_auto_lock);
     (void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);
     return 0;
+}
+static int p1533_floor_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    return p1533_request(v,false);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_floor_ctl,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1533_floor_ctl,"I","Bounded same-mode clean I/O abort retry; 832 requires qualified 949");
 static int p1533_floor_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -425,6 +444,7 @@ static int p1537_adaptive_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
     if(!v){
+        if(__atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE)){lck_mtx_unlock(&p1277_auto_lock);return EBUSY;}
         if(state==1 || state==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         if(p1533_busy()){lck_mtx_unlock(&p1277_auto_lock);return EBUSY;}
         __atomic_store_n(&p1537_active,0,__ATOMIC_RELEASE);lck_mtx_unlock(&p1277_auto_lock);return 0;
@@ -449,4 +469,98 @@ static int p1537_adaptive_stats(__unused struct sysctl_oid *o,__unused void *a,_
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1537_adaptive_stats,"A","Adaptive window budget and accumulated ACK residency");
+
+/* Opt in once per boot. A 180s window retains the tested 8-pulse and
+ * 22s admission budget, 2.5/4s pulse lengths, exact fresh normal flush,
+ * and clean I/O-abort retry only. No sustained floor, no boot override.
+ * Auto state is published under auto_lock; the governor is sole ticker. */
+static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v!=0 && v!=180)return EINVAL;
+    P1277_ADMISSION(true,false);
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    if(!v){
+        if(__atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE)){
+            __atomic_store_n(&p1541_auto_stop,1,__ATOMIC_RELEASE);
+            if(s==1 || s==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
+        }
+        lck_mtx_unlock(&p1277_auto_lock);
+        (void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);
+        return s==6?EIO:0;
+    }
+    if(p1537_used || s || p1533_used || p1536_used || p1533_guard(1,mach_absolute_time(),true)){
+        lck_mtx_unlock(&p1277_auto_lock);return EPERM;
+    }
+    p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;
+    p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
+    __atomic_store_n(&p1541_auto_stop,0,__ATOMIC_RELEASE);
+    memset(&p1541_abort,0,sizeof(p1541_abort));
+    p1541_auto_next=mach_absolute_time();
+    __atomic_store_n(&p1537_ack_ticks,0,__ATOMIC_RELAXED);
+    p1537_until=p1541_auto_next+p1274_ticks_ms(180000);
+    __atomic_store_n(&p1537_active,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1541_auto,1,__ATOMIC_RELEASE);
+    lck_mtx_unlock(&p1277_auto_lock);return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_auto,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_auto_ctl,"I","Explicit 180s autonomous progressive 949 pulses; zero requests stop");
+static void p1541_auto_tick(uint64_t now){
+    if(!__atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE))return;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return;
+    unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    bool stop=__atomic_load_n(&p1541_auto_stop,__ATOMIC_ACQUIRE) || now>=p1537_until ||
+        hakios_display_requested_on()!=1 || hakios_p1271463_thermal_stopped();
+    if(s>=1 && s<=3){
+        if(stop && s!=3)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
+        lck_mtx_unlock(&p1277_auto_lock);return;
+    }
+    if(p1533_seq!=p1541_auto_seen){
+        p1541_auto_seen=p1533_seq;
+        if(s==4)p1541_auto_quiet++;
+        if(s==5 && __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 &&
+           __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE)){
+            p1541_abort_count++;
+            p1541_abort.seq=p1533_seq;p1541_abort.reason=p1533_reason;
+            p1541_abort.pid=p1534_io_pid;p1541_abort.part=p1534_io_part;p1541_abort.op=p1534_io_op;
+            p1541_abort.task=p1534_io_task;p1541_abort.tid=p1534_io_tid;p1541_abort.bytes=p1534_io_bytes;
+            p1541_abort.at=p1534_io_at;p1541_abort.end=p1534_io_end;
+            p1541_abort.enter=p1540_restore_enter;p1541_abort.ack=p1540_restore_ack;p1541_abort.physical=p1534_restore_at;
+        }
+        /* Keep a full quiet recovery interval before another normal flush. */
+        p1541_auto_next=now+p1274_ticks_ms(8000);
+    }
+    if(s==6 || (s==5 && !p1534_retry_ok(1,s)) || stop ||
+       p1534_attempts[1]>=p1537_attempt_limit(1) ||
+       __atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(22000) ||
+       p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000)){
+        __atomic_store_n(&p1537_active,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1541_auto,0,__ATOMIC_RELEASE);
+        lck_mtx_unlock(&p1277_auto_lock);return;
+    }
+    bool due=now>=p1541_auto_next && !p1533_guard(1,now,true);
+    if(due)p1541_auto_next=now+p1274_ticks_ms(8000);
+    lck_mtx_unlock(&p1277_auto_lock);
+    if(due)(void)p1533_request(1,true);
+}
+static int p1541_floor_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[192];snprintf(out,sizeof(out),"version=1 active=%u stop=%u quiet=%u attempts=%u seq=%u scope=auto_bounded_949",
+        __atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE),__atomic_load_n(&p1541_auto_stop,__ATOMIC_ACQUIRE),
+        p1541_auto_quiet,p1534_attempts[1],p1533_seq);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_auto_stats,"A","Autonomous bounded floor qualification");
+static int p1541_floor_abort(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    char out[384];snprintf(out,sizeof(out),"version=1 count=%u seq=%u reason=%u pid=%u part=%u op=%u task=%llu tid=%llu bytes=%llu at=%llu end=%llu enter=%llu ack=%llu physical=%llu scope=native_abort_not_app_origin",
+        p1541_abort_count,p1541_abort.seq,p1541_abort.reason,p1541_abort.pid,p1541_abort.part,p1541_abort.op,
+        (unsigned long long)p1541_abort.task,(unsigned long long)p1541_abort.tid,(unsigned long long)p1541_abort.bytes,
+        (unsigned long long)p1541_abort.at,(unsigned long long)p1541_abort.end,(unsigned long long)p1541_abort.enter,
+        (unsigned long long)p1541_abort.ack,(unsigned long long)p1541_abort.physical);
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_abort,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_abort,"A","Retained native abort identity and rollback ticks, not application origin");
 #endif

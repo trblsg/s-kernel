@@ -10,7 +10,7 @@ assert(rev.includes('p1278_off_mode!=P147_OFF_GUARDED_SHALLOW'));
 assert(rev.includes('p147_sleep_in_attempts || p147_sleep_out_attempts'));
 assert(p.includes('p144_visual_pass+p1524_host_reviews!=p1278_clean_cycles'));
 const d=read('drivers/soc/exynos/hakios.p127545_disp.h');
-const stock=cut(d,'static int p1524_stock_control','static int p1522_disp_hold_sysctl');
+const stock=cut(d,'static int p1524_stock_control','static unsigned p1541_disp_diag_qual');
 assert(!/p545_disp_set_locked\(|p545_disp_close\(|p545_disp_open\(|\bwr\(/.test(stock),'control must not close gate or write DVFS');
 assert(stock.includes('memcmp(base,last,sizeof(base))'));
 assert(stock.includes('ms==60000 && (p1524_stock_qual&1u)'));

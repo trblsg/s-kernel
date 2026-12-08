@@ -2310,7 +2310,7 @@ static int p148_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
         p1526_cool_retry_used=0;p1526_cool_deadline=0;
         p1527_cool_native=0;p1527_cool_io_gen=0;
         p149_retry_budget=p149_retry_opt?2u:0u;p149_retry_quiet=0;
-        p152_cpu_budget=p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
+        p152_cpu_budget=p152_cpu_opt==2?3u:p152_cpu_opt?2u:0u;p152_cpu_quiet=0;
         p150_fast_budget=p150_fast_opt?4u:0u;p150_fast_quiet=0;p150_fast_last=0;
         p1277_auto_quiet=0;
         __atomic_store_n(&p1277_auto_enabled,1,__ATOMIC_RELEASE);
@@ -2582,14 +2582,14 @@ static int p152_cpu_retry_ctl(__unused struct sysctl_oid *o,__unused void *a,__u
     int v=0,e;lck_mtx_lock(&p1277_auto_lock);v=(int)p152_cpu_opt;lck_mtx_unlock(&p1277_auto_lock);
     e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
-    if(v!=0 && v!=1)return EINVAL;
+    if(v!=0 && v!=1 && v!=2)return EINVAL;
     if(!p1463_repair_boot || hakios_display_requested_on()!=1)return EBUSY;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     bool ok=!p148_auto_owned && !p1277_auto_blocks();
     if(ok)p152_cpu_opt=(unsigned)v;
     lck_mtx_unlock(&p1277_auto_lock);return ok?0:EBUSY;
 }
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_ctl,"I","Stage5 CPU-only re-admission after exact rollback and 5s quiet");
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_cpu_retry,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_cpu_retry_ctl,"I","Stage5 CPU-only re-admission: 1=two, 2=three per OFF; same exact restore and 5s quiet");
 static int p1525_cooldown_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p1525_cooldown,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
@@ -2662,6 +2662,15 @@ SYSCTL_QUAD(_kern_hakios,OID_AUTO,p127148_gov_choices,CTLFLAG_RD|CTLFLAG_LOCKED|
 #include "hakios.p12713_ufs.h"
 #include "hakios.p1533_floor.h"
 
+/* A native reservation sets io_abort before waking boost_event. The
+ * ordinary boost predicate does not cover it. Check after wait assertion
+ * as well as on return, and only interrupt an ACTIVE pulse. */
+static bool p1541_floor_urgent(void){
+    return __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==2 &&
+        (__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) ||
+         __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE));
+}
+
 static void
 gov_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -2682,15 +2691,16 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		for (;;) {
 			now = mach_absolute_time();
 			deadline = then + window_span(now);     /* (a boost starting shortens it, under scion) */
-			if (now >= deadline) {
+			if (now >= deadline || p1541_floor_urgent()) {
 				break;
 			}
 			(void)assert_wait_deadline((event_t)&boost_event, THREAD_UNINT, deadline);
-			if (!tried && boost_due(now)) {
+			if ((!tried && boost_due(now)) || p1541_floor_urgent()) {
 				(void)thread_wakeup_prim((event_t)&boost_event, FALSE, THREAD_AWAKENED);
 			}
 			(void)thread_block(NULL);
 			now = mach_absolute_time();
+            if(p1541_floor_urgent())break;
             p13_ufs_service(now);
 			if (boost_due(now)) {
 				/* (not woken by itself again this window: a request the APM refused waits for the next) */
@@ -2699,6 +2709,19 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 			ramp_check(mach_absolute_time());
 		}
+        bool floor_urgent=p1541_floor_urgent();
+        /* Do not reset load accounting for a sub-ms urgent wake. Restore
+         * using the normal policy/ceiling path and keep the old window. */
+        if(floor_urgent){
+            p1533_tick(now);
+            uint32_t max=ceiling_now(&clusters[0]);
+            if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].online &&
+               clusters[0].cur && clusters[0].cur<1053000u && clusters[0].floor==1053000u && max>=1053000u)
+                set_rate(&clusters[0],1053000u,max);
+            if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].cur>=1053000u)
+                p1533_tick(mach_absolute_time());
+            continue;
+        }
 		measure(now - then > 0 ? now - then : 1);
         p152_start_tick();
         p1521_wake_cpu_trace();
@@ -2735,7 +2758,9 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		p1533_tick(now);
 		decide(&clusters[0], now, (uint32_t)span_ms);
+        if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].cur>=1053000u)p1533_tick(mach_absolute_time());
 		decide(&clusters[1], now, (uint32_t)span_ms);
+        p1541_auto_tick(mach_absolute_time());
 		if(p1274_pending_finish){unsigned reason=p1274_pending_finish;p1274_pending_finish=0;p1274_finish(reason,mach_absolute_time());}
 		ramp_check(now);
 		if (log_seconds != 0 && now - last_log >= log_every) {

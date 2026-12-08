@@ -76,7 +76,7 @@ static void reset(void){
     p152_disp_fault=p152_disp_qual=p152_disp_pending=p152_disp_epoch=p152_disp_attempts=p152_disp_pulses=p152_disp_refused=p152_disp_last=p152_disp_seen=p152_disp_restored=0;
     p152_disp_busy=false;
     p1522_hold_request=p1522_hold_pending=p1522_hold_qual=p1522_hold_samples=p1522_hold_elapsed=p1522_hold_last=0;
-    fake_ticks=0;p1524_stock_qual=p1525_worker_qual=fake_state=0;
+    fake_ticks=0;p1524_stock_qual=p1525_worker_qual=p1541_disp_diag_qual=fake_state=0;
     p1526_control_seq=p1526_control_cmd=p1526_control_ms=p1526_control_samples=p1526_control_ok=0;stock_testing=stock_claimed=false;
 }
 `;
@@ -129,6 +129,16 @@ int main(void){
     reset();fake_state=3;
     assert(p1525_worker_control(20000)==EBUSY && !p1525_worker_qual && !sets);
     puts("Rev15.2.5 worker-only WARM control never qualifies clocks PASS (mock)");
+    reset();stock_testing=true;
+    assert(p1541_disp_control(430005)==EIO && !sets && !closed);
+    p1524_stock_qual=p1525_worker_qual=1;
+    assert(p1541_disp_control(420020)==0 && p1541_disp_diag_qual==1 && !sets && !closed);
+    assert(p1526_control_samples==400 && p1526_control_cmd==420020);
+    assert(p1541_disp_control(430005)==0 && p1541_disp_diag_qual==3 && !sets && !closed && !p152_disp_busy);
+    assert(p1526_control_samples==100 && !p1522_hold_qual && !p152_disp_qual);
+    reset();stock_testing=true;p1524_stock_qual=p1525_worker_qual=p1541_disp_diag_qual=1;late_demand=true;
+    assert(p1541_disp_control(430005)==EIO && !sets && !closed && !p152_disp_busy && p1541_disp_diag_qual==1);
+    puts("P1541 periodic stock samples and short gate control, demand abort, no clock writes PASS (mock)");
 }
 `;
 assert(process.argv.length===3);

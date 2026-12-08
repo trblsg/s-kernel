@@ -359,6 +359,14 @@ int main(void){
     p1277_auto_stage=5;hakios_p12712_last_ufs_state=10;
     advance(1);advance(6000);assert(!p152_cpu_count && !hakios_p127_lease);
     puts("Rev15.2 CPU retry: stage5 only, clean I/O state, full admission PASS (mock)");
+    reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;
+    p1277_auto_last_reason=8;p12710_last_subreason=2;
+    p152_cpu_opt=2;p152_cpu_budget=3;p12710_backoff(tick);
+    advance(1);advance(4999);assert(!p152_cpu_count&&!hakios_p127_lease);
+    advance(1);assert(p152_cpu_count==1&&p152_cpu_budget==2&&!hakios_p127_lease);
+    advance(2999);assert(!hakios_p127_lease);
+    advance(1);assert(p1277_auto_state==P77_ACTIVE&&hakios_p127_mode()==65);
+    puts("P1541 explicit three-ticket CPU budget retains quiet and full admission PASS (mock)");
     reset();p1277_auto_stage=5;p1277_auto_state=P77_READY;p1277_auto_abox_ok=1;
     advance(1);advance(3000);assert(hakios_p127_mode()==69);
     p1529_var_token=hakios_p127_lease;p1529_var_seq=hakios_p1527_stop_seq;p1529_var_at=hakios_p127543_stop_at;

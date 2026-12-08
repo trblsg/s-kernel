@@ -15,7 +15,7 @@ const ctl=read('drivers/power/exynos/hakios.exynos_cpufreq.c');
 assert(ctl.includes('p1525_budget=p1525_cooldown?1u:0u'));
 assert(ctl.includes('!p148_auto_owned && !p1277_auto_blocks() && !p1277_auto_fault'));
 const disp=read('drivers/soc/exynos/hakios.p127545_disp.h');
-const worker=cut(disp,'static int p1525_worker_control','static int p1522_disp_hold_sysctl');
+const worker=cut(disp,'static int p1525_worker_control','static unsigned p1541_disp_diag_qual');
 assert(!/p545_disp_(set_locked|close|open|snap)\(|lck_mtx_lock\(&acpm_lock\)|\bwr\(/.test(worker));
 assert(worker.includes('state!=0 && state!=2'));
 assert(worker.includes('hakios_p152_disp_release()'));

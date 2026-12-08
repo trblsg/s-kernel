@@ -13,6 +13,7 @@ static uint32_t p1540_trace_seq,p1540_trace_ticket,p1540_trace_cmd,p1540_trace_p
 static uint32_t p1540_trace_samples,p1540_trace_elapsed,p1540_trace_seen,p1540_trace_restored;
 static uint32_t p1540_trace_reason,p1540_trace_result;
 static uint64_t p1540_trace_ticks,p1540_trace_deadline;
+static uint64_t p1541_phase_ticks[14];
 /* The command budget starts before acpm_lock, not after a stalled SET.
  * No competing thread may write DVFS to force a rollback. */
 static bool p1540_trace_budget(unsigned reserve_us){
@@ -23,6 +24,7 @@ static void p1540_trace_publish(unsigned cmd,unsigned phase,unsigned samples,uns
     unsigned seen,unsigned restored,unsigned reason,unsigned result){
     __atomic_add_fetch(&p1540_trace_seq,1u,__ATOMIC_SEQ_CST);
     if(cmd){
+        for(unsigned i=0;i<14;i++)__atomic_store_n(&p1541_phase_ticks[i],0,__ATOMIC_SEQ_CST);
         __atomic_add_fetch(&p1540_trace_ticket,1u,__ATOMIC_SEQ_CST);
         __atomic_store_n(&p1540_trace_cmd,cmd,__ATOMIC_SEQ_CST);
         __atomic_store_n(&p1540_trace_deadline,deadline_us((cmd%100u+4u)*1000000u),__ATOMIC_SEQ_CST);
@@ -34,7 +36,9 @@ static void p1540_trace_publish(unsigned cmd,unsigned phase,unsigned samples,uns
     __atomic_store_n(&p1540_trace_restored,restored,__ATOMIC_SEQ_CST);
     __atomic_store_n(&p1540_trace_reason,reason,__ATOMIC_SEQ_CST);
     __atomic_store_n(&p1540_trace_result,result,__ATOMIC_SEQ_CST);
-    __atomic_store_n(&p1540_trace_ticks,mach_absolute_time(),__ATOMIC_SEQ_CST);
+    uint64_t now=mach_absolute_time();
+    if(phase<14)__atomic_store_n(&p1541_phase_ticks[phase],now,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1540_trace_ticks,now,__ATOMIC_SEQ_CST);
     __atomic_add_fetch(&p1540_trace_seq,1u,__ATOMIC_SEQ_CST);
 }
 

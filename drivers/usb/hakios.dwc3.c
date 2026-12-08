@@ -1403,12 +1403,26 @@ static int32_t p1522_hold_usb_value;
 static int p1522_hold_usb_error;
 static bool p1522_hold_usb_quiescing;
 static uint64_t p1523_hold_usb_progress,p1540_hold_usb_queued_at;
+/* Record independent of USB pumping. Monotonic same-boot timestamps,
+ * not durable across reset and not a rollback witness. */
+static uint64_t p1541_worker_enter,p1541_worker_exit,p1541_worker_heartbeat;
+static unsigned p1541_worker_ticket,p1541_worker_cmd;
+static int p1541_worker_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 ticket=%u cmd=%u enter=%llu exit=%llu heartbeat=%llu scope=same_boot_worker_ticks",
+        __atomic_load_n(&p1541_worker_ticket,__ATOMIC_ACQUIRE),__atomic_load_n(&p1541_worker_cmd,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1541_worker_enter,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1541_worker_exit,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1541_worker_heartbeat,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_worker_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_worker_stats,"A","Worker entry and exit independent of USB service; not an ACK");
 /* Observational, lock-free ACPM trace. The heartbeat path never calls a
  * second sysctl or blocks behind the hold worker's lock. */
 extern bool hakios_p1540_disp_trace(char *out,size_t capacity);
 static void p1540_hold_usb_trace(int32_t value){
     if(value!=200005 && value!=200020 && value!=200060 &&
-       value!=134005 && value!=134020 && value!=134060)return;
+       value!=134005 && value!=134020 && value!=134060 && value!=420020 && value!=430005)return;
     char out[300];
     if(hakios_p1540_disp_trace(out,sizeof(out)))con("usb: p1540 disp trace %s\n",out);
     else con("usb: p1540 disp trace busy (no proof)\n");
@@ -1430,6 +1444,9 @@ static void
 p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
 {
     int32_t value=p1522_hold_usb_value;
+    __atomic_store_n(&p1541_worker_enter,mach_absolute_time(),__ATOMIC_RELEASE);
+    /* Existing loader-log/pstore path, outside the ACPM/admission locks. */
+    if(value>0)con("p1541-worker: entry ticket=%u cmd=%d ticks=%llu\n",__atomic_load_n(&p1541_worker_ticket,__ATOMIC_ACQUIRE),value,(unsigned long long)__atomic_load_n(&p1541_worker_enter,__ATOMIC_ACQUIRE));
     const char *node=p1527_dir_node(value);
     if(node){
         size_t n=sizeof(p1524_dir_usb_result);
@@ -1445,6 +1462,8 @@ p1522_hold_usb_worker(__unused void *arg, __unused wait_result_t wr)
         if(low_hold && ns>NSEC_PER_SEC)p1522_hold_usb_error=ETIMEDOUT;
         else p1522_hold_usb_error=kernel_sysctlbyname("kern.hakios.p1522_disp_hold",NULL,NULL,&value,sizeof(value));
     }
+    __atomic_store_n(&p1541_worker_exit,mach_absolute_time(),__ATOMIC_RELEASE);
+    if(value>0)con("p1541-worker: exit ticket=%u cmd=%d error=%d ticks=%llu\n",__atomic_load_n(&p1541_worker_ticket,__ATOMIC_ACQUIRE),value,p1522_hold_usb_error,(unsigned long long)__atomic_load_n(&p1541_worker_exit,__ATOMIC_ACQUIRE));
     __atomic_store_n(&p1522_hold_usb_state,2u,__ATOMIC_RELEASE);
 }
 static void
@@ -1456,6 +1475,7 @@ p1522_hold_usb_complete(void)
         absolutetime_to_nanoseconds(now-p1523_hold_usb_progress,&ns);
         if(ns>=2ull*NSEC_PER_SEC){
             p1523_hold_usb_progress=now;
+            __atomic_store_n(&p1541_worker_heartbeat,now,__ATOMIC_RELEASE);
             con("usb: p1523 hold worker running value=%d; transport live, not clock proof\n",p1522_hold_usb_value);
             p1540_hold_usb_trace(p1522_hold_usb_value);
         }
@@ -1497,6 +1517,8 @@ p1522_hold_usb_dispatch(const char *arg)
     else if(!strcmp(v,"400060"))value=400060;
     else if(!strcmp(v,"410020"))value=410020;
     else if(!strcmp(v,"410060"))value=410060;
+    else if(!strcmp(v,"420020"))value=420020;
+    else if(!strcmp(v,"430005"))value=430005;
     if(!value && !dir_probe){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
     if(p1522_hold_usb_quiescing || want_return ||
        __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){
@@ -1504,6 +1526,11 @@ p1522_hold_usb_dispatch(const char *arg)
         else con("usb: sysctl kern.hakios.p1522_disp_hold=%d: EBUSY (16)\n",value);return true;
     }
     p1522_hold_usb_value=value;
+    __atomic_store_n(&p1541_worker_cmd,(unsigned)value,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1541_worker_enter,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1541_worker_exit,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1541_worker_heartbeat,0,__ATOMIC_RELEASE);
+    __atomic_add_fetch(&p1541_worker_ticket,1,__ATOMIC_RELEASE);
     p1540_hold_usb_queued_at=p1523_hold_usb_progress=mach_absolute_time();
     __atomic_store_n(&p1522_hold_usb_state,1u,__ATOMIC_RELEASE);
     thread_t thread;

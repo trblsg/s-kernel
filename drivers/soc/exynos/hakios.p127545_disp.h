@@ -576,11 +576,75 @@ static int p1525_worker_control(unsigned ms){
     hakios_p152_disp_release();
     return ok?0:EBUSY;
 }
+/* P1541: split periodic CMU sampling from gate ownership, at STOCK.
+ * No clock SET, no hold qualification, no new domain authority. */
+static unsigned p1541_disp_diag_qual;
+static int p1541_disp_control(unsigned cmd){
+    bool gate=cmd==430005;
+    if(!gate && cmd!=420020)return EINVAL;
+    unsigned reason=0,ms=gate?5000u:20000u,samples=0;
+    if(!hakios_p152_disp_claim(&reason))return EBUSY;
+    p1540_trace_publish(cmd,P1540_WAIT_ACPM,0,0,0,0,0,0);
+    lck_mtx_lock(&acpm_lock);
+    p1540_trace_publish(0,P1540_ENTRY,0,0,0,0,0,0);
+    struct p545_cmu_rates r;
+    uint32_t base[P545_NREG],last[P545_NREG];
+    unsigned bit=gate?2u:1u;
+    bool closed=false;
+    bool ok=!(p1541_disp_diag_qual&bit) && (!gate || (p1541_disp_diag_qual&1u)) &&
+        (p1524_stock_qual&1u) && (__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE)&1u) &&
+        hakios_p148_guarded_off() && hakios_p152_disp_idle() && hakios_p152_ready() &&
+        !hakios_p1271463_thermal_stopped() && !p545_disp_closed() && !p545_dvfs_uncertain &&
+        !p152_disp_busy && !p152_disp_fault && !p152_disp_pending && !p1522_hold_pending && !p545_disp_active &&
+        p545_disp_snap(base,&r) && p545_disp_rate_match(r.disp,400000);
+    if(ok && gate){
+        __atomic_store_n(&p152_disp_busy,true,__ATOMIC_RELEASE);
+        p1540_trace_publish(0,P1540_GATE_CLOSE,0,0,400000,0,0,0);
+        closed=p545_disp_close();ok=closed;
+        if(closed)p1540_trace_publish(0,P1540_GATE_CLOSED,0,0,400000,0,0,0);
+        if(!closed)__atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
+    }
+    uint64_t start=mach_absolute_time(),until=deadline_us(ms*1000u),ns=0;
+    while(ok && mach_absolute_time()<until){
+        p1540_trace_publish(0,P1540_DWELL_SLEEP,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
+        lck_mtx_unlock(&acpm_lock);
+        delay_for_interval(50,NSEC_PER_MSEC);
+        p1540_trace_publish(0,P1540_DWELL_RELOCK,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
+        lck_mtx_lock(&acpm_lock);
+        absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+        p1540_trace_publish(0,P1540_DWELL_CHECK,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
+        ok=p1540_trace_budget(1000000u) && hakios_p148_guarded_off() && hakios_p152_ready() && hakios_p152_disp_idle() &&
+            !hakios_p1271463_thermal_stopped() && !p545_dvfs_uncertain &&
+            (gate?!p545_disp_demand():!p545_disp_closed());
+        if(ok && !gate)ok=p545_disp_snap(last,&r) && p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
+        if(ok)samples++;
+    }
+    /* The gate-only control never mutates clocks. Nonetheless require
+     * exact stock path before reopening; no forced DVFS on failure. */
+    if(closed){
+        p1540_trace_publish(0,P1540_RESTORE,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
+        bool stock=!p545_dvfs_uncertain && p545_disp_snap(last,&r) &&
+            p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
+        if(stock)p545_disp_open();
+        else{__atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);ok=false;}
+        __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
+    }
+    absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    ok=ok && ns/NSEC_PER_MSEC>=ms && samples>0;
+    if(ok)p1541_disp_diag_qual|=bit;
+    p1540_trace_publish(0,P1540_TERMINAL,samples,(unsigned)(ns/NSEC_PER_MSEC),ok?400000:0,ok?400000:0,ok?0:D21_STOP,ok?1u:3u);
+    p1526_control_publish(cmd,(unsigned)(ns/NSEC_PER_MSEC),samples,ok);
+    lck_mtx_unlock(&acpm_lock);hakios_p152_disp_release();
+    return ok?0:EIO;
+}
 static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
     if(v==410020 || v==410060)return p1525_worker_control((unsigned)(v-410000)*1000u);
     if(v==400020 || v==400060)return p1524_stock_control((unsigned)(v-400000)*1000u);
+    if(v==420020 || v==430005)return p1541_disp_control((unsigned)v);
+    /* Two consecutive uncertain long low holds: refuse at the kernel boundary. */
+    if(v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;
     unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
     if(v!=200005 && v!=200020 && v!=200060 && v!=134005 && v!=134020 && v!=134060)return EINVAL;
     unsigned reason=0;
@@ -628,8 +692,8 @@ static int p1526_control_stats(__unused struct sysctl_oid *o,__unused void *a,__
     unsigned samples=__atomic_load_n(&p1526_control_samples,__ATOMIC_SEQ_CST);
     unsigned ok=__atomic_load_n(&p1526_control_ok,__ATOMIC_SEQ_CST);
     if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EBUSY; /* unstable snapshot, no implicit syscall retry */
-    char out[220];snprintf(out,sizeof(out),"version=1 seq=%u cmd=%u elapsed_ms=%u samples=%u ok=%u no_set=1 no_gate=1 no_mmio=%u",
-        seq,cmd,ms,samples,ok,(unsigned)(cmd==410020 || cmd==410060));
+    char out[220];snprintf(out,sizeof(out),"version=1 seq=%u cmd=%u elapsed_ms=%u samples=%u ok=%u no_set=1 no_gate=%u no_mmio=%u",
+        seq,cmd,ms,samples,ok,(unsigned)(cmd!=430005),(unsigned)(cmd==410020 || cmd==410060));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1526_control_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1526_control_stats,"A","Completed stock/worker endpoint, independent of serial printf");
@@ -641,6 +705,29 @@ static int p1540_disp_trace(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1540_disp_trace,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1540_disp_trace,"A","Lock-free observed hold phase; not an ACK or write permit");
+static int p1541_disp_diag(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&acpm_lock))return EBUSY;
+    char out[128];snprintf(out,sizeof(out),"version=1 qual=%u gate_closed=%u fault=%u scope=stock_only",p1541_disp_diag_qual,(unsigned)p545_disp_closed(),p152_disp_fault);
+    lck_mtx_unlock(&acpm_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_disp_diag,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_disp_diag,"A","Stock periodic CMU and short reader gate controls; no low authority");
+static int p1541_disp_journal(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned seq=__atomic_load_n(&p1540_trace_seq,__ATOMIC_SEQ_CST);
+    if(seq&1u)return EBUSY;
+    unsigned ticket=__atomic_load_n(&p1540_trace_ticket,__ATOMIC_SEQ_CST);
+    char out[512];int n=snprintf(out,sizeof(out),"version=1 ticket=%u scope=same_boot_phase_ticks",ticket);
+    if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
+    for(unsigned i=1;i<14;i++){
+        int m=snprintf(out+n,sizeof(out)-(size_t)n," p%u=%llu",i,(unsigned long long)__atomic_load_n(&p1541_phase_ticks[i],__ATOMIC_SEQ_CST));
+        if(m<0 || (size_t)m>=sizeof(out)-(size_t)n)return EOVERFLOW;
+        n+=m;
+    }
+    if(seq!=__atomic_load_n(&p1540_trace_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    return SYSCTL_OUT(req,out,(size_t)n+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_disp_journal,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_disp_journal,"A","Same-boot last timestamp of each hold phase, no USB dependency for recording");
 static int p152_disp_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[400];lck_mtx_lock(&acpm_lock);
     snprintf(out,sizeof(out),"version=2 attempts=%u pulses=%u refused=%u epoch=%u target=%u seen=%u restored=%u pending=%u qual=%u fault=%u active=%u transport_uncertain=%u persistent=0 refusal_phase=%u refusal_mask=%u assumed=%u",

@@ -106,4 +106,4 @@ int main(void){
     return 0;
 }
 `;
-fs.writeFileSync(process.argv[2],pre+cut(floor,'static uint32_t p1533_mode','static bool p1536_worker_window')+cut(floor,'static uint32_t p1533_floor(','static int p1533_floor_ctl(')+cut(x,'static void p1533_boot_add(','static void p1532_boot_recount(')+post);
+fs.writeFileSync(process.argv[2],pre+cut(floor,'static uint32_t p1533_mode','static bool p1536_worker_window')+cut(floor,'static uint32_t p1533_floor(','/* Governor-owned automatic requests')+cut(x,'static void p1533_boot_add(','static void p1532_boot_recount(')+post);
