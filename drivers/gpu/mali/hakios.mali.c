@@ -250,6 +250,26 @@ static uint64_t p1537_gpu_until;
 /* All lease fields are serialized by mali_job_lock. */
 static unsigned p1539_gpu_used,p1539_gpu_lease,p1539_gpu_jobs,p1539_gpu_limit,p1539_gpu_stop,p1539_gpu_forced;
 static uint64_t p1539_gpu_start,p1539_gpu_end,p1539_gpu_off_ns0,p1539_gpu_off_ns;
+/* Explicit adaptive lease only; protected by mali_job_lock. Atomic
+ * grace publication is a hint until it is rechecked under that lock. */
+static unsigned p1542_gpu_adaptive,p1542_gpu_hint,p1542_gpu_grace=10000,p1542_gpu_long_streak,p1542_gpu_present_last;
+static unsigned p1542_grace_next(unsigned *streak,uint64_t off_ns,uint64_t wake_ns){
+    if(off_ns<5000000000ULL || wake_ns>3000000ULL){*streak=0;return 15000;}
+    if(off_ns>=15000000000ULL && wake_ns<=2000000ULL){
+        if(*streak<2)(*streak)++;
+        if(*streak>=2)return 8000;
+    }else *streak=0;
+    return 10000;
+}
+extern void hakios_p1542_present_arm(unsigned ticket);
+extern uint64_t hakios_p1542_present_take(unsigned ticket,unsigned *generation);
+static void p1542_gpu_present_finish(unsigned ticket){
+    if(!ticket || ticket<=p1542_gpu_present_last)return;
+    p1542_gpu_present_last=ticket;
+    unsigned generation=0;
+    uint64_t at=hakios_p1542_present_take(ticket,&generation);
+    say("p1542-gpu-present: ticket=%u signal_at=%llu gen=%u scope=first_notification_after_job_not_scanout\n",ticket,(unsigned long long)at,generation);
+}
 extern int hakios_battery_temperature(void);
 /* P12: request P9 autonomous G3D gate once per boot, ONLY after STEPS
  * and the governor are running. Opt-in boot argument, default OFF. */
@@ -2339,7 +2359,7 @@ walk_tables(uint64_t gpu, uint64_t walk[3])
  * by reading registers of a sleeping GPU. Direct callers retain old ABI. */
 struct p1273_wake_info {uint64_t begin,end;uint32_t attempted,success;};
 static uint32_t
-mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
+mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,uint32_t owner,uint64_t queued)
 {
 	uint32_t slot = fragment ? 0 : 1, js = fragment ? JS0 : JS1, raw, status = 0;
 	bool finished;
@@ -2350,7 +2370,11 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 		obs->begin=mach_absolute_time();
 	}
 	bool p37_wake=p1537_gpu_active && !g3d_awake && g3d_lab_off_count-p1537_gpu_off0==(p1539_gpu_lease?p1539_gpu_jobs+1:1u);
+    bool adaptive_wake=p37_wake && p1542_gpu_adaptive && p1539_gpu_lease;
+    uint64_t wake_begin=adaptive_wake?mach_absolute_time():0,off_at=adaptive_wake?g3d_off_at:0;
+    bool input_quiet=adaptive_wake && hakios_p123_input_quiet(wake_begin);
 	bool on=g3d_ensure_on();
+    uint64_t wake_end=adaptive_wake?mach_absolute_time():0,job_end=0;
     if(p37_wake && !on)p1537_gpu_wake_failed=1;
 	if(obs){
 		obs->end=mach_absolute_time();
@@ -2453,8 +2477,21 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 		gic_v3_spi_unmask(MALI_JOB_INTID);      /* (the handler masked it; the slot's bits are clear now) */
 	}
     if(p37_wake){if(finished && !status){p1537_gpu_job_ok=1;if(p1539_gpu_lease)p1539_gpu_jobs++;}else p1537_gpu_wake_failed=1;}
+    if(adaptive_wake && finished && !status){
+        job_end=mach_absolute_time();uint64_t off_ns=0,wake_ns=0;
+        if(off_at && wake_begin>=off_at)absolutetime_to_nanoseconds(wake_begin-off_at,&off_ns);
+        if(wake_end>=wake_begin)absolutetime_to_nanoseconds(wake_end-wake_begin,&wake_ns);
+        /* Short OFF or slow wake raises hysteresis. Only repeated long
+         * OFF with a fast wake permits the modest 8s experiment. */
+        unsigned next=p1542_grace_next(&p1542_gpu_long_streak,off_ns,wake_ns);
+        __atomic_store_n(&p1542_gpu_grace,next,__ATOMIC_RELEASE);
+        hakios_p1542_present_arm(p1539_gpu_jobs);
+        /* No log or wait under mali_lock: capture fields and emit below. */
+    }
 	__atomic_store_n(&g3d_last_busy, mach_absolute_time(), __ATOMIC_RELAXED);
 	lck_mtx_unlock(&mali_lock);
+    if(adaptive_wake && finished && !status)
+        say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",p1539_gpu_jobs,(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE));
 	lck_mtx_unlock(&mali_job_lock);
 	return status;
 }
@@ -2462,7 +2499,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs)
 uint32_t
 hakios_mali_submit(uint64_t chain,bool fragment)
 {
-	return mali_submit_observed(chain,fragment,NULL);
+	return mali_submit_observed(chain,fragment,NULL,0,0);
 }
 
 /*
@@ -3395,6 +3432,7 @@ g3d_idle_gate(void)
 	ms = g3d_lab_gate != 0 ? g3d_lab_idle_ms : g3d_sleep_ms;
 	if (gate_mode == 3 && ms < 1500)
 		ms = 1500;
+    if(gate_mode==3 && __atomic_load_n(&p1542_gpu_hint,__ATOMIC_ACQUIRE))ms=__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE);
 	now = mach_absolute_time();
 	job_age = g3d_lab_age_ms(now, __atomic_load_n(&g3d_last_busy, __ATOMIC_RELAXED));
 	frame_age = g3d_lab_age_ms(now, __atomic_load_n(&gov_frame_last, __ATOMIC_RELAXED));
@@ -3413,6 +3451,9 @@ g3d_idle_gate(void)
 	}
     now = mach_absolute_time();
     if(gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)){lck_mtx_unlock(&mali_job_lock);return;}
+    ms=g3d_lab_gate!=0?g3d_lab_idle_ms:g3d_sleep_ms;
+    if(gate_mode==3 && ms<1500)ms=1500;
+    if(gate_mode==3 && p1542_gpu_adaptive && p1539_gpu_lease)ms=__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE);
     if(p1537_gpu_active && (gate_mode!=3 || now>=p1537_gpu_until || hakios_display_requested_on()!=1 || !p1537_gpu_thermal() ||
         !hakios_p123_input_quiet(now) ||
         (p1539_gpu_lease?(g3d_lab_off_count-p1537_gpu_off0!=p1539_gpu_jobs || p1539_gpu_jobs>=p1539_gpu_limit):g3d_lab_off_count!=p1537_gpu_off0) || p1277_dvs_live)){
@@ -3435,7 +3476,7 @@ g3d_idle_gate(void)
 		return;
 	}
 	if (gate_mode == 3 && g3d_lab_last_wake_at != 0 &&
-	    g3d_lab_age_ms(now, g3d_lab_last_wake_at) < 10000) {
+	    g3d_lab_age_ms(now, g3d_lab_last_wake_at) < (gate_mode==3 && p1542_gpu_adaptive && p1539_gpu_lease?ms:10000u)) {
 		/* Never power-cycle the full SMC/MMU/PLL path at 10fps. */
 		g3d_lab_denied_count++;
 		lck_mtx_unlock(&mali_job_lock);
@@ -3468,6 +3509,7 @@ g3d_idle_gate(void)
 		p1277_dvs_last_vsel=B6OUT_950MV;
 		p1277_dvs_high_count++;
 	}
+    if(p1542_gpu_adaptive && p1539_gpu_lease && p1539_gpu_jobs)p1542_gpu_present_finish(p1539_gpu_jobs);
 	say("g3d-lab: OFF candidate mode=%u idle=%ums job_age=%llums frame_age=%llums queue=0\n",
 	    gate_mode, ms, job_age, frame_age);
 	mali_irq_off();            /* detach GIC before any GPU block can disappear */
@@ -3961,9 +4003,9 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 			uint64_t began = mach_absolute_time(), now, ns;
 
 #if P1273_GPU_TRACE
-			uint32_t status = mali_submit_observed(chain,fragment,tr.generation?&wake:NULL);
+			uint32_t status = mali_submit_observed(chain,fragment,tr.generation?&wake:NULL,owner,queued);
 #else
-			uint32_t status = hakios_mali_submit(chain, fragment);
+			uint32_t status = mali_submit_observed(chain,fragment,NULL,owner,queued);
 #endif
 			p5_job_status = status;
 

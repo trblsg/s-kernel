@@ -12,7 +12,7 @@ const cap=fn(mali,'hakios_mali_parameter'),reader=fn(mali,'p1272_read_cap_on'),
     capture=fn(mali,'p1272_capture_caps'),ready=fn(mali,'hakios_mali_ready'),
     serve=fn(mali,'step_serve'),power=fn(mali,'p1272_power_present'),guard=fn(mali,'p1272_mmio_ok'),
     irq=fn(mali,'mali_job_interrupt'),submit=fn(mali,'mali_submit_observed');
-assert(fn(mali,'hakios_mali_submit').includes('mali_submit_observed(chain,fragment,NULL)'));
+assert(fn(mali,'hakios_mali_submit').includes('mali_submit_observed(chain,fragment,NULL,0,0)'));
 for(const f of [cap,ready,irq])assert(!/\b(?:rd|wr|wait_for|g3d_power_on|g3d_ensure_on|as0_update)\s*\(/.test(f),f);
 assert(!cap.includes('lck_mtx_'));
 assert(ready.includes('__ATOMIC_ACQUIRE'));

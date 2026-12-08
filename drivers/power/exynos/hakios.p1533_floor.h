@@ -6,6 +6,7 @@
 #ifndef HAKIOS_P1533_FLOOR_H
 #define HAKIOS_P1533_FLOOR_H
 static uint32_t p1533_mode,p1533_seq,p1533_reason,p1533_pass949,p1533_used;
+static unsigned p1542_floor_delay_ms; /* governor-owned; only autonomous tickets */
 static uint32_t p1533_samples,p1533_stock_mhz,p1533_low_mhz,p1533_restore_mhz,p1533_restore_khz;
 static uint64_t p1533_queue_until,p1533_begin,p1533_until,p1533_restore_until,p1533_sample_at,p1533_low_ticks;
 static int p1533_initial[3];
@@ -110,6 +111,8 @@ static void p1533_tick(uint64_t now){
         }
         uint64_t last=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE);
         if(why || !p1534_flush_fresh(now) || (last && (now<last || now-last<p1274_ticks_ms(100))) || clusters[0].cur!=1053000u)return;
+        uint64_t flush=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
+        if(p1542_floor_delay_ms && (now<flush || now-flush<p1274_ticks_ms(p1542_floor_delay_ms)))return;
         uint32_t m=measure_mhz(&clusters[0]);
         if(!p1273_rate_matches(m,1053000u) || !p1534_flush_fresh(mach_absolute_time()) || p1533_guard(p1533_mode,mach_absolute_time(),true))return;
         p1533_stock_mhz=m;
@@ -173,7 +176,14 @@ static struct {
     uint32_t seq,reason,pid,part,op;
     uint64_t task,tid,bytes,at,end,enter,ack,physical;
 } p1541_abort;
-static unsigned p1541_abort_count;
+static unsigned p1541_abort_count,p1542_auto_close,p1542_auto_waits,p1542_auto_wait_mask;
+static uint64_t p1542_auto_last_wait;
+static void p1542_auto_note(unsigned mask,uint64_t now){
+    if(!p1542_auto_last_wait || now-p1542_auto_last_wait>=p1274_ticks_ms(1000)){
+        p1542_auto_last_wait=now;p1542_auto_waits++;
+        p1542_auto_wait_mask=mask;
+    }
+}
 static int p1533_request(int v,bool automatic){
     if(v<0 || v>2)return EINVAL;
     P1277_ADMISSION(true,false);
@@ -200,6 +210,9 @@ static int p1533_request(int v,bool automatic){
     }
     p1536_long=!worker && v==1 && p1536_qualified && !adaptive;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
+    /* Bounded phase diversity within the original <=750ms flush witness.
+     * Never defer or suppress storage work. */
+    p1542_floor_delay_ms=automatic?100u+200u*((p1534_attempts[v]-1u)%3u):0u;
     if(worker){
         hakios_p1273_identity(&p1536_tid,&p1536_task,&p1536_pid);
         p1536_ticket=(unsigned)p1530_work_ticket();p1536_seq=p1533_seq;
@@ -495,6 +508,7 @@ static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,_
     }
     p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;
     p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
+    p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;p1542_floor_delay_ms=0;
     __atomic_store_n(&p1541_auto_stop,0,__ATOMIC_RELEASE);
     memset(&p1541_abort,0,sizeof(p1541_abort));
     p1541_auto_next=mach_absolute_time();
@@ -515,6 +529,16 @@ static void p1541_auto_tick(uint64_t now){
         if(stop && s!=3)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
         lck_mtx_unlock(&p1277_auto_lock);return;
     }
+    /* A clean restore may precede completion of the crossing I/O. Do not
+     * discard the ticket or its witness until the reservation completes.
+     * Expiry/explicit stop and hard faults still win. */
+    if(s==5 && !stop && (p1533_reason==128u || p1533_reason==144u || p1533_reason==160u) &&
+       !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) &&
+       !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) &&
+       __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
+       __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)!=2){
+        p1542_auto_note(16,now);lck_mtx_unlock(&p1277_auto_lock);return;
+    }
     if(p1533_seq!=p1541_auto_seen){
         p1541_auto_seen=p1533_seq;
         if(s==4)p1541_auto_quiet++;
@@ -526,19 +550,35 @@ static void p1541_auto_tick(uint64_t now){
             p1541_abort.task=p1534_io_task;p1541_abort.tid=p1534_io_tid;p1541_abort.bytes=p1534_io_bytes;
             p1541_abort.at=p1534_io_at;p1541_abort.end=p1534_io_end;
             p1541_abort.enter=p1540_restore_enter;p1541_abort.ack=p1540_restore_ack;p1541_abort.physical=p1534_restore_at;
+            say("p1542-floor-abort: seq=%u reason=%u pid=%u task=%llu tid=%llu part=%u op=%u bytes=%llu at=%llu end=%llu enter=%llu ack=%llu physical=%llu flush=%llu begin=%llu delay_ms=%u\n",p1533_seq,p1533_reason,p1534_io_pid,(unsigned long long)p1534_io_task,(unsigned long long)p1534_io_tid,p1534_io_part,p1534_io_op,(unsigned long long)p1534_io_bytes,(unsigned long long)p1534_io_at,(unsigned long long)p1534_io_end,(unsigned long long)p1540_restore_enter,(unsigned long long)p1540_restore_ack,(unsigned long long)p1534_restore_at,(unsigned long long)p1534_flush_at,(unsigned long long)p1533_begin,p1542_floor_delay_ms);
         }
         /* Keep a full quiet recovery interval before another normal flush. */
         p1541_auto_next=now+p1274_ticks_ms(8000);
     }
-    if(s==6 || (s==5 && !p1534_retry_ok(1,s)) || stop ||
-       p1534_attempts[1]>=p1537_attempt_limit(1) ||
-       __atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(22000) ||
-       p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000)){
+    /* Terminal classification is independent of transient live guards.
+     * The original p1534_retry_ok remains mandatory at actual re-admission. */
+    unsigned close=0;
+    if(s==6)close=1;
+    else if(stop)close=2;
+    else if(p1534_attempts[1]>=p1537_attempt_limit(1))close=3;
+    else if(__atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(22000))close=4;
+    else if(p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000))close=5;
+    else if(s==5 && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
+        !p1533_stock_mhz || !p1533_restore_mhz || p1533_restore_khz<1053000u ||
+        !p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) || !p1534_restore_at ||
+        !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) || p1534_io_error))close=6;
+    if(close){
+        p1542_auto_close=close;p1542_floor_delay_ms=0;
         __atomic_store_n(&p1537_active,0,__ATOMIC_RELEASE);
         __atomic_store_n(&p1541_auto,0,__ATOMIC_RELEASE);
         lck_mtx_unlock(&p1277_auto_lock);return;
     }
-    bool due=now>=p1541_auto_next && !p1533_guard(1,now,true);
+    unsigned live=p1533_guard(1,now,true);
+    if(s==5 && !p1534_retry_ok(1,s))live|=256u;
+    bool due=now>=p1541_auto_next && !live;
+    if(now>=p1541_auto_next && !due)p1542_auto_note(live,now);
     if(due)p1541_auto_next=now+p1274_ticks_ms(8000);
     lck_mtx_unlock(&p1277_auto_lock);
     if(due)(void)p1533_request(1,true);
@@ -546,9 +586,9 @@ static void p1541_auto_tick(uint64_t now){
 static int p1541_floor_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    char out[192];snprintf(out,sizeof(out),"version=1 active=%u stop=%u quiet=%u attempts=%u seq=%u scope=auto_bounded_949",
+    char out[256];snprintf(out,sizeof(out),"version=1 active=%u stop=%u quiet=%u attempts=%u seq=%u close_reason=%u wait_samples=%u wait_mask=%u scope=auto_bounded_949",
         __atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE),__atomic_load_n(&p1541_auto_stop,__ATOMIC_ACQUIRE),
-        p1541_auto_quiet,p1534_attempts[1],p1533_seq);
+        p1541_auto_quiet,p1534_attempts[1],p1533_seq,p1542_auto_close,p1542_auto_waits,p1542_auto_wait_mask);
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_auto_stats,"A","Autonomous bounded floor qualification");

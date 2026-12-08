@@ -10,7 +10,7 @@ const has=(s,...v)=>v.forEach(k=>a(s.includes(k),k));
 has(x,'if(old!=0)return false','hakios_p1273_identity','th->thread_id','task->task_uniqueid',
     'if(on)hakios_p1273_trace_stop(4,mach_absolute_time())','now+duration<end');
 has(mali,'hakios_p1273_identity(&mali_queue[at].trace_tid','tr.generation=mali_queue[mali_queue_head].trace_generation',
-    'mali_submit_observed(chain,fragment,tr.generation?&wake:NULL)','p1273_gpu_first_wake=tr',
+    'mali_submit_observed(chain,fragment,tr.generation?&wake:NULL,owner,queued)','p1273_gpu_first_wake=tr',
     'ended<=__atomic_load_n(&hakios_p1273_trace_until','obs->attempted=!g3d_awake');
 const gpage=mali.slice(mali.indexOf('p1273_gpu_page_sysctl('),mali.indexOf('SYSCTL_PROC(_kern_hakios,OID_AUTO,p1273_gpu_page'));
 a(!/\b(?:rd|wr|g3d_ensure_on)\s*\(/.test(gpage),'GPU trace readback must not access hardware');

@@ -9,10 +9,10 @@ const wait=g.slice(g.indexOf('static void\ngov_thread'),g.indexOf('p152_start_ti
 assert(wait.includes('now >= deadline || p1541_floor_urgent()')&&wait.includes('|| p1541_floor_urgent())')&&wait.includes('if(p1541_floor_urgent())break'));
 assert(wait.includes('max>=1053000u')&&wait.includes('set_rate(&clusters[0],1053000u,max)'));
 assert(g.includes('p1541_auto_tick(mach_absolute_time())'));
-assert(d.includes('if(v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;'));
+assert(d.includes('if(v==200005 || v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;'));
 const diag=d.slice(d.indexOf('static int p1541_disp_control'),d.indexOf('static int p1522_disp_hold_sysctl'));
 assert(!/p545_disp_set_locked\(|\bwr\(/.test(diag));
-for(const k of ['cmd==430005','cmd!=420020','p545_disp_snap(last,&r)','p545_disp_close()','if(stock)p545_disp_open()','p152_disp_fault,1','p152_disp_busy,true','!p545_disp_demand()','p1541_disp_diag_qual|=bit'])assert(diag.includes(k),k);
+for(const k of ['cmd==430005','cmd!=420020','p545_disp_snap(last,&r)','p545_disp_close()','if(stock){','p152_disp_fault,1','p152_disp_busy,true','!p545_disp_demand()','p1541_disp_diag_qual|=bit'])assert(diag.includes(k),k);
 assert(d.includes('p1541_disp_journal,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN')&&t.includes('p1541_phase_ticks[phase]'));
 assert(u.includes('p1541_worker_enter,mach_absolute_time()')&&u.includes('p1541_worker_exit,mach_absolute_time()'));
 assert(u.includes('else if(!strcmp(v,"420020"))value=420020;')&&u.includes('else if(!strcmp(v,"430005"))value=430005;'));

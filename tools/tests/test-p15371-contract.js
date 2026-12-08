@@ -9,7 +9,7 @@ assert(m.includes('static void p141_watchDrawables(){\n if(!p141_target())return
 assert(m.indexOf('p15371_cache_hits.fetch_add(1)+1;gTimePipeline.add')<m.lastIndexOf('nmb_render_pipeline_new_with_options(gDevice,p,&creation)'));
 for(const k of ['p15371_published_serial!=p1532_serial','p15371_published_epoch!=p1531_scan_epoch','ns>3ULL*NSEC_PER_SEC','heard[i].age_ms>5000u-age','heard[i].age_ms+=age','p15371_published_serial=0; /* exactly one replay per real scan */','key.n==p1533_effective_n','memcmp(key.freq,p1533_effective_freq','p15371_pending_saved++','p15371_replay_cancelled++','if(emit)hakios_apple80211_event(HAKIOS_STA_SCAN_DONE,0)'])assert(w.includes(k),k);
 assert(w.indexOf('ops->heard(heard_one, NULL);')<w.indexOf('p15371_published_scan=scan;'));
-assert(ap.includes('!asked->name_count && !asked->flags')&&ap.includes('what->frequency_count==asked->channel_count'));
+assert(ap.includes('(asked->name_count?4u:0u) | (asked->flags?8u:0u)')&&ap.includes('(what->frequency_count!=asked->channel_count?2048u:0u)')&&ap.includes('bool strict=reject==0;'));
 assert(u.includes('p15371_irq_begin=mach_absolute_time();hakios_p15371_irq_sample(p15371_irq_a)')&&u.includes('hakios_p15371_irq_sample(p15371_irq_z);p15371_irq_end=mach_absolute_time()'));
 assert(h.includes('out[1]=p152_us(os_atomic_load(&p152_spin_ticks,relaxed))'));
 // USB shell kernel_sysctlbyname requires CTLFLAG_KERN; symbol existence alone is insufficient.

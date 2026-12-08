@@ -492,6 +492,8 @@ static int p152_disp_probe_sysctl(__unused struct sysctl_oid *o,__unused void *a
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
     if(v!=200000 && v!=134000)return EINVAL;
+    /* Freeze the P152 low-pulse entry as well until stock isolation closes. */
+    if(v==200000 || v==134000)return EPERM;
     unsigned reason=0;
     if(!hakios_p152_disp_claim(&reason)){
         lck_mtx_lock(&acpm_lock);p152_disp_attempts++;
@@ -616,7 +618,11 @@ static int p1541_disp_control(unsigned cmd){
         ok=p1540_trace_budget(1000000u) && hakios_p148_guarded_off() && hakios_p152_ready() && hakios_p152_disp_idle() &&
             !hakios_p1271463_thermal_stopped() && !p545_dvfs_uncertain &&
             (gate?!p545_disp_demand():!p545_disp_closed());
-        if(ok && !gate)ok=p545_disp_snap(last,&r) && p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
+        if(ok && !gate){
+            p1540_trace_publish(0,P1542_CMU_READ,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
+            ok=p545_disp_snap(last,&r) && p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
+            p1540_trace_publish(0,P1542_CMU_DONE,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,ok?0:D21_SNAPSHOT,0);
+        }
         if(ok)samples++;
     }
     /* The gate-only control never mutates clocks. Nonetheless require
@@ -625,8 +631,10 @@ static int p1541_disp_control(unsigned cmd){
         p1540_trace_publish(0,P1540_RESTORE,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
         bool stock=!p545_dvfs_uncertain && p545_disp_snap(last,&r) &&
             p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
-        if(stock)p545_disp_open();
-        else{__atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);ok=false;}
+        if(stock){
+            p1540_trace_publish(0,P1540_REOPEN,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,400000,0,0);
+            p545_disp_open();
+        }else{__atomic_store_n(&p152_disp_fault,1,__ATOMIC_RELEASE);ok=false;}
         __atomic_store_n(&p152_disp_busy,false,__ATOMIC_RELEASE);
     }
     absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
@@ -643,8 +651,8 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
     if(v==410020 || v==410060)return p1525_worker_control((unsigned)(v-410000)*1000u);
     if(v==400020 || v==400060)return p1524_stock_control((unsigned)(v-400000)*1000u);
     if(v==420020 || v==430005)return p1541_disp_control((unsigned)v);
-    /* Two consecutive uncertain long low holds: refuse at the kernel boundary. */
-    if(v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;
+    /* P1541 lost rollback evidence even at 200/5. No low hold is authorized. */
+    if(v==200005 || v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;
     unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
     if(v!=200005 && v!=200020 && v!=200060 && v!=134005 && v!=134020 && v!=134060)return EINVAL;
     unsigned reason=0;
@@ -719,7 +727,7 @@ static int p1541_disp_journal(__unused struct sysctl_oid *o,__unused void *a,__u
     unsigned ticket=__atomic_load_n(&p1540_trace_ticket,__ATOMIC_SEQ_CST);
     char out[512];int n=snprintf(out,sizeof(out),"version=1 ticket=%u scope=same_boot_phase_ticks",ticket);
     if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
-    for(unsigned i=1;i<14;i++){
+    for(unsigned i=1;i<16;i++){
         int m=snprintf(out+n,sizeof(out)-(size_t)n," p%u=%llu",i,(unsigned long long)__atomic_load_n(&p1541_phase_ticks[i],__ATOMIC_SEQ_CST));
         if(m<0 || (size_t)m>=sizeof(out)-(size_t)n)return EOVERFLOW;
         n+=m;

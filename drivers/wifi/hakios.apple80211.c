@@ -589,10 +589,22 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
         extern int hakios_sta_ask_scan_strict(const struct hakios_sta_scan *,bool);
         bool wildcard_bssid=true;
         for(unsigned i=0;i<sizeof(asked->bssid);i++)if(asked->bssid[i])wildcard_bssid=false;
-        bool strict=asked->scan_type==2 && !asked->ssid_length && !asked->name_count && !asked->flags &&
-            !asked->short_ssid && !asked->bss_type && !asked->phy_mode && !asked->rest_ms && wildcard_bssid &&
-            asked->channel_count>0 && asked->channel_count<=64 && !unknown &&
-            what->frequency_count==asked->channel_count;
+        unsigned reject=(asked->scan_type!=2?1u:0u) | (asked->ssid_length?2u:0u) |
+            (asked->name_count?4u:0u) | (asked->flags?8u:0u) | (asked->short_ssid?16u:0u) |
+            (asked->bss_type?32u:0u) | (asked->phy_mode?64u:0u) | (asked->rest_ms?128u:0u) |
+            (!wildcard_bssid?256u:0u) | (!asked->channel_count || asked->channel_count>64?512u:0u) |
+            (unknown?1024u:0u) | (what->frequency_count!=asked->channel_count?2048u:0u);
+        bool strict=reject==0;
+        /* Same admission, no identifiers or SSID/BSSID/flags payload.
+         * Emit a bounded mask on changes or the first 32 requests. */
+        static unsigned p1542_scan_count,p1542_last_mask;
+        unsigned count=__atomic_add_fetch(&p1542_scan_count,1,__ATOMIC_RELAXED);
+        unsigned prior=__atomic_exchange_n(&p1542_last_mask,reject,__ATOMIC_RELAXED);
+        if(count<=32 || prior!=reject){
+            char msg[180];snprintf(msg,sizeof(msg),"p1542-wifi-strict: seq=%u reject=%x strict=%u channels=%u accepted=%u scope=apple80211_shape_only\n",
+                count,reject,(unsigned)strict,(unsigned)asked->channel_count,(unsigned)what->frequency_count);
+            printf("%s",msg);loader_log_line(msg);
+        }
         error = hakios_sta_ask_scan_strict(what,strict);
 	}
 out:

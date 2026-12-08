@@ -462,6 +462,25 @@ static uintptr_t p1462_present_owner;
  * a held presenter transaction. Enqueue and gate reopen both notify. */
 /* Rev15: hardware-qualified guarded wait is the default. */
 static uint32_t p149_present_opt=1,p149_present_gen;
+/* One shot after each successful first GPU job, bounded by the existing
+ * 24-gate lease. A notification is not proof of that job's scanout.
+ * No locks, MMIO, logging or waiting in the present signal path. */
+static unsigned p1542_present_watch;
+static struct {uint64_t ticks;unsigned gen,ready;} p1542_present_rows[24];
+void hakios_p1542_present_arm(unsigned ticket);
+uint64_t hakios_p1542_present_take(unsigned ticket,unsigned *generation);
+void hakios_p1542_present_arm(unsigned ticket){
+    if(ticket && ticket<=24)__atomic_store_n(&p1542_present_watch,ticket,__ATOMIC_RELEASE);
+}
+uint64_t hakios_p1542_present_take(unsigned ticket,unsigned *generation){
+    *generation=0;
+    if(!ticket || ticket>24)return 0;
+    unsigned expected=ticket;
+    (void)__atomic_compare_exchange_n(&p1542_present_watch,&expected,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    if(!__atomic_load_n(&p1542_present_rows[ticket-1].ready,__ATOMIC_ACQUIRE))return 0;
+    *generation=__atomic_load_n(&p1542_present_rows[ticket-1].gen,__ATOMIC_RELAXED);
+    return __atomic_load_n(&p1542_present_rows[ticket-1].ticks,__ATOMIC_RELAXED);
+}
 static uint64_t p149_present_waits,p149_present_timeouts,p149_present_ticks,p149_present_signals;
 extern bool hakios_p148_guarded_off(void);
 unsigned hakios_p149_present_token(void);
@@ -472,7 +491,13 @@ unsigned hakios_p149_present_token(void){
 }
 void hakios_p149_present_signal(void){
     if(!__atomic_load_n(&p149_present_opt,__ATOMIC_ACQUIRE))return;
-    __atomic_fetch_add(&p149_present_gen,1,__ATOMIC_RELEASE);
+    unsigned gen=__atomic_add_fetch(&p149_present_gen,1,__ATOMIC_RELEASE);
+    unsigned ticket=__atomic_load_n(&p1542_present_watch,__ATOMIC_ACQUIRE);
+    if(ticket && ticket<=24 && __atomic_compare_exchange_n(&p1542_present_watch,&ticket,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+        __atomic_store_n(&p1542_present_rows[ticket-1].ticks,mach_absolute_time(),__ATOMIC_RELAXED);
+        __atomic_store_n(&p1542_present_rows[ticket-1].gen,gen,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1542_present_rows[ticket-1].ready,1,__ATOMIC_RELEASE);
+    }
     __atomic_fetch_add(&p149_present_signals,1,__ATOMIC_RELAXED);
     (void)thread_wakeup_prim((event_t)&p149_present_gen,FALSE,THREAD_AWAKENED);
 }

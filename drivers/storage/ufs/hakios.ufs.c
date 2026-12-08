@@ -953,7 +953,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
  * is in memory (ramfs) and only its copy for the next boot is written here.
  */
 static int
-ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
+ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len,unsigned source,unsigned flags)
 {
 	uint64_t nbs, per;
 	int error = 0;
@@ -1001,6 +1001,7 @@ ufs_write(uint32_t op, uint32_t part, uint64_t offset, const uint8_t *src, uint6
         if(floor_ref)hakios_p12713_ufs_leave();
         else __atomic_fetch_sub(&p13_ufs_untracked,1,__ATOMIC_RELEASE);
         if(p33_ref)hakios_p1533_ufs_ref(false,1,part,len,p34_tag,error);
+        if(p34_tag==2)nufs_say("p1542-ufs-origin: source=%u flags=%x pid=%d part=%u bytes=%llu begin=%llu end=%llu error=%d scope=strategy_or_raw_not_app_origin\n",source,flags,proc_selfpid(),part,(unsigned long long)len,(unsigned long long)began,(unsigned long long)ended,error);
         if((__atomic_fetch_add(&p13_ufs_io_seq[1],1,__ATOMIC_RELAXED)&127u)==0)
             nufs_say("p12713-ufs-io: op=W begin_ticks=%llu end_ticks=%llu submit_pid=%d part=%u bytes=%llu error=%d sample=1in128\n",
                 (unsigned long long)began,(unsigned long long)mach_absolute_time(),proc_selfpid(),part,(unsigned long long)len,error);
@@ -1124,7 +1125,7 @@ ufs_data_flush(void)
  * written.
  */
 static int
-ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
+ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len,unsigned flags)
 {
 	uint64_t base = ufs_write_first * 4096, size = ufs_data_bytes();
 	uint8_t *bounce;
@@ -1138,7 +1139,7 @@ ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
 	}
 	lck_mtx_lock(&ufs_data_mtx);
 	if (offset % 4096 == 0 && len % 4096 == 0) {
-		error = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + offset, p, len);
+		error = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + offset, p, len,1,flags);
 		lck_mtx_unlock(&ufs_data_mtx);
 		return error;
 	}
@@ -1158,7 +1159,7 @@ ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)
 		error = ufs_read((uint32_t)ufs_write_part, base + first, bounce, span);
 		if (error == 0) {
 			memcpy(bounce + skip, p, (size_t)take);
-			error = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + first, bounce, span);
+			error = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + first, bounce, span,2,flags);
 		}
 		offset += take;
 		p += take;
@@ -1278,7 +1279,7 @@ ufs_data_strategy(buf_t bp)
 	/* HFS Plus's cluster I/O hands over pages with no kernel address yet: buf_map() gives them one */
 	if ((error = buf_map(bp, &mapped)) == 0) {
         p1523_mapped_audit(bp,mapped,len);
-		error = ufs_data_io(!(buf_flags(bp) & B_READ), offset, (uint8_t *)mapped, len);
+		error = ufs_data_io(!(buf_flags(bp) & B_READ), offset, (uint8_t *)mapped, len,(unsigned)buf_flags(bp));
 		buf_unmap(bp);
 	}
 	buf_setresid(bp, (uint32_t)(buf_count(bp) - (error ? 0 : len)));
@@ -1583,7 +1584,7 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 		error = uiomove((caddr_t)bounce, (int)want, uio);
 		if (error == 0) {
-			error = ufs_write(BLOCK_OP_WRITE, part, (uint64_t)at, bounce, (uint64_t)want);
+			error = ufs_write(BLOCK_OP_WRITE, part, (uint64_t)at, bounce, (uint64_t)want,3,0);
 			if (error != 0) {
 				/* these bytes did not go in: the write is to say so, not to count them */
 				uio_setoffset(uio, at);

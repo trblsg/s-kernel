@@ -365,6 +365,7 @@ struct eagl {
 	struct s9_p122_frame_window p122_window;
     struct s9_p1279_gl p1279;
     uint64_t p11_poll_us,p1539_policy_shared,p1539_policy_reads;
+    uint64_t p1542_policy_local,p1542_policy_contended,p1542_policy_expired,p1542_policy_ineligible,p1542_policy_failed;
     unsigned p11_mode,p12_epoch;
     unsigned p1522_hash_stride,p1522_hash_serial,p1524_gl_epoch;
     unsigned p1526_diag_serial,p1526_p611_serial;
@@ -857,13 +858,16 @@ static void p11_policy_poll(struct eagl *e){
     if(!p1279_gl_on)return;
     uint64_t now=now_us();
     bool retired=__atomic_load_n(&p11_sampling_retired,__ATOMIC_ACQUIRE)!=0;
-    if(!(retired && e->p11_mode==2) && e->p11_poll_us && now>=e->p11_poll_us && now-e->p11_poll_us<250000u)return;
+    if(!(retired && e->p11_mode==2) && e->p11_poll_us && now>=e->p11_poll_us && now-e->p11_poll_us<250000u){e->p1542_policy_local++;return;}
     e->p11_poll_us=now;
     /* Timing only: never sample the freshness decision, fence deadlines,
      * generation checks, or actual byte comparisons. */
     const char *proc=getprogname();
     bool locked=proc && !strcmp(proc,"backboardd") && pthread_mutex_trylock(&p1539_policy_lock)==0;
     int stride=1,mode=0;
+    if(proc && !strcmp(proc,"backboardd") && !locked)e->p1542_policy_contended++;
+    if(locked && (retired || e->p11_mode==2))e->p1542_policy_ineligible++;
+    if(locked && (!p1539_policy_at || now<p1539_policy_at || now-p1539_policy_at>=250000u))e->p1542_policy_expired++;
     if(locked && !retired && e->p11_mode!=2 && p1539_policy_at &&
        now>=p1539_policy_at && now-p1539_policy_at<250000u){
         stride=p1539_policy_stride;mode=p1539_policy_mode;
@@ -874,6 +878,7 @@ static void p11_policy_poll(struct eagl *e){
             sn==sizeof(stride) && (stride==1 || stride==16 || stride==256);
         bool mode_ok=sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)==0 &&
             n==sizeof(mode) && mode>=0 && mode<=2;
+        if(!stride_ok || !mode_ok)e->p1542_policy_failed++;
         if(!stride_ok)stride=1;
         if(!mode_ok)mode=0;
         e->p1539_policy_reads++;
@@ -2665,6 +2670,7 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
                     p->cpu_n,(unsigned long long)p->cpu,(unsigned long long)p->paired_wall);
                 say("p1539-gl-policy: pid=%d ctx=%p shared=%llu reads=%llu scope=policy_poll_only\n",
                     getpid(),(void*)e,(unsigned long long)e->p1539_policy_shared,(unsigned long long)e->p1539_policy_reads);
+                say("p1542-gl-policy: pid=%d ctx=%p local=%llu contended=%llu expired=%llu ineligible=%llu failed=%llu scope=overlapping_observations\n",getpid(),(void*)e,(unsigned long long)e->p1542_policy_local,(unsigned long long)e->p1542_policy_contended,(unsigned long long)e->p1542_policy_expired,(unsigned long long)e->p1542_policy_ineligible,(unsigned long long)e->p1542_policy_failed);
                 say("p1522-gl-timing: ctx=%p last_stride=%u hashes=%u timed=%u timed_bytes=%llu timed_us=%llu scope=observed_not_scaled\n",
                     (void*)e,e->p1522_hash_stride?e->p1522_hash_stride:1u,p->p1522_hash_n,p->p1522_timed_n,
                     (unsigned long long)p->p1522_timed_bytes,(unsigned long long)p->hash_us);

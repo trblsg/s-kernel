@@ -347,6 +347,8 @@ unsigned hakios_p1271462_present_phase(void){return 0;}
 bool hakios_p1271463_present_available(void){return false;}
 void hakios_p1271462_present_cancelled(void){}
 unsigned hakios_p149_present_token(void){return 0;}
+void hakios_p1542_present_arm(__unused unsigned ticket){}
+uint64_t hakios_p1542_present_take(__unused unsigned ticket,unsigned *generation){*generation=0;return 0;}
 void hakios_p149_present_signal(void){}
 bool hakios_p149_present_wait(__unused unsigned gen){return false;}
 bool hakios_p545_disp_dpu_quiesce(void){return false;}

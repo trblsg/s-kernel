@@ -2672,6 +2672,12 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
  if(reflection)*reflection=nil;
+ if(p15371_poster_target()){
+  static std::atomic<unsigned> p1542_pipeline_calls{0};
+  unsigned n=p1542_pipeline_calls.fetch_add(1)+1;
+  if(n<=4 || n%128==0)NBSAY(@"p1542-poster-backend: pid=%d proc=%s backend=metal_vk stage=render_pipeline calls=%u ticks=%llu",getpid(),getprogname(),n,(unsigned long long)mach_absolute_time());
+  p141_report(); /* pipeline-only clients need not commit to report evidence */
+ }
  auto *p=new NmbRenderPipelineDescriptor();
  if(!renderDescriptor(d,p,error)){delete p;return nil;}
  std::vector<NmbBinaryArchive *> archives;

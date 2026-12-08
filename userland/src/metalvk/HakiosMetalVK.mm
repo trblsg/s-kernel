@@ -241,6 +241,9 @@ openDevice(SEL why)
 		return;
 	}
 	gState = OPENING;
+    const char *p1542_proc=getprogname();
+    if(p1542_proc && (!strcmp(p1542_proc,"CollectionsPoster") || !strcmp(p1542_proc,"PosterBoard")))
+        say("p1542-poster-backend: pid=%d proc=%s backend=metal_vk stage=open selector=%s",getpid(),p1542_proc,sel_getName(why));
 	unsigned p1275m=p1275_mode(),selectorCode=0;
 	uint64_t p1275Began=0;
 	if(p1275m && p1274_user_observing()){
@@ -670,7 +673,11 @@ registerDevice(void)
 	Method *methods;
 	Protocol *spi;
 
-	if (!hakios_metal_shown(sayLine)) {
+    bool shown=hakios_metal_shown(sayLine);
+    const char *p1542_proc=getprogname();
+    if(p1542_proc && (!strcmp(p1542_proc,"CollectionsPoster") || !strcmp(p1542_proc,"PosterBoard")))
+        say("p1542-poster-backend: pid=%d proc=%s backend=metal_vk stage=registration shown=%u",getpid(),p1542_proc,(unsigned)shown);
+	if (!shown) {
 		return;
 	}
 	if ((gBase = objc_getClass("_MTLDevice")) == Nil) {
