@@ -9,7 +9,7 @@ assert(a.includes('p545_disp_rate_match(p152_disp_restored,400000)')&&a.includes
 assert(a.includes('p1538_hold_assumed|=bit')&&a.includes('p1538_disp_assumed|=bit'));
 assert(!/p545_disp_set_locked\(|p545_disp_close\(|p545_disp_open\(/.test(a));
 assert(f.includes('p1538_adaptive_quiet>=2) pulse_ms=4000')&&f.includes('p1538_adaptive_quiet=pass?p1538_adaptive_quiet+1:0'));
-assert(f.includes('p1538_adaptive_long?8u:P1537_LIMIT')&&f.includes('p1274_ticks_ms(22000)')&&f.includes('p1533_guard(p1533_mode,now,false)'));
+assert(f.includes('p1538_adaptive_long?(p1543_floor_extended?10u:8u):P1537_LIMIT')&&f.includes('p1274_ticks_ms(p1543_floor_extended?28000:22000)')&&f.includes('p1533_guard(p1533_mode,now,false)'));
 assert(g.includes('p1538_gpu_round>=3 || (p1537_gpu_used && p1537_gpu_result!=2)')&&g.includes('p1538_gpu_off_delta=g3d_lab_off_count-p1537_gpu_off0'));
 assert(g.includes('p1537_gpu_job_ok=0;p1537_gpu_wake_failed=0'));
 assert(u.includes('ufs_page->kernel_native.list_in==1 && ufshc_list_in()')&&u.includes('if(!early && !hakios_p124_ufs_safe())return;'));

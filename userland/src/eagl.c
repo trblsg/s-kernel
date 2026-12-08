@@ -91,6 +91,7 @@
 #include "s9_gl_cost.h"       /* opt-in glcost=1: time/count EAGL slot calls, no GL changes */
 #include "s9_p122_frame_diag.h" /* P12.2 runtime profile histograms, 60-frame bounded */
 #include "s9_p1279_gl.h"
+#include "s9_p1543_wake.h"
 #include "s9_p12711_fallback.h"
 #include "s9_g2_bind.h"       /* opt-in g2_bind=1: skip proven redundant native texture binds */
 #include "s9_gl_diag.h"       /* opt-in glpath=1/glhash=1: sampled CPU path timings */
@@ -364,6 +365,7 @@ struct eagl {
 	struct s9_gl_cost glcost;               /* grouped GL slot timings; reset every 60 frames */
 	struct s9_p122_frame_window p122_window;
     struct s9_p1279_gl p1279;
+    struct s9_p1543_wake p1543;
     uint64_t p11_poll_us,p1539_policy_shared,p1539_policy_reads;
     uint64_t p1542_policy_local,p1542_policy_contended,p1542_policy_expired,p1542_policy_ineligible,p1542_policy_failed;
     unsigned p11_mode,p12_epoch;
@@ -412,7 +414,8 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on;
+static bool p1279_gl_on,p1543_wake_on;
+static unsigned p1543_context_serial;
 static uint64_t p11_shadow_used;
 static unsigned p11_sampling_retired;
 static uint64_t p1279_delete_epoch;
@@ -1646,6 +1649,10 @@ target_to_surface(struct eagl *e, struct image *image)
 	uint8_t *base;
 
 	image->drawn = false;
+    if(e->p1543.frame_live){
+        e->p1543.extra[image->mirror?W_TARGET_MIRROR:image->shared?W_TARGET_DIRECT:W_TARGET_COPY]++;
+        if(image->invert)e->p1543.extra[W_TARGET_INVERT]++;
+    }
 	if (image->mirror != 0) {
 		GLint read = 0, draw = 0;
 
@@ -1688,6 +1695,7 @@ target_to_surface(struct eagl *e, struct image *image)
 		base = IOSurfaceGetBaseAddress(surface);
 		glPixelStorei(GL_PACK_ROW_LENGTH, (GLint)(row / 4));
 		glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        if(e->p1543.frame_live){e->p1543.extra[W_READBACK_N]+=image->invert?(uint64_t)image->height:1u;e->p1543.extra[W_READBACK_BYTES]+=(uint64_t)image->width*image->height*4u;}
 		if (!image->invert) {
 			glReadPixels(0, 0, image->width, image->height, GL_BGRA, GL_UNSIGNED_BYTE, base);
 		} else {
@@ -2043,6 +2051,65 @@ p1231_control_start(void)
     else
         __atomic_store_n(&p1231_control_running,0,__ATOMIC_RELEASE);
 }
+/* Per-frame delta is taken before either legacy accumulator is reset.
+ * No off-thread access to GL or a destroyed context. Idle tails are
+ * explicitly partial: periodic cumulative checkpoints are retained. */
+static void p1543_gl_values(struct eagl *e,uint64_t *v){
+    struct s9_p1279_gl *p=&e->p1279;
+    memset(v,0,W_N*sizeof(*v));
+    v[W_FRAMES]=p->frames;v[W_BLIT]=p->blit_n;v[W_FINISH]=p->finish_n;v[W_FENCE]=p->fence_n;v[W_FLUSH]=p->flush_n;
+    v[W_UPLOAD_N]=p->upload_n;v[W_UPLOAD_BYTES]=p->upload_bytes;v[W_HASH_BYTES]=p->hash_bytes;v[W_HASH_US]=p->hash_us;
+    v[W_DRAW]=p->p13_draw;v[W_PRESENT]=p->p13_present;v[W_SYNC]=p->p13_sync;v[W_COPY]=p->p13_copy;
+    v[W_STAGE_N]=p->p13_stage_n;v[W_CPU_N]=p->cpu_n;v[W_CPU_US]=p->cpu;v[W_PAIRED_WALL]=p->paired_wall;
+    v[W_G2_ATTEMPTS]=e->g2.attempts;v[W_G2_CANDIDATES]=e->g2.cache_same;v[W_G2_SKIP]=e->g2.skipped;v[W_G2_EXEC]=e->g2.executed;
+    v[W_SHARE_OK]=p->share_n[P9_SHARE_OK];v[W_INVERT]=p->share_n[P9_INVERT];
+    v[W_SHARE_BACKEND]=p->share_n[P9_SHARE_BACKEND];v[W_MIRROR_OK]=p->share_n[P9_MIRROR_OK];
+}
+static void p1543_gl_report(struct eagl *e,unsigned final){
+    struct s9_p1543_wake *w=&e->p1543;
+    if(!w->gen || w->closed)return;
+    uint64_t *v=w->sum;
+#define W64(i) ((unsigned long long)v[i])
+    say("p1543-gl-wake: gen=%u pid=%d ctx=%p instance=%u first=%llu last=%llu start=%llu until=%llu final=%u partial=%u frames=%llu blit=%llu finish=%llu fence=%llu flush=%llu upload_n=%llu upload_bytes=%llu hash_bytes=%llu hash_us=%llu readback_n=%llu readback_bytes=%llu direct=%llu mirror=%llu copied=%llu invert=%llu blur=%llu scope=completed_frames\n",
+        w->gen,getpid(),(void*)e,w->instance,(unsigned long long)w->first,(unsigned long long)w->last,(unsigned long long)w->start,(unsigned long long)w->until,final,w->partial,
+        W64(W_FRAMES),W64(W_BLIT),W64(W_FINISH),W64(W_FENCE),W64(W_FLUSH),W64(W_UPLOAD_N),W64(W_UPLOAD_BYTES),W64(W_HASH_BYTES),W64(W_HASH_US),W64(W_READBACK_N),W64(W_READBACK_BYTES),W64(W_TARGET_DIRECT),W64(W_TARGET_MIRROR),W64(W_TARGET_COPY),W64(W_TARGET_INVERT),W64(W_BLUR));
+    say("p1543-gl-cost: gen=%u pid=%d ctx=%p instance=%u last=%llu stage_n=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu cpu_samples=%llu cpu_us=%llu paired_wall_us=%llu g2_attempt=%llu g2_candidate=%llu g2_skip=%llu g2_exec=%llu g2_fault=%u share_ok=%llu share_invert=%llu share_backend=%llu mirror_ok=%llu scope=nested_sampled_not_GPU_time\n",
+        w->gen,getpid(),(void*)e,w->instance,(unsigned long long)w->last,W64(W_STAGE_N),W64(W_DRAW),W64(W_PRESENT),W64(W_SYNC),W64(W_COPY),W64(W_CPU_N),W64(W_CPU_US),W64(W_PAIRED_WALL),
+        W64(W_G2_ATTEMPTS),W64(W_G2_CANDIDATES),W64(W_G2_SKIP),W64(W_G2_EXEC),(unsigned)e->g2_fault,W64(W_SHARE_OK),W64(W_INVERT),W64(W_SHARE_BACKEND),W64(W_MIRROR_OK));
+#undef W64
+    if(final)w->closed=1;
+}
+static void p1543_gl_begin(struct eagl *e){
+    if(!p1543_wake_on)return;
+    struct s9_p1543_wake *w=&e->p1543;
+    uint64_t at=mach_absolute_time();
+    if(w->gen && !w->closed && at>=w->until)p1543_gl_report(e,1);
+    if(!w->poll_at || e->began-w->poll_at>=250000u){
+        w->poll_at=e->began;
+        char row[256]={0};size_t len=sizeof(row);unsigned state=0,gen=0,park=0;
+        unsigned long long start=0,until=0;
+        bool read_ok=sysctlbyname("kern.hakios.p1543_wake_window",row,&len,NULL,0)==0;
+        if(read_ok &&
+           sscanf(row,"version=1 state=%u gen=%u park=%u start=%llu until=%llu",&state,&gen,&park,&start,&until)==5 &&
+           state==3 && gen && start && at>=start && at<until && gen!=w->gen){
+            if(w->gen && !w->closed)p1543_gl_report(e,1);
+            unsigned instance=w->instance?w->instance:__atomic_add_fetch(&p1543_context_serial,1,__ATOMIC_RELAXED);
+            memset(w,0,sizeof(*w));w->instance=instance;w->gen=gen;w->start=start;w->until=until;w->poll_at=e->began;w->report_at=e->began;
+        }else if(w->gen && !w->closed && read_ok && state==5){w->partial++;p1543_gl_report(e,1);}
+    }
+    if(!w->gen || w->closed || at<w->start || at>=w->until)return;
+    if(w->frame_live)w->partial++;
+    w->frame_live=1;if(!w->first)w->first=at;
+    memset(w->extra,0,sizeof(w->extra));p1543_gl_values(e,w->base);
+}
+static void p1543_gl_end(struct eagl *e,uint64_t after){
+    if(!p1543_wake_on || !e->p1543.frame_live)return;
+    struct s9_p1543_wake *w=&e->p1543;uint64_t v[W_N];
+    p1543_gl_values(e,v);uint64_t at=mach_absolute_time();
+    (void)s9_p1543_accumulate(w,v,at);
+    if(at>=w->until)p1543_gl_report(e,1);
+    else if(after>=w->report_at && after-w->report_at>=4000000u){p1543_gl_report(e,0);w->report_at=after;}
+}
 /* Before the first drawing of a frame: the textures whose IOSurfaces somebody has written to since. */
 static void
 frame_begin(struct eagl *e)
@@ -2115,6 +2182,7 @@ frame_begin(struct eagl *e)
 	e->p122_cpu_sample_valid=false;
     e->p1279_sample=p1279_gl_on && s9_p123_sample_frame(e->frames);
     if(p1279_gl_on)s9_p1279_begin(&e->p1279,e->began);
+    p1543_gl_begin(e);
 	if(p122_enabled && !e->p122_window.frames)e->p123_first_ticks=mach_absolute_time();
 	if(p122_enabled && (p1279_gl_on || e->p122_mode_seen>1) && s9_p123_sample_frame(e->frames)){
 		e->p1279_cpu_wall_start=now_us();
@@ -2553,7 +2621,7 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
 			}
 		}
 	}
-	sync_began = glstage_on ? now_us() : before;
+	sync_began = (glstage_on || e->p1543.frame_live) ? now_us() : before;
 	if (in_place != 0 && !finished && pace_frames && presented == in_place && hakios_gl_pace(e->gl)) {
 		e->paced++;             /* every surface of it shown by the host (pace_frames) */
 	} else if (in_place != 0 && !finished && wait_for_frames) {
@@ -2660,6 +2728,7 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
             }else e->p1279.p13_stage_invalid++;
             s9_p1279_frame(&e->p1279,after,wall,e->attaching,e->uploads,
                 cpu_valid && cpu<=paired_wall, cpu,paired_wall);
+            p1543_gl_end(e,after);
             if(s9_p1279_report_due(&e->p1279,after)){
                 struct s9_p1279_gl *p=&e->p1279;
                 say("p1279-gl: ctx=%p first_us=%llu last_us=%llu frames=%u wall_us=%llu max_us=%llu attach_us=%llu zero_refill_frames=%u zero_wall_us=%llu zero_hash_bytes=%llu zero_hash_us=%llu hash_bytes=%llu hash_us=%llu hash_same=%u hash_dirty=%u cpu_samples=%u cpu_us=%llu paired_wall_us=%llu sampled_frame_slots=1in16\n",
@@ -4239,6 +4308,7 @@ census_report(void)
 static bool
 vblur_draw_begin(struct eagl *e, struct vblur_chain *chain, GLint enabled[4])
 {
+    if(e->p1543.frame_live)e->p1543.extra[W_BLUR]++;
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 	static unsigned told;
 	int levels = chain->made < 5 ? chain->made : 5;
@@ -5936,6 +6006,7 @@ my_dealloc(id self, SEL selector)
 
 	if (e != NULL) {
 		say("hakios-gl: the context goes\n");
+        if(e->p1543.gen && !e->p1543.closed){if(e->p1543.frame_live)e->p1543.partial++;p1543_gl_report(e,1);}
 		summary(e);
 		for (unsigned i = 0; i < sizeof(contexts) / sizeof(contexts[0]); i++) {
 			if (contexts[i] == e) {
@@ -6052,6 +6123,8 @@ install(void)
 		glcost_on = s9_has_boot_flag(arguments, "glcost=1");
 		p122_enabled = s9_has_boot_flag(arguments, "p122=1");
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
+        p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
+        if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");
 		if(p122_enabled){
 			/* Diagnostic mode0 is light regardless of old glstage/glcost.
 			 * Keep p0hash/p0verify disabled in paired build: they are

@@ -2532,6 +2532,43 @@ static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
 static bool mali_worker_started;
 static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
+extern unsigned hakios_p1543_wake_active(void);
+extern void HakiosMaliP1543Owners(unsigned page,char *out,size_t size);
+extern void HakiosMaliP1543Surface(char *out,size_t size);
+static unsigned p1543_exec_gen,p1543_exec_dropped;
+static struct {unsigned owner,jobs,failed;uint64_t service_ticks;} p1543_exec[16];
+/* Queue lock already held; measure serialized submit service, not raw GPU busy. */
+static void p1543_exec_note(unsigned gen,unsigned owner,uint64_t ticks,unsigned status){
+    if(!gen || !owner)return;
+    if(gen!=p1543_exec_gen){bzero(p1543_exec,sizeof(p1543_exec));p1543_exec_gen=gen;p1543_exec_dropped=0;}
+    for(unsigned i=0;i<16;i++){
+        if(!p1543_exec[i].owner)p1543_exec[i].owner=owner;
+        if(p1543_exec[i].owner==owner){p1543_exec[i].jobs++;p1543_exec[i].failed+=status!=0;p1543_exec[i].service_ticks+=ticks;return;}
+    }
+    p1543_exec_dropped++;
+}
+static int p1543_gpu_exec_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&mali_queue_lock))return EBUSY;
+    char out[800];size_t at=(size_t)snprintf(out,sizeof(out),"version=1 gen=%u dropped=%u scope=serialized_submit_service rows=",p1543_exec_gen,p1543_exec_dropped);
+    for(unsigned i=0;i<16 && p1543_exec[i].owner && at<sizeof(out);i++){
+        int n=snprintf(out+at,sizeof(out)-at,"%s%u:%u:%u:%llu",i?",":"",p1543_exec[i].owner,p1543_exec[i].jobs,p1543_exec[i].failed,(unsigned long long)p1543_exec[i].service_ticks);
+        if(n<0 || (size_t)n>=sizeof(out)-at){lck_mtx_unlock(&mali_queue_lock);return EOVERFLOW;}at+=(size_t)n;
+    }
+    lck_mtx_unlock(&mali_queue_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_gpu_exec_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_gpu_exec_stats,"A","Wake completed serialized submit service owner:jobs:failed:ticks");
+static int p1543_gpu_owner_stats(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>3)return EINVAL;
+    char out[600];HakiosMaliP1543Owners((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1543_OWNER(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_gpu_owner##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1543_gpu_owner_stats,"A","Wake owner:pid:task:fragment:other:live_name")
+P1543_OWNER(0);P1543_OWNER(1);P1543_OWNER(2);P1543_OWNER(3);
+static int p1543_surface_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[384];HakiosMaliP1543Surface(out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_surface_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_surface_stats,"A","Existing Mali IOSurface sequence wait and publication observations");
 #if P1273_GPU_TRACE
 /* Completed jobs only; the first successful wake is pinned separately.
  * Lock is already held on queue completion. No IRQ allocation or MMIO. */
@@ -3996,6 +4033,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 			mali_dropped++;
 		}
 		lck_mtx_unlock(&mali_queue_lock);
+        unsigned p1543_gen=hakios_p1543_wake_active();uint64_t p1543_service=0;
 
 		if (!dropped) {
 			/* how busy the GPU is: every five seconds, its share of the time and by which slot */
@@ -4019,6 +4057,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 				lck_mtx_unlock(&mali_queue_lock);
 			}
 			now = mach_absolute_time();
+            if(p1543_gen && p1543_gen==hakios_p1543_wake_active())p1543_service=now-began;
 			if (mali_trace) {
 				uint64_t q, b, e;
 
@@ -4071,6 +4110,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 		}
 
 		lck_mtx_lock(&mali_queue_lock);
+        if(!dropped && p1543_service)p1543_exec_note(p1543_gen,owner,p1543_service,p5_job_status);
 #if P1273_GPU_TRACE
 		if(tr.generation && __atomic_load_n(&hakios_p1273_trace_state,__ATOMIC_ACQUIRE)==2 &&
 		   ended<=__atomic_load_n(&hakios_p1273_trace_until,__ATOMIC_ACQUIRE)){

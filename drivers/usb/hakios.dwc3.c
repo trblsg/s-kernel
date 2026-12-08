@@ -1422,7 +1422,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_worker_stats,CTLTYPE_STRING|CTLFLAG_RD|C
 extern bool hakios_p1540_disp_trace(char *out,size_t capacity);
 static void p1540_hold_usb_trace(int32_t value){
     if(value!=200005 && value!=200020 && value!=200060 &&
-       value!=134005 && value!=134020 && value!=134060 && value!=420020 && value!=430005)return;
+       value!=134005 && value!=134020 && value!=134060 && value!=420020 && value!=430005 && value!=440005)return;
     char out[300];
     if(hakios_p1540_disp_trace(out,sizeof(out)))con("usb: p1540 disp trace %s\n",out);
     else con("usb: p1540 disp trace busy (no proof)\n");
@@ -1519,6 +1519,7 @@ p1522_hold_usb_dispatch(const char *arg)
     else if(!strcmp(v,"410060"))value=410060;
     else if(!strcmp(v,"420020"))value=420020;
     else if(!strcmp(v,"430005"))value=430005;
+    else if(!strcmp(v,"440005"))value=440005;
     if(!value && !dir_probe){con("usb: sysctl kern.hakios.p1522_disp_hold: EINVAL (22)\n");return true;}
     if(p1522_hold_usb_quiescing || want_return ||
        __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE)){

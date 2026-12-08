@@ -380,12 +380,14 @@ static bool p15371_poster_target(){
 }
 static bool p15371_cost_target(){return p141_target() || p15371_poster_target();}
 struct P141Cost {std::atomic<uint64_t> n{0},wall{0},cpu{0},cpuValid{0};};
-static P141Cost p141_cost[4]; /* library, function, pipeline, submit */
+static P141Cost p141_cost[8]; /* library,function,render/legacy pipeline,submit,texture,IOSurface,compute pipeline,dispatch */
+static void p141_report();
 struct P141Scope {
  unsigned stage;uint64_t began;uint32_t cpu;
- explicit P141Scope(unsigned s):stage(s),began(0),cpu(0){if(p15371_cost_target()){began=nowUs();cpu=threadCpuUs();}}
+ explicit P141Scope(unsigned s):stage(s),began(0),cpu(0){if(s>=4?p15371_poster_target():p15371_cost_target()){began=nowUs();cpu=threadCpuUs();}}
  ~P141Scope(){if(!began)return;uint32_t end=threadCpuUs();auto &c=p141_cost[stage];c.n++;c.wall+=nowUs()-began;
-  if(cpu && end>=cpu){c.cpu+=end-cpu;c.cpuValid++;}}
+  if(cpu && end>=cpu){c.cpu+=end-cpu;c.cpuValid++;}
+  if(stage>=4 && p15371_poster_target())p141_report();}
 };
 static std::atomic<uint64_t> p141_drawables{0},p141_waits{0},p141_waitUs{0},p141_pipelineRefused{0},p141_nextReport{0};
 static IMP p141_originalNext;
@@ -402,7 +404,7 @@ static void p141_report(){
  if(!p15371_cost_target())return;
  uint64_t now=nowUs(),next=p141_nextReport.load(std::memory_order_relaxed);
  if(now<next || !p141_nextReport.compare_exchange_strong(next,now+5000000))return;
- for(unsigned s=0;s<4;s++){
+ for(unsigned s=0;s<(p15371_poster_target()?8u:4u);s++){
   auto &c=p141_cost[s];
   NBSAY(@"p127141-metal-cost: pid=%d proc=%s ticks=%llu stage=%u n=%llu wall_us=%llu cpu_us=%llu cpu_valid=%llu",
     getpid(),getprogname(),(unsigned long long)mach_absolute_time(),s,(unsigned long long)c.n.load(),
@@ -1381,6 +1383,7 @@ static MTLBarrierScope barrierScopeOf(const id<MTLResource> __unsafe_unretained 
  [self check:nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i) what:"setThreadgroupMemoryLength"];
 }
 - (void)dispatch:(MTLSize)size group:(MTLSize)group threads:(bool)threads {
+ P141Scope p1543_dispatch(7);
  gDispatches++;self.commandBuffer->encodedWork.dispatches++;
  const uint64_t s[3]={size.width,size.height,size.depth},g[3]={group.width,group.height,group.depth};
  [self check:nmb_compute_dispatch(self.handle,s,g,threads) what:"dispatch"];
@@ -2552,6 +2555,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+ P141Scope p1543_texture(4);
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new(gDevice,&descriptor);noteFormat((uint32_t)descriptor.format,handle!=nullptr);
  if(!handle){NBLOG(@"native-metal: texture refused: %@",lastError());return nil;}
@@ -2560,6 +2564,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
 // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
+ P141Scope p1543_texture(5);
  // A planar surface (Apple's lossless-compressed BGRA spelling has one plane, video formats two) is imported whole; the texture starts at
  // the plane's own address and rows. Only a plain surface has no planes, and then only plane 0 exists.
  const size_t planes=surface?IOSurfaceGetPlaneCount(surface):0;
@@ -2647,7 +2652,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  if(reflection)*reflection=nil;
  if(![(id)function isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign function");return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
- P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
+ P141Scope p141_measure(p15371_poster_target()?6:2);const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_options(gDevice,[(NBFunction *)function handle],&creation);gTimePipeline.add(pipelineBegan);
  if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
@@ -2660,7 +2665,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  std::vector<NmbBinaryArchive *> archives;
  if(!pipelineArchives(d.binaryArchives,archives,error))return nil;
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
- P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
+ P141Scope p141_measure(p15371_poster_target()?6:2);const uint64_t pipelineBegan=nowUs();
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_descriptor(gDevice,&p,&creation);gTimePipeline.add(pipelineBegan);
  if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;

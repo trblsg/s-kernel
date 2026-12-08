@@ -242,7 +242,9 @@ openDevice(SEL why)
 	}
 	gState = OPENING;
     const char *p1542_proc=getprogname();
-    if(p1542_proc && (!strcmp(p1542_proc,"CollectionsPoster") || !strcmp(p1542_proc,"PosterBoard")))
+    bool p1543_poster=p1542_proc && (!strcmp(p1542_proc,"CollectionsPoster") || !strcmp(p1542_proc,"PosterBoard"));
+    uint64_t p1543_began=p1543_poster?mach_absolute_time():0;
+    if(p1543_poster)
         say("p1542-poster-backend: pid=%d proc=%s backend=metal_vk stage=open selector=%s",getpid(),p1542_proc,sel_getName(why));
 	unsigned p1275m=p1275_mode(),selectorCode=0;
 	uint64_t p1275Began=0;
@@ -284,11 +286,12 @@ openDevice(SEL why)
 				p1274_stage_end(runtimeStage,4,opened);
 				if(opened){
 			stopForwarding();
-			if(p12751_user_boot())p12751_install_alignment_observer();
+			if(p12751_user_boot() || p1543_poster)p12751_install_alignment_observer();
 			gState = OPEN;
 			if(p1275Began)(void)p1274_emit(6,106,selectorCode,1,mach_absolute_time()-p1275Began,p1275Began,0,0);
 			gPreviousPreprocessor = objc_setExceptionPreprocessor(sayException);
 			say("the device is opened, at -%s, in %llu ms: %s", sel_getName(why), nowMs() - began, gWhy);
+            if(p1543_poster)say("p1543-metal-open: pid=%d proc=%s selector=%s begin=%llu end=%llu ok=1",getpid(),p1542_proc,sel_getName(why),(unsigned long long)p1543_began,(unsigned long long)mach_absolute_time());
 			pthread_mutex_unlock(&gLock);
 			return;
 				}
@@ -296,6 +299,7 @@ openDevice(SEL why)
 		}
 	}
 	gState = FAILED;
+    if(p1543_poster)say("p1543-metal-open: pid=%d proc=%s selector=%s begin=%llu end=%llu ok=0",getpid(),p1542_proc,sel_getName(why),(unsigned long long)p1543_began,(unsigned long long)mach_absolute_time());
 	if(p1275Began)(void)p1274_emit(6,106,selectorCode,0,mach_absolute_time()-p1275Began,p1275Began,0,0);
 	say("the device could not be opened (asked -%s, after %llu ms): %s; it answers nil or 0 from now on", sel_getName(why),
 	    nowMs() - began, gWhy);
@@ -422,6 +426,8 @@ static NSUInteger p12751_alignment_observer(id self,SEL sel){
     unsigned n=__atomic_add_fetch(&p12751_alignment_calls,1,__ATOMIC_RELAXED);
     if(n==1 || n%64==0){
         say("P12751 alignment calls=%u value=%llu",n,(unsigned long long)value);
+        const char *proc=getprogname();
+        if(proc && (!strcmp(proc,"CollectionsPoster") || !strcmp(proc,"PosterBoard")))say("p1543-metal-alignment: pid=%d proc=%s ticks=%llu calls=%u value=%llu scope=natural_return",getpid(),proc,(unsigned long long)mach_absolute_time(),n,(unsigned long long)value);
         (void)p1274_emit(6,107,value,n,0,0,0,0);
     }
     return value;

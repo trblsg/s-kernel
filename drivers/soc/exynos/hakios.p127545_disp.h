@@ -582,7 +582,8 @@ static int p1525_worker_control(unsigned ms){
  * No clock SET, no hold qualification, no new domain authority. */
 static unsigned p1541_disp_diag_qual;
 static int p1541_disp_control(unsigned cmd){
-    bool gate=cmd==430005;
+    bool combined=cmd==440005;
+    bool gate=cmd==430005 || combined;
     if(!gate && cmd!=420020)return EINVAL;
     unsigned reason=0,ms=gate?5000u:20000u,samples=0;
     if(!hakios_p152_disp_claim(&reason))return EBUSY;
@@ -591,9 +592,10 @@ static int p1541_disp_control(unsigned cmd){
     p1540_trace_publish(0,P1540_ENTRY,0,0,0,0,0,0);
     struct p545_cmu_rates r;
     uint32_t base[P545_NREG],last[P545_NREG];
-    unsigned bit=gate?2u:1u;
+    unsigned bit=combined?4u:gate?2u:1u;
     bool closed=false;
     bool ok=!(p1541_disp_diag_qual&bit) && (!gate || (p1541_disp_diag_qual&1u)) &&
+        (!combined || (p1541_disp_diag_qual&3u)==3u) &&
         (p1524_stock_qual&1u) && (__atomic_load_n(&p1525_worker_qual,__ATOMIC_ACQUIRE)&1u) &&
         hakios_p148_guarded_off() && hakios_p152_disp_idle() && hakios_p152_ready() &&
         !hakios_p1271463_thermal_stopped() && !p545_disp_closed() && !p545_dvfs_uncertain &&
@@ -618,7 +620,7 @@ static int p1541_disp_control(unsigned cmd){
         ok=p1540_trace_budget(1000000u) && hakios_p148_guarded_off() && hakios_p152_ready() && hakios_p152_disp_idle() &&
             !hakios_p1271463_thermal_stopped() && !p545_dvfs_uncertain &&
             (gate?!p545_disp_demand():!p545_disp_closed());
-        if(ok && !gate){
+        if(ok && (!gate || combined)){
             p1540_trace_publish(0,P1542_CMU_READ,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,0,0);
             ok=p545_disp_snap(last,&r) && p545_disp_rate_match(r.disp,400000) && !memcmp(base,last,sizeof(base));
             p1540_trace_publish(0,P1542_CMU_DONE,samples,(unsigned)(ns/NSEC_PER_MSEC),400000,0,ok?0:D21_SNAPSHOT,0);
@@ -650,7 +652,7 @@ static int p1522_disp_hold_sysctl(__unused struct sysctl_oid *o,__unused void *a
     if(e || !req->newptr)return e;
     if(v==410020 || v==410060)return p1525_worker_control((unsigned)(v-410000)*1000u);
     if(v==400020 || v==400060)return p1524_stock_control((unsigned)(v-400000)*1000u);
-    if(v==420020 || v==430005)return p1541_disp_control((unsigned)v);
+    if(v==420020 || v==430005 || v==440005)return p1541_disp_control((unsigned)v);
     /* P1541 lost rollback evidence even at 200/5. No low hold is authorized. */
     if(v==200005 || v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;
     unsigned rate=v>=200000?200000:134000,ms=(unsigned)(v-(int)rate)*1000u;
@@ -701,7 +703,7 @@ static int p1526_control_stats(__unused struct sysctl_oid *o,__unused void *a,__
     unsigned ok=__atomic_load_n(&p1526_control_ok,__ATOMIC_SEQ_CST);
     if(seq!=__atomic_load_n(&p1526_control_seq,__ATOMIC_SEQ_CST))return EBUSY; /* unstable snapshot, no implicit syscall retry */
     char out[220];snprintf(out,sizeof(out),"version=1 seq=%u cmd=%u elapsed_ms=%u samples=%u ok=%u no_set=1 no_gate=%u no_mmio=%u",
-        seq,cmd,ms,samples,ok,(unsigned)(cmd!=430005),(unsigned)(cmd==410020 || cmd==410060));
+        seq,cmd,ms,samples,ok,(unsigned)(cmd!=430005 && cmd!=440005),(unsigned)(cmd==410020 || cmd==410060));
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1526_control_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1526_control_stats,"A","Completed stock/worker endpoint, independent of serial printf");

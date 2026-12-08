@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const t=r('drivers/power/hakios.thermal_provider.c'),m=r('drivers/gpu/mali/hakios.mali.c'),c=r('drivers/gpu/mali/hakios.mali.cpp'),e=r('userland/src/eagl.c'),d=r('drivers/soc/exynos/hakios.p127545_disp.h'),f=r('drivers/power/exynos/hakios.p1533_floor.h');
+for(const k of ['p1543_wake_arm,CTLTYPE_INT|CTLFLAG_RW','p1543_wake_window,CTLTYPE_STRING|CTLFLAG_RD','p1543_wake_config','45ull*NSEC_PER_SEC','16ull*NSEC_PER_SEC','short_state==2 && requested==0','p1543_wake_state,3,__ATOMIC_RELEASE','p1543_wake_state,4,__ATOMIC_RELEASE','p1543_wake_state,5,__ATOMIC_RELEASE','hakios_p125_task_id(t)==identity'])assert(t.includes(k),k);
+assert(c.includes('hakios_p1273_identity(&tid,&task,&pid)')&&c.includes('IOLockUnlock(gMaliLock);\n    size_t at=')&&c.includes('hakios_p1543_live_name(rows[i].pid,rows[i].task'));
+assert(c.includes('surface->maliSeq = seq;')&&c.includes('if (!hakios_mali_wait(seq, left))')&&c.includes('existing_surface_sequence_not_exact_writer_proof'));
+assert(m.includes('p1543_exec_note(p1543_gen,owner,p1543_service,p5_job_status)')&&m.includes('scope=serialized_submit_service'));
+assert(e.indexOf('p1543_gl_end(e,after);')<e.indexOf('if(s9_p1279_report_due(&e->p1279,after))'));
+for(const k of ['w43=1','W_READBACK_BYTES','W_TARGET_MIRROR','W_TARGET_DIRECT','W_G2_SKIP','p1543_gl_report(e,1)','p1543_context_serial'])assert(e.includes(k),k);
+assert(d.includes('bool combined=cmd==440005')&&d.includes('(!combined || (p1541_disp_diag_qual&3u)==3u)')&&d.includes('if(ok && (!gate || combined))'));
+assert(f.includes('v!=0 && v!=180 && v!=181')&&f.includes('p1543_floor_extended?10u:8u')&&f.includes('p1543_floor_extended?28000:22000'));
+assert(r('drivers/wifi/hakios.apple80211.c').includes('scope=options_not_network_identity'));
+assert(r('drivers/storage/ufs/hakios.ufs.c').includes('scope=buffer_backing_not_app_origin'));
+assert(r('userland/src/metalvk/HakiosMetalVK.mm').includes('scope=natural_return'));
+assert(r('userland/src/metalvk/NativeBridgeMetalFrontend.mm').includes('P141Scope p1543_dispatch(7)'));
+console.log('PASS P1543 bounded observation, graphics scope, existing fence, stock-only combined and explicit extended budget');

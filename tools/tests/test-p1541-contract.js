@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const f=r('drivers/power/exynos/hakios.p1533_floor.h'),g=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),d=r('drivers/soc/exynos/hakios.p127545_disp.h'),t=r('drivers/soc/exynos/hakios.p1540_disp_trace.h'),u=r('drivers/usb/hakios.dwc3.c');
-for(const k of ['p1533_request(1,true)','return p1533_request(v,false)','p1541_auto_next=now+p1274_ticks_ms(8000)','!p1534_retry_ok(1,s)','p1537_until-now<p1274_ticks_ms(18000)','p1541_abort.seq=p1533_seq','p1541_abort_count++','p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(22000)','p1541_floor_auto,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN','p1541_floor_abort,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN'])assert(f.includes(k),k);
+for(const k of ['p1533_request(1,true)','return p1533_request(v,false)','p1541_auto_next=now+p1274_ticks_ms(8000)','!p1534_retry_ok(1,s)','p1537_until-now<p1274_ticks_ms(18000)','p1541_abort.seq=p1533_seq','p1541_abort_count++','p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(p1543_floor_extended?28000:22000)','p1541_floor_auto,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN','p1541_floor_abort,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN'])assert(f.includes(k),k);
 const a=f.slice(f.indexOf('static void p1541_auto_tick'),f.indexOf('static int p1541_floor_auto_stats'));
 assert(!/set_rate\(|dvfs_request\(|flush_at\s*=/.test(a));
 assert(a.includes('lck_mtx_unlock(&p1277_auto_lock);\n    if(due)(void)p1533_request(1,true)'));

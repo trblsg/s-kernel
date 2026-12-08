@@ -76,6 +76,11 @@ void HakiosMaliP12712Backing(unsigned page,char *out,size_t size);
 void HakiosMaliP1522Wake(char *out,size_t size);
 unsigned hakios_p1522_gpu_window(void);
 int proc_selfpid(void);
+unsigned hakios_p1543_wake_active(void);
+void hakios_p1273_identity(uint64_t *tid,uint64_t *task,uint32_t *pid);
+bool hakios_p1543_live_name(uint32_t pid,uint64_t identity,char *out,unsigned size);
+void HakiosMaliP1543Owners(unsigned page,char *out,size_t size);
+void HakiosMaliP1543Surface(char *out,size_t size);
 
 void HakiosMaliStart(void);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
@@ -248,6 +253,38 @@ static IOLock * gMaliLock;
 /* Existing lock, no extra job waits. Scope: successful enqueue chains
  * within TMU-published requested-ON window; owner is unique per boot.
  * Does not equate a submit chain with a hardware job descriptor. */
+/* Named submitter identities, captured without proc lookup under gMaliLock.
+ * Keep the old p1522 ABI. Owner IDs are not process IDs. */
+static unsigned p1543_owner_gen,p1543_owner_dropped;
+struct p1543_owner_row {uint32_t owner,pid,fragment,other;uint64_t task;};
+static struct p1543_owner_row p1543_owners[16];
+static void p1543_owner_note(unsigned owner,bool fragment){
+    unsigned gen=hakios_p1543_wake_active();if(!gen)return;
+    if(gen!=p1543_owner_gen){bzero(p1543_owners,sizeof(p1543_owners));p1543_owner_gen=gen;p1543_owner_dropped=0;}
+    uint64_t tid=0,task=0;uint32_t pid=0;hakios_p1273_identity(&tid,&task,&pid);
+    for(unsigned i=0;i<16;i++){
+        struct p1543_owner_row *r=&p1543_owners[i];
+        if(!r->owner){r->owner=owner;r->pid=pid;r->task=task;}
+        if(r->owner==owner && r->pid==pid && r->task==task){if(fragment)r->fragment++;else r->other++;return;}
+    }
+    p1543_owner_dropped++;
+}
+void HakiosMaliP1543Owners(unsigned page,char *out,size_t size){
+    if(!gMaliLock || page>3){snprintf(out,size,"version=1 gen=0 rows=-");return;}
+    struct p1543_owner_row rows[4];unsigned gen,dropped;
+    IOLockLock(gMaliLock);
+    gen=p1543_owner_gen;dropped=p1543_owner_dropped;memcpy(rows,&p1543_owners[page*4],sizeof(rows));
+    IOLockUnlock(gMaliLock);
+    size_t at=(size_t)snprintf(out,size,"version=1 gen=%u page=%u dropped=%u scope=live_identity_checked rows=",gen,page,dropped);
+    bool any=false;
+    for(unsigned i=0;i<4 && rows[i].owner && at<size;i++){
+        char name[32]="?";
+        if(!hakios_p1543_live_name(rows[i].pid,rows[i].task,name,sizeof(name))){name[0]='?';name[1]=0;}
+        int n=snprintf(out+at,size-at,"%s%u:%u:%llu:%u:%u:%s",any?",":"",rows[i].owner,rows[i].pid,(unsigned long long)rows[i].task,rows[i].fragment,rows[i].other,name);
+        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;any=true;
+    }
+    if(!any && at+1<size){out[at++]='-';out[at]=0;}
+}
 static unsigned p1522_gpu_gen,p1522_gpu_dropped;
 static struct {unsigned owner,pid,fragment,other;} p1522_gpu_rows[16];
 static void p1522_gpu_note(unsigned owner,bool fragment){
@@ -382,6 +419,27 @@ flushSurface(MiniIOSurface * s)
     return true;
 }
 
+/* Cumulative counters only, bracketed by host. Do not change the existing
+ * pending-publication or exact sequence wait path. */
+static uint64_t p1543_surface_wait,p1543_surface_pending,p1543_surface_timeout,p1543_surface_ok,p1543_surface_ticks,p1543_surface_publish,p1543_surface_written;
+void HakiosMaliP1543Surface(char *out,size_t size){
+    snprintf(out,size,"version=1 waits=%llu pending=%llu timeout=%llu ok=%llu wait_ticks=%llu publish=%llu written=%llu scope=existing_surface_sequence_not_exact_writer_proof",
+        (unsigned long long)__atomic_load_n(&p1543_surface_wait,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_pending,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_timeout,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_ok,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_ticks,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_publish,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1543_surface_written,__ATOMIC_RELAXED));
+}
+static bool p1543_surface_result(unsigned gen,uint64_t begin,bool ok){
+    if(gen && gen==hakios_p1543_wake_active()){
+        __atomic_add_fetch(&p1543_surface_ticks,mach_absolute_time()-begin,__ATOMIC_RELAXED);
+        if(ok)__atomic_add_fetch(&p1543_surface_ok,1,__ATOMIC_RELAXED);
+        else __atomic_add_fetch(&p1543_surface_timeout,1,__ATOMIC_RELAXED);
+    }
+    return ok;
+}
 bool
 HakiosMaliDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 {
@@ -390,26 +448,28 @@ HakiosMaliDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 	if (seq == 0 || !hakios_mali_ready()) {
 		return true;
 	}
+    unsigned gen=hakios_p1543_wake_active();uint64_t begin=gen?mach_absolute_time():0;
+    if(gen){__atomic_add_fetch(&p1543_surface_wait,1,__ATOMIC_RELAXED);if(seq==MALI_SEQ_PENDING)__atomic_add_fetch(&p1543_surface_pending,1,__ATOMIC_RELAXED);}
 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &interval);
 	deadline = mach_absolute_time() + interval;
 	while ((seq = surface->maliSeq) == MALI_SEQ_PENDING && mach_absolute_time() < deadline) {
 		delay_for_interval(MALI_ASK_AGAIN_US, NSEC_PER_USEC);
 	}
 	if (seq == MALI_SEQ_PENDING) {
-		return false;
+		return p1543_surface_result(gen,begin,false);
 	}
 	if (seq == 0) {
-		return true;
+		return p1543_surface_result(gen,begin,true);
 	}
 	now = mach_absolute_time();
 	if (now < deadline) {
 		absolutetime_to_nanoseconds(deadline - now, &left);
 	}
 	if (!hakios_mali_wait(seq, left)) {
-		return false;
+		return p1543_surface_result(gen,begin,false);
 	}
 	flushSurface(surface);                  /* what the GPU drew, not lines the processor read before it */
-	return true;
+	return p1543_surface_result(gen,begin,true);
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -988,7 +1048,7 @@ HakiosMaliUserClient::submit(struct drm_panfrost_submit * request)
             return kIOReturnBadArgument;
         }
         seq=hakios_mali_enqueue_for(request->jc,request->requirements&PANFROST_JD_REQ_FS,fOwner);
-        if(seq){p1522_gpu_note(fOwner,(request->requirements&PANFROST_JD_REQ_FS)!=0);break;}
+        if(seq){p1522_gpu_note(fOwner,(request->requirements&PANFROST_JD_REQ_FS)!=0);p1543_owner_note(fOwner,(request->requirements&PANFROST_JD_REQ_FS)!=0);break;}
         IOLockUnlock(gMaliLock);
         hakios_mali_room();
         IOLockLock(gMaliLock);
@@ -1001,6 +1061,10 @@ HakiosMaliUserClient::submit(struct drm_panfrost_submit * request)
 		b->last_seq = seq;
 		if (b->surface != NULL && !(handles[i] & kMaliSubmitSampled)) {
 			b->surface->maliSeq = seq;      /* (HakiosMaliDrawn) */
+            if(hakios_p1543_wake_active()){
+                __atomic_add_fetch(&p1543_surface_publish,1,__ATOMIC_RELAXED);
+                if(handles[i]&kMaliSubmitWritten)__atomic_add_fetch(&p1543_surface_written,1,__ATOMIC_RELAXED);
+            }
 			if ((handles[i] & kMaliSubmitWritten) && wrote < 16 && (written[wrote] = MiniIOSurfaceCopy(b->surface->sid)) != NULL) {
 				wrote++;
 			}

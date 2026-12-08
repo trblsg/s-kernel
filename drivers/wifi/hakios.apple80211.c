@@ -604,6 +604,9 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
             char msg[180];snprintf(msg,sizeof(msg),"p1542-wifi-strict: seq=%u reject=%x strict=%u channels=%u accepted=%u scope=apple80211_shape_only\n",
                 count,reject,(unsigned)strict,(unsigned)asked->channel_count,(unsigned)what->frequency_count);
             printf("%s",msg);loader_log_line(msg);
+            snprintf(msg,sizeof(msg),"p1543-wifi-shape: seq=%u scan=%u bss=%u phy=%u flags=%x rest=%u reject=%x scope=options_not_network_identity\n",
+                count,(unsigned)asked->scan_type,(unsigned)asked->bss_type,(unsigned)asked->phy_mode,(unsigned)asked->flags,(unsigned)asked->rest_ms,reject);
+            printf("%s",msg);loader_log_line(msg);
         }
         error = hakios_sta_ask_scan_strict(what,strict);
 	}

@@ -136,6 +136,10 @@ int main(void){
     assert(p1526_control_samples==400 && p1526_control_cmd==420020);
     assert(p1541_disp_control(430005)==0 && p1541_disp_diag_qual==3 && !sets && !closed && !p152_disp_busy);
     assert(p1526_control_samples==100 && !p1522_hold_qual && !p152_disp_qual);
+    assert(p1541_disp_control(440005)==0 && p1541_disp_diag_qual==7 && !sets && !closed && !p152_disp_busy);
+    assert(p1526_control_samples==100 && p1526_control_cmd==440005);
+    reset();stock_testing=true;p1524_stock_qual=p1525_worker_qual=p1541_disp_diag_qual=1;
+    assert(p1541_disp_control(440005)==EIO && !sets && !closed && p1541_disp_diag_qual==1);
     reset();stock_testing=true;p1524_stock_qual=p1525_worker_qual=p1541_disp_diag_qual=1;late_demand=true;
     assert(p1541_disp_control(430005)==EIO && !sets && !closed && !p152_disp_busy && p1541_disp_diag_qual==1);
     puts("P1541 periodic stock samples and short gate control, demand abort, no clock writes PASS (mock)");

@@ -101,6 +101,69 @@ unsigned hakios_p1522_gpu_window(void);
 unsigned hakios_p1522_gpu_window(void){return __atomic_load_n(&p1522_gpu_window,__ATOMIC_ACQUIRE);}
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
+/* Explicit diagnostic only. Ordinary requested OFF is not a panel-park
+ * witness. The TMU writer owns the edge and retained generation. */
+static unsigned p1543_wake_state,p1543_wake_park,p1543_wake_gen;
+static uint64_t p1543_wake_deadline,p1543_wake_start,p1543_wake_until;
+unsigned hakios_p1543_wake_active(void);
+unsigned hakios_p1543_wake_active(void){
+    if(__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE)!=3 ||
+       mach_absolute_time()>=__atomic_load_n(&p1543_wake_until,__ATOMIC_ACQUIRE))return 0;
+    return __atomic_load_n(&p1543_wake_gen,__ATOMIC_ACQUIRE);
+}
+bool hakios_p1543_live_name(uint32_t pid,uint64_t identity,char *out,unsigned size);
+bool hakios_p1543_live_name(uint32_t pid,uint64_t identity,char *out,unsigned size){
+    if(!pid || !identity || size<2)return false;
+    proc_t p=proc_find((int)pid);if(!p)return false;
+    task_t t=proc_task(p);bool ok=false;
+    if(t && hakios_p125_task_id(t)==identity){
+        const char *s=proc_best_name(p);unsigned n=0;
+        if(s)for(;n+1<size && s[n];n++){
+            unsigned char c=(unsigned char)s[n];out[n]=(c>32 && c<127 && c!=':' && c!=',' && c!='=')?(char)c:'_';
+        }
+        out[n]=0;ok=n && proc_task(p)==t && hakios_p125_task_id(t)==identity;
+    }
+    proc_rele(p);return ok;
+}
+static int p1543_wake_arm(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    unsigned state=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE);
+    int v=state>=1 && state<=3?1:0;
+    int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
+    if(v!=1)return EINVAL;
+    unsigned gfx=0;if(!PE_parse_boot_argn("w43",&gfx,sizeof(gfx)) || gfx!=1)return EPERM;
+    if((state!=0 && state!=4 && state!=5) || hakios_display_requested_on()!=1)return EBUSY;
+    unsigned expected=state;
+    if(!__atomic_compare_exchange_n(&p1543_wake_state,&expected,6,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
+    uint64_t span=0;nanoseconds_to_absolutetime(45ull*NSEC_PER_SEC,&span);
+    __atomic_store_n(&p1543_wake_deadline,mach_absolute_time()+span,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1543_wake_gen,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1543_wake_park,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1543_wake_start,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1543_wake_until,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1543_wake_state,1,__ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_wake_arm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_wake_arm,"I","One 45s observational requested OFF/ON wake window; no panel writes");
+static int p1543_wake_window(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned state=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE);
+    char out[256];snprintf(out,sizeof(out),"version=1 state=%u gen=%u park=%u start=%llu until=%llu scope=requested_on_sample",
+        state,__atomic_load_n(&p1543_wake_gen,__ATOMIC_ACQUIRE),__atomic_load_n(&p1543_wake_park,__ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&p1543_wake_start,__ATOMIC_ACQUIRE),(unsigned long long)__atomic_load_n(&p1543_wake_until,__ATOMIC_ACQUIRE));
+    if(state!=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE))return EBUSY;
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_wake_window,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_wake_window,"A","Retained requested-ON observation; park separately witnessed");
+static int p1543_wake_config(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned gfx=0,freeze=0,cache=0;
+    (void)PE_parse_boot_argn("w43",&gfx,sizeof(gfx));
+    (void)PE_parse_boot_argn("wallpaper_freeze",&freeze,sizeof(freeze));
+    (void)PE_parse_boot_argn("wallpaper_cache",&cache,sizeof(cache));
+    char out[160];snprintf(out,sizeof(out),"version=1 gfx=%u freeze=%u cache=%u scope=boot_request_not_applied",gfx,freeze,cache);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_wake_config,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_wake_config,"A","Diagnostic boot configuration, not wallpaper application proof");
 static unsigned p1533_boot_disabled;
 static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,unsigned state){
     /* First TMU to absolute boot 180s; six non-overlapping bins. */
@@ -126,7 +189,25 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         if(valid)__atomic_fetch_add(&p1521_boot[i].valid,1,__ATOMIC_RELAXED);
         __atomic_fetch_add(&p1521_boot[i].n,1,__ATOMIC_RELEASE);
     }
-    if(hakios_p148_guarded_off()){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
+    unsigned short_state=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE);
+    uint64_t short_now=mach_absolute_time();
+    bool park=hakios_p148_guarded_off();
+    int requested=hakios_display_requested_on();
+    if(short_state>=1 && short_state<=3 && short_now>=__atomic_load_n(&p1543_wake_deadline,__ATOMIC_ACQUIRE)){
+        __atomic_store_n(&p1543_wake_state,5,__ATOMIC_RELEASE);
+        if(short_state==2)p1521_wake_last_off=0;
+        short_state=5;
+    }
+    if(short_state==1 && requested==0){
+        __atomic_store_n(&p1543_wake_state,2,__ATOMIC_RELEASE);short_state=2;
+    }
+    if(short_state==2 && park)__atomic_store_n(&p1543_wake_park,1,__ATOMIC_RELEASE);
+    if(short_state==3){
+        uint64_t end=__atomic_load_n(&p1543_wake_until,__ATOMIC_ACQUIRE);
+        if(requested!=1){__atomic_store_n(&p1543_wake_state,5,__ATOMIC_RELEASE);short_state=5;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);}
+        else if(short_now>=end){__atomic_store_n(&p1543_wake_state,4,__ATOMIC_RELEASE);short_state=4;}
+    }
+    if(park || (short_state==2 && requested==0)){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
     if(hakios_display_requested_on()!=1){__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
     if(p1521_wake_last_off){
         p1521_wake_last_off=0;
@@ -141,6 +222,12 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         __atomic_store_n(&hakios_p1523_cpu_start,start,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1523_cpu_until,start+span,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1523_cpu_gen,__atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED),__ATOMIC_RELEASE);
+        if(short_state==2){
+            __atomic_store_n(&p1543_wake_gen,__atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED),__ATOMIC_RELAXED);
+            __atomic_store_n(&p1543_wake_start,start,__ATOMIC_RELAXED);
+            __atomic_store_n(&p1543_wake_until,start+span,__ATOMIC_RELAXED);
+            __atomic_store_n(&p1543_wake_state,3,__ATOMIC_RELEASE);
+        }
     }
     uint64_t at=__atomic_load_n(&p1521_wake_at,__ATOMIC_RELAXED);
     if(at && ms>=at && ms-at>=18000)__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);
@@ -405,6 +492,8 @@ static int p1541_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_revision,"I","Rev15.2.21 guarded autonomous awake floor and stock DISP isolation");
 static int p1542_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1542;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1542_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1542_revision,"I","Rev15.2.22 bounded runtime GPU and floor retry with stock-only DISP");
+static int p1543_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1543;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1543_revision,"I","Rev15.2.23 independent wake graphics and stock isolation");
 static uint64_t p15371_poster_until;
 static int p15371_poster_ctl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1,arg2)
