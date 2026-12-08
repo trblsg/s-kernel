@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const e=r('userland/src/eagl.c'),m=r('drivers/gpu/mali/hakios.mali.c'),c=r('drivers/gpu/mali/hakios.mali.cpp'),f=r('drivers/power/exynos/hakios.p1533_floor.h'),w=r('drivers/wifi/hakios.apple80211.c');
+for(const k of ['p1544_saved[8]','p1544_saved[i]=(struct p1544_saved){.w=*w','mach_wait_until(next)','p1544_gl_report(&copy[i].w','bool saved=accepted && p1544_save_frame(e)','w->sum[W_FRAMES]-w->checkpoint_frames>=16u','W_SAME_SEED','W_COMPARE_BYTES','W_MODE0+w->frame_mode','exact_ok && image->p11_shadow','adaptive_upload || exact_upload'])assert(e.includes(k),k);
+const worker=e.slice(e.indexOf('static void *p1544_deadline_worker'),e.indexOf('static bool p1544_save_frame'));
+assert(!worker.includes('struct eagl')&&!worker.includes('glGet')&&!worker.includes('frame_begin('));
+assert(m.includes('40ull*NSEC_PER_SEC')&&m.includes('p1544_hash_live()?1:')&&m.includes('if(p1544_hash_live())return EBUSY'));
+assert(c.includes('p1544-import: gen=')&&c.includes('if (s->client != NULL)')&&c.includes('return kIOReturnUnsupported'));
+assert(f.includes('v!=0 && v!=180 && v!=181 && v!=182')&&f.includes('(p1544_floor_quiet && p1542_floor_delay_ms==500u)?300:100')&&f.includes('p1544_floor_quiet?500u:')&&f.includes('now-at<=p1274_ticks_ms(750)'));
+assert(w.includes('reject==0x60u')&&w.includes('shadow.task==task')&&w.includes('memcmp(shadow.freq,what->frequencies')&&w.includes('error = hakios_sta_ask_scan_strict(what,strict);'));
+assert(r('drivers/storage/ufs/hakios.ufs.c').includes('scope=buffer_extent_not_file_origin'));
+console.log('PASS P1544 retained completed frames, exact lease, unchanged import denial, quiet admission and request-only WiFi shadow');

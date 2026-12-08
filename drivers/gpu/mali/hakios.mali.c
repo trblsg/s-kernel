@@ -3905,11 +3905,32 @@ static int p1522_gpu_wake_stats(__unused struct sysctl_oid *o,__unused void *a,_
     char out[800];HakiosMaliP1522Wake(out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gpu_wake_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_gpu_wake_stats,"A","Wake window queued chains owner:submitterPID:fragment:other");
+/* Exact comparison only, bounded diagnostic. No unchecked mode2 authority. */
+static uint64_t p1544_hash_until;
+static bool p1544_hash_live(void){
+    uint64_t until=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE);
+    return until && mach_absolute_time()<until;
+}
+static int p1544_hash_lease(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    int v=p1544_hash_live()?1:0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
+    if(e || !req->newptr)return e;
+    if(v==0){__atomic_store_n(&p1544_hash_until,0,__ATOMIC_RELEASE);return 0;}
+    unsigned gfx=0;
+    if(v!=1)return EINVAL;
+    if(!p11_profile || !PE_parse_boot_argn("w43",&gfx,sizeof(gfx)) || gfx!=1 ||
+        __atomic_load_n(&p11_hash_policy,__ATOMIC_ACQUIRE)!=0 || p1544_hash_live())return EPERM;
+    uint64_t span=0;nanoseconds_to_absolutetime(40ull*NSEC_PER_SEC,&span);
+    uint64_t expected=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE),now=mach_absolute_time();
+    if(expected>now || !__atomic_compare_exchange_n(&p1544_hash_until,&expected,now+span,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
+    return 0;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1544_hash_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1544_hash_lease,"I","40s exact byte comparison only; 0 closes");
 static int p12711_hash_policy_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    int v=(int)__atomic_load_n(&p11_hash_policy,__ATOMIC_ACQUIRE);
+    int v=p1544_hash_live()?1:(int)__atomic_load_n(&p11_hash_policy,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
     if(v<0 || v>2)return EINVAL;
+    if(p1544_hash_live())return EBUSY;
     if(v && !p11_profile)return EPERM;
     __atomic_store_n(&p11_hash_policy,(uint32_t)v,__ATOMIC_RELEASE);return 0;
 }

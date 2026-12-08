@@ -35,6 +35,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/param.h>
 #include <kern/locks.h>
+#include <kern/clock.h>
 #include <libkern/libkern.h>
 #include <sys/errno.h>
 #include <sys/kern_event.h>
@@ -606,6 +607,31 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
             printf("%s",msg);loader_log_line(msg);
             snprintf(msg,sizeof(msg),"p1543-wifi-shape: seq=%u scan=%u bss=%u phy=%u flags=%x rest=%u reject=%x scope=options_not_network_identity\n",
                 count,(unsigned)asked->scan_type,(unsigned)asked->bss_type,(unsigned)asked->phy_mode,(unsigned)asked->flags,(unsigned)asked->rest_ms,reject);
+            printf("%s",msg);loader_log_line(msg);
+        }
+        /* Observed shape only. Match exact channel order/options and caller
+         * identity; no cache publication, no suppression, no backend bypass.
+         * Any other request invalidates the immediately-previous witness. */
+        static struct {uint64_t task,at;uint32_t pid,bss,phy,dwell,n;uint16_t freq[64];} shadow;
+        uint64_t tid=0,task=0;uint32_t pid=0;
+        extern void hakios_p1273_identity(uint64_t *,uint64_t *,uint32_t *);
+        hakios_p1273_identity(&tid,&task,&pid);
+        bool candidate=reject==0x60u && asked->bss_type==3 && asked->phy_mode==14 &&
+            what->frequency_count>0 && what->frequency_count<=64 && task && pid;
+        uint64_t now=mach_absolute_time(),age_ns=0;bool match=false;
+        lck_mtx_lock(&apple80211_lock);
+        if(candidate && shadow.at && now>=shadow.at && shadow.task==task && shadow.pid==pid &&
+           shadow.bss==asked->bss_type && shadow.phy==asked->phy_mode && shadow.dwell==asked->dwell_ms &&
+           shadow.n==what->frequency_count && !memcmp(shadow.freq,what->frequencies,shadow.n*sizeof(uint16_t))){
+            match=true;absolutetime_to_nanoseconds(now-shadow.at,&age_ns);
+        }
+        memset(&shadow,0,sizeof(shadow));
+        if(candidate){shadow.task=task;shadow.pid=pid;shadow.at=now;shadow.bss=asked->bss_type;shadow.phy=asked->phy_mode;
+            shadow.dwell=asked->dwell_ms;shadow.n=what->frequency_count;memcpy(shadow.freq,what->frequencies,shadow.n*sizeof(uint16_t));}
+        lck_mtx_unlock(&apple80211_lock);
+        if(candidate && (count<=32 || (match && age_ns<=3000000000ull))){
+            char msg[224];snprintf(msg,sizeof(msg),"p1544-wifi-shadow: seq=%u candidate=1 same=%u age_ms=%llu recent3=%u pid=%u task=%llu scope=prior_request_only_no_replay\n",
+                count,(unsigned)match,(unsigned long long)(age_ns/1000000ull),(unsigned)(match && age_ns<=3000000000ull),pid,(unsigned long long)task);
             printf("%s",msg);loader_log_line(msg);
         }
         error = hakios_sta_ask_scan_strict(what,strict);

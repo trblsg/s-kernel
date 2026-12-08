@@ -925,6 +925,18 @@ static bool p11_eligible(struct eagl *e,struct image *image,uint64_t *span){
         s9_p11_span((uint32_t)image->width,(uint32_t)image->height,
             IOSurfaceGetBytesPerRow(image->surface),image->bytes,span);
 }
+/* Record large backend-rejected sampling textures only during the
+ * active frame. The accumulator discards crossing/invalid frames. */
+static void p1544_surface_cost(struct eagl *e,struct image *im,uint64_t span,uint64_t bytes,uint64_t us,unsigned kind,unsigned result){
+    struct s9_p1543_wake *w=&e->p1543;
+    if(!w->frame_live || im->target || im->shared || span<(1ull<<20) ||
+        im->p12710_import_reason!=P9_SHARE_BACKEND || ((im->p12710_import_status>>17)&7u)!=2u)return;
+    struct s9_p1544_surface *r=s9_p1544_surface_slot(w->frame_surfaces,IOSurfaceGetID(im->surface),im->texture,im->p12710_import_status,span);
+    if(!r){w->frame_surface_dropped++;return;}
+    if(kind==0){r->hash_n++;r->hash_bytes+=bytes;r->hash_us+=us;r->same+=result==0;r->dirty+=result==1;}
+    else if(kind==1){r->compare_n++;r->compare_bytes+=bytes;r->compare_us+=us;r->equal+=result!=0;}
+    else{r->snapshot_bytes+=bytes;r->snapshot_us+=us;}
+}
 /* Snapshot the exact bytes passed to the ordinary GL upload. No raw
  * client pages become GPU-accessible, and no extra full hash is made. */
 static uint8_t *p11_shadow_capture(struct eagl *e,struct image *image,uint8_t *base){
@@ -946,6 +958,7 @@ static uint8_t *p11_shadow_capture(struct eagl *e,struct image *image,uint8_t *b
     uint64_t began=now_us();
     memcpy(image->p11_shadow,base,(size_t)span);
     uint64_t elapsed=now_us()-began;
+    p1544_surface_cost(e,image,span,span,elapsed,2,0);
     e->p1279.p11_snapshot_bytes+=span;e->p1279.p11_snapshot_us+=elapsed;
     e->p1279.p11_snapshots++;
     e->p1524_gl.snapshots++;e->p1524_gl.snapshot_bytes+=span;e->p1524_gl.snapshot_us+=elapsed;
@@ -1373,6 +1386,7 @@ surface_changed(struct eagl *e, struct image *image)
         bool same=memcmp(base,image->p11_shadow,size)==0 && IOSurfaceGetSeed(surface)==p11_seed;
         e->p1279.p11_compare_n++;e->p1279.p11_compare_bytes+=size;
         uint64_t elapsed=now_us()-now;
+        p1544_surface_cost(e,image,size,size,elapsed,1,(unsigned)same);
         e->p1279.p11_compare_us+=elapsed;
         e->p1524_gl.compares++;e->p1524_gl.equal+=(unsigned)same;
         e->p1524_gl.compare_bytes+=size;e->p1524_gl.compare_us+=elapsed;
@@ -1483,6 +1497,7 @@ surface_changed(struct eagl *e, struct image *image)
         else if(p0_force_dirty || image->p12710_baseline_stale || image->target || p10_seed_before!=image->seed || IOSurfaceGetSeed(surface)!=p10_seed_before){e->p1279.hash_other++;group=3;}
         else if(sum==image->sum){e->p1279.same_seed_hash_same++;group=0;}
         else{e->p1279.same_seed_hash_dirty++;group=1;}
+        p1544_surface_cost(e,image,size,hash_bytes,elapsed_hash_us,0,group);
         e->p1279.seed_hash_bytes[group]+=hash_bytes;e->p1279.seed_hash_us[group]+=elapsed_hash_us;
         image->p12710_hash_seen=true;image->p12710_baseline_stale=false;
     }
@@ -1573,9 +1588,11 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(p1279_gl_on)e->p1279.convert_us+=now_us()-p9at;
     uint64_t upload_span=0;
     bool adaptive_upload=e->p11_mode==2 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
+    bool exact_upload=e->p11_mode==1 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
     GLint unpack_buffer=0;
-    if(adaptive_upload)glGetIntegerv(0x88EF /* GL_PIXEL_UNPACK_BUFFER_BINDING */, &unpack_buffer);
-    if(!planar && !flipped)base=p11_shadow_capture(e,image,base);
+    if(adaptive_upload || exact_upload)glGetIntegerv(0x88EF /* GL_PIXEL_UNPACK_BUFFER_BINDING */, &unpack_buffer);
+    if(!planar && !flipped && !unpack_buffer)base=p11_shadow_capture(e,image,base);
+    else if(image->p11_shadow){p11_shadow_release(image);image->p11_force_refresh=true;}
 	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(row / pixel));
@@ -1592,7 +1609,8 @@ surface_to_texture(struct eagl *e, struct image *image)
     }
     s9_p11_reset(&image->p11_history);
     image->p12_upload_ok=false;
-    if(adaptive_upload){
+    bool exact_ok=false;
+    if(adaptive_upload || exact_upload){
         GLenum err=glGetError(); /* preserve one observed GL error for the caller */
         if(err && !e->p12_saved_error)e->p12_saved_error=err;
         if(err || unpack_buffer){
@@ -1600,9 +1618,10 @@ surface_to_texture(struct eagl *e, struct image *image)
             e->p1279.p12_upload_denied++;
             image->p11_force_refresh=true;image->p11_hash_pending_upload=false;
             say("p12712-upload-denied: id=%u error=%x pbo=%d\n",IOSurfaceGetID(surface),err,unpack_buffer);
-        }else image->p12_upload_ok=IOSurfaceGetSeed(surface)==seed;
+        }else{bool stable=IOSurfaceGetSeed(surface)==seed;image->p12_upload_ok=adaptive_upload && stable;exact_ok=exact_upload && stable;}
     }
-    image->p11_shadow_valid=image->p11_shadow && base==image->p11_shadow;
+    image->p11_shadow_valid=exact_ok && image->p11_shadow && base==image->p11_shadow;
+    if(exact_upload && !exact_ok){image->p11_force_refresh=true;image->p11_hash_pending_upload=false;}
     if(image->p11_shadow_valid || image->p11_hash_pending_upload)image->p11_force_refresh=false;
     image->p11_hash_pending_upload=false;
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
@@ -2064,19 +2083,81 @@ static void p1543_gl_values(struct eagl *e,uint64_t *v){
     v[W_G2_ATTEMPTS]=e->g2.attempts;v[W_G2_CANDIDATES]=e->g2.cache_same;v[W_G2_SKIP]=e->g2.skipped;v[W_G2_EXEC]=e->g2.executed;
     v[W_SHARE_OK]=p->share_n[P9_SHARE_OK];v[W_INVERT]=p->share_n[P9_INVERT];
     v[W_SHARE_BACKEND]=p->share_n[P9_SHARE_BACKEND];v[W_MIRROR_OK]=p->share_n[P9_MIRROR_OK];
+    v[W_SAME_SEED]=p->same_seed_hash_same;v[W_DIRTY_SEED]=p->same_seed_hash_dirty;
+    v[W_SAME_BYTES]=p->seed_hash_bytes[0];v[W_SAME_US]=p->seed_hash_us[0];
+    v[W_COMPARE_N]=p->p11_compare_n;v[W_COMPARE_BYTES]=p->p11_compare_bytes;v[W_COMPARE_US]=p->p11_compare_us;v[W_EQUAL]=p->p11_equal;
+    v[W_SNAPSHOT_BYTES]=p->p11_snapshot_bytes;v[W_SNAPSHOT_US]=p->p11_snapshot_us;v[W_AUDIT_DIRTY]=p->p11_audit_dirty;
+    v[W_G2_INVALID]=e->g2.cache_invalid;v[W_G2_DIFFERENT]=e->g2.cache_different;v[W_G2_CLIENT_SAME]=e->g2.client_same;v[W_G2_UNIT_MISMATCH]=e->g2.native_unit_mismatch;
+}
+/* Only immutable value copies cross threads. Context is an opaque label,
+ * never dereferenced by the deadline reporter. */
+static void p1544_gl_report(const struct s9_p1543_wake *w,uintptr_t label,unsigned fault,unsigned mode,unsigned stride,unsigned final,unsigned retained){
+    if(!w->gen || !w->last)return;
+    const uint64_t *v=w->sum;
+#define W64(i) ((unsigned long long)v[i])
+    say("p1543-gl-wake: gen=%u pid=%d ctx=%p instance=%u first=%llu last=%llu start=%llu until=%llu final=%u partial=%u frames=%llu blit=%llu finish=%llu fence=%llu flush=%llu upload_n=%llu upload_bytes=%llu hash_bytes=%llu hash_us=%llu readback_n=%llu readback_bytes=%llu direct=%llu mirror=%llu copied=%llu invert=%llu blur=%llu retained=%u scope=completed_frames\n",
+        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->first,(unsigned long long)w->last,(unsigned long long)w->start,(unsigned long long)w->until,final,w->partial,
+        W64(W_FRAMES),W64(W_BLIT),W64(W_FINISH),W64(W_FENCE),W64(W_FLUSH),W64(W_UPLOAD_N),W64(W_UPLOAD_BYTES),W64(W_HASH_BYTES),W64(W_HASH_US),W64(W_READBACK_N),W64(W_READBACK_BYTES),W64(W_TARGET_DIRECT),W64(W_TARGET_MIRROR),W64(W_TARGET_COPY),W64(W_TARGET_INVERT),W64(W_BLUR),retained);
+    say("p1543-gl-cost: gen=%u pid=%d ctx=%p instance=%u last=%llu stage_n=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu cpu_samples=%llu cpu_us=%llu paired_wall_us=%llu g2_attempt=%llu g2_candidate=%llu g2_skip=%llu g2_exec=%llu g2_fault=%u share_ok=%llu share_invert=%llu share_backend=%llu mirror_ok=%llu scope=nested_sampled_not_GPU_time\n",
+        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,W64(W_STAGE_N),W64(W_DRAW),W64(W_PRESENT),W64(W_SYNC),W64(W_COPY),W64(W_CPU_N),W64(W_CPU_US),W64(W_PAIRED_WALL),
+        W64(W_G2_ATTEMPTS),W64(W_G2_CANDIDATES),W64(W_G2_SKIP),W64(W_G2_EXEC),fault,W64(W_SHARE_OK),W64(W_INVERT),W64(W_SHARE_BACKEND),W64(W_MIRROR_OK));
+    say("p1544-gl-freshness: gen=%u pid=%d ctx=%p instance=%u last=%llu mode=%u stride=%u same=%llu dirty=%llu same_bytes=%llu same_us=%llu compares=%llu compare_bytes=%llu compare_us=%llu equal=%llu snapshot_bytes=%llu snapshot_us=%llu audit_dirty=%llu g2_invalid=%llu g2_different=%llu g2_client_same=%llu g2_unit_mismatch=%llu mode0_frames=%llu mode1_frames=%llu mode2_frames=%llu scope=completed_frame_deltas\n",
+        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,mode,stride,W64(W_SAME_SEED),W64(W_DIRTY_SEED),W64(W_SAME_BYTES),W64(W_SAME_US),W64(W_COMPARE_N),W64(W_COMPARE_BYTES),W64(W_COMPARE_US),W64(W_EQUAL),W64(W_SNAPSHOT_BYTES),W64(W_SNAPSHOT_US),W64(W_AUDIT_DIRTY),W64(W_G2_INVALID),W64(W_G2_DIFFERENT),W64(W_G2_CLIENT_SAME),W64(W_G2_UNIT_MISMATCH),W64(W_MODE0),W64(W_MODE1),W64(W_MODE2));
+    if(final)for(unsigned i=0;i<P1544_SURFACES && w->surfaces[i].id;i++){
+        const struct s9_p1544_surface *r=&w->surfaces[i];
+        say("p1544-gl-surface: gen=%u pid=%d ctx=%p instance=%u last=%llu id=%u tex=%u status=%x span=%llu hash_n=%llu hash_bytes=%llu hash_us=%llu same=%llu dirty=%llu compares=%llu compare_bytes=%llu compare_us=%llu equal=%llu snapshot_bytes=%llu snapshot_us=%llu dropped=%llu scope=large_backend_reject_completed_frames\n",
+            w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,r->id,r->texture,r->status,(unsigned long long)r->span,
+            (unsigned long long)r->hash_n,(unsigned long long)r->hash_bytes,(unsigned long long)r->hash_us,(unsigned long long)r->same,(unsigned long long)r->dirty,
+            (unsigned long long)r->compare_n,(unsigned long long)r->compare_bytes,(unsigned long long)r->compare_us,(unsigned long long)r->equal,
+            (unsigned long long)r->snapshot_bytes,(unsigned long long)r->snapshot_us,(unsigned long long)w->surface_dropped);
+    }
+#undef W64
+}
+struct p1544_saved {struct s9_p1543_wake w;uintptr_t label;unsigned fault,mode,stride;};
+static struct p1544_saved p1544_saved[8];
+static pthread_mutex_t p1544_saved_lock=PTHREAD_MUTEX_INITIALIZER;
+static unsigned p1544_worker_gen;
+static void *p1544_deadline_worker(void *unused){
+    (void)unused;
+    for(;;){
+        struct p1544_saved copy[8];unsigned n=0;uint64_t next=0,now=mach_absolute_time();
+        pthread_mutex_lock(&p1544_saved_lock);
+        for(unsigned i=0;i<8;i++){
+            struct p1544_saved *s=&p1544_saved[i];
+            if(!s->w.gen)continue;
+            if(now>=s->w.until){copy[n++]=*s;memset(s,0,sizeof(*s));}
+            else if(!next || s->w.until<next)next=s->w.until;
+        }
+        if(!next)p1544_worker_gen=0;
+        pthread_mutex_unlock(&p1544_saved_lock);
+        for(unsigned i=0;i<n;i++)p1544_gl_report(&copy[i].w,copy[i].label,copy[i].fault,copy[i].mode,copy[i].stride,1,1);
+        if(!next)return NULL;
+        (void)mach_wait_until(next);
+    }
+}
+static bool p1544_save_frame(struct eagl *e){
+    struct s9_p1543_wake *w=&e->p1543;
+    if(!w->last || pthread_mutex_trylock(&p1544_saved_lock)!=0){w->partial++;return false;}
+    unsigned i=0,free_slot=8;
+    for(;i<8;i++){
+        if(p1544_saved[i].w.gen==w->gen && p1544_saved[i].w.instance==w->instance)break;
+        if(!p1544_saved[i].w.gen && free_slot==8)free_slot=i;
+    }
+    if(i==8)i=free_slot;
+    if(i==8){w->partial++;pthread_mutex_unlock(&p1544_saved_lock);return false;}
+    p1544_saved[i]=(struct p1544_saved){.w=*w,.label=(uintptr_t)e,.fault=e->g2_fault,.mode=e->p11_mode,.stride=e->p1522_hash_stride};
+    if(!p1544_worker_gen){
+        pthread_t worker;
+        p1544_worker_gen=w->gen;
+        if(pthread_create(&worker,NULL,p1544_deadline_worker,NULL)==0)pthread_detach(worker);
+        else{p1544_worker_gen=0;w->partial++;memset(&p1544_saved[i],0,sizeof(p1544_saved[i]));pthread_mutex_unlock(&p1544_saved_lock);return false;}
+    }
+    pthread_mutex_unlock(&p1544_saved_lock);return true;
 }
 static void p1543_gl_report(struct eagl *e,unsigned final){
     struct s9_p1543_wake *w=&e->p1543;
     if(!w->gen || w->closed)return;
-    uint64_t *v=w->sum;
-#define W64(i) ((unsigned long long)v[i])
-    say("p1543-gl-wake: gen=%u pid=%d ctx=%p instance=%u first=%llu last=%llu start=%llu until=%llu final=%u partial=%u frames=%llu blit=%llu finish=%llu fence=%llu flush=%llu upload_n=%llu upload_bytes=%llu hash_bytes=%llu hash_us=%llu readback_n=%llu readback_bytes=%llu direct=%llu mirror=%llu copied=%llu invert=%llu blur=%llu scope=completed_frames\n",
-        w->gen,getpid(),(void*)e,w->instance,(unsigned long long)w->first,(unsigned long long)w->last,(unsigned long long)w->start,(unsigned long long)w->until,final,w->partial,
-        W64(W_FRAMES),W64(W_BLIT),W64(W_FINISH),W64(W_FENCE),W64(W_FLUSH),W64(W_UPLOAD_N),W64(W_UPLOAD_BYTES),W64(W_HASH_BYTES),W64(W_HASH_US),W64(W_READBACK_N),W64(W_READBACK_BYTES),W64(W_TARGET_DIRECT),W64(W_TARGET_MIRROR),W64(W_TARGET_COPY),W64(W_TARGET_INVERT),W64(W_BLUR));
-    say("p1543-gl-cost: gen=%u pid=%d ctx=%p instance=%u last=%llu stage_n=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu cpu_samples=%llu cpu_us=%llu paired_wall_us=%llu g2_attempt=%llu g2_candidate=%llu g2_skip=%llu g2_exec=%llu g2_fault=%u share_ok=%llu share_invert=%llu share_backend=%llu mirror_ok=%llu scope=nested_sampled_not_GPU_time\n",
-        w->gen,getpid(),(void*)e,w->instance,(unsigned long long)w->last,W64(W_STAGE_N),W64(W_DRAW),W64(W_PRESENT),W64(W_SYNC),W64(W_COPY),W64(W_CPU_N),W64(W_CPU_US),W64(W_PAIRED_WALL),
-        W64(W_G2_ATTEMPTS),W64(W_G2_CANDIDATES),W64(W_G2_SKIP),W64(W_G2_EXEC),(unsigned)e->g2_fault,W64(W_SHARE_OK),W64(W_INVERT),W64(W_SHARE_BACKEND),W64(W_MIRROR_OK));
-#undef W64
+    p1544_gl_report(w,(uintptr_t)e,e->g2_fault,e->p11_mode,e->p1522_hash_stride,final,0);
     if(final)w->closed=1;
 }
 static void p1543_gl_begin(struct eagl *e){
@@ -2100,15 +2181,20 @@ static void p1543_gl_begin(struct eagl *e){
     if(!w->gen || w->closed || at<w->start || at>=w->until)return;
     if(w->frame_live)w->partial++;
     w->frame_live=1;if(!w->first)w->first=at;
-    memset(w->extra,0,sizeof(w->extra));p1543_gl_values(e,w->base);
+    memset(w->extra,0,sizeof(w->extra));memset(w->frame_surfaces,0,sizeof(w->frame_surfaces));w->frame_surface_dropped=0;w->frame_mode=e->p11_mode;p1543_gl_values(e,w->base);
 }
 static void p1543_gl_end(struct eagl *e,uint64_t after){
     if(!p1543_wake_on || !e->p1543.frame_live)return;
     struct s9_p1543_wake *w=&e->p1543;uint64_t v[W_N];
     p1543_gl_values(e,v);uint64_t at=mach_absolute_time();
-    (void)s9_p1543_accumulate(w,v,at);
+    if(w->frame_mode!=e->p11_mode || w->frame_mode>2)w->partial++;
+    else w->extra[W_MODE0+w->frame_mode]++;
+    bool accepted=s9_p1543_accumulate(w,v,at);
+    bool saved=accepted && p1544_save_frame(e);
     if(at>=w->until)p1543_gl_report(e,1);
-    else if(after>=w->report_at && after-w->report_at>=4000000u){p1543_gl_report(e,0);w->report_at=after;}
+    else if(accepted && (!saved || !w->checkpoint_frames || w->sum[W_FRAMES]-w->checkpoint_frames>=16u || (after>=w->report_at && after-w->report_at>=500000u))){
+        p1543_gl_report(e,0);w->report_at=after;w->checkpoint_frames=(unsigned)w->sum[W_FRAMES];
+    }
 }
 /* Before the first drawing of a frame: the textures whose IOSurfaces somebody has written to since. */
 static void

@@ -42,6 +42,7 @@ const post=`
 static void step(uint64_t now){time_now=now;p1533_tick(now);}
 static void reset(unsigned mode){
     p1533_phase=1;p1533_mode=mode;p1533_seq++;p1533_queue_until=9000;
+    p1544_floor_quiet=p1542_floor_delay_ms=0;
     p1533_cancel=p1533_overlap=p1533_transition=p1533_io_abort=p1533_dvfs_error=0;
     p1533_reason=p1533_samples=p1533_stock_mhz=p1533_low_mhz=p1533_restore_mhz=p1533_restore_khz=0;
     p1533_low_ticks=0;p1533_used|=1u<<mode;p1533_ufs_last=0;
@@ -52,6 +53,12 @@ static void reset(unsigned mode){
     clusters[0].cur=1053000;physical=1053;guard=0;p1536_long=0;p1537_used=p1537_active=p1538_adaptive_long=p1538_adaptive_quiet=0;p1537_until=p1537_ack_ticks=0;
 }
 int main(void){
+    reset(1);p1544_floor_quiet=1;p1542_floor_delay_ms=500;
+    p1534_flush_at=1000;p1533_ufs_last=1300;
+    step(1499);assert(p1533_phase==1);step(1599);assert(p1533_phase==1);
+    step(1600);assert(p1533_phase==2);
+    reset(1);p1544_floor_quiet=1;p1542_floor_delay_ms=500;
+    p1534_flush_at=1000;p1533_ufs_last=1600;step(1900);assert(p1533_phase==1);
     reset(1);p1534_flush_at=0;step(1000);assert(p1533_phase==1);
     p1534_flush_at=100;step(1000);assert(p1533_phase==1);
     p1534_flush_at=999;step(1000);assert(p1533_phase==2 && p1533_stock_mhz==1053 && p1533_floor(1000)==949000);

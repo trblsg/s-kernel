@@ -715,6 +715,16 @@ static void p11_wrapped_reject(struct mali_surface *request, MiniIOSurface *s){
         r.flags=(a4?1u:0u)|(a16?2u:0u)|(full?4u:0u)|(s->kpixels?8u:0u)|(request->handle==kMaliDescribe?16u:0u);
         __atomic_store_n(&r.ready,1u,__ATOMIC_RELEASE);
     }
+    /* Fresh wake-specific backing witness, not a new map. The existing
+     * first-boot pages can be exhausted before a wake. */
+    static unsigned wake_gen,wake_count;
+    unsigned gen=hakios_p1543_wake_active();
+    if(gen){
+        if(gen!=wake_gen){wake_gen=gen;wake_count=0;}
+        if(wake_count++<16)hakios_keep("p1544-import: gen=%u id=%u describe=%u raw=%08x a4=%u a16=%u alloc=%llu desc=%llu map=%llu offset=%u full=%u kp=%u seal=0",
+            gen,request->surface,request->handle==kMaliDescribe,(unsigned)kIOReturnUnsupported,a4,a16,
+            (unsigned long long)alloc,(unsigned long long)extent,(unsigned long long)map,s->info.offset,full,s->kpixels!=NULL);
+    }
     __atomic_add_fetch(&p11_wrapped,1u,__ATOMIC_RELAXED);
     if(a4)__atomic_add_fetch(&p11_aligned4,1u,__ATOMIC_RELAXED);
     if(a16)__atomic_add_fetch(&p11_aligned16,1u,__ATOMIC_RELAXED);
