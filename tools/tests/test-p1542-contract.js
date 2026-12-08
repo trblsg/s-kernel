@@ -9,6 +9,11 @@ const ctrl=disp.slice(disp.indexOf('static int p1541_disp_control'),disp.indexOf
 assert(!/p545_disp_set_locked\(|\bwr\(/.test(ctrl));assert(ctrl.includes('P1542_CMU_READ')&&ctrl.includes('P1542_CMU_DONE'));
 for(const k of ['bool adaptive=v==601','if(adaptive)v=600','p1539_gpu_limit=v==300?12u:24u','p1537_gpu_used || !p1537_gpu_ready_locked(now)','p1539_gpu_jobs>=p1539_gpu_limit','__atomic_store_n(&p1542_gpu_hint,0','p1542_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN'])assert(g.includes(k),k);
 for(const k of ['return 15000','return 8000','return 10000','p1542_gpu_adaptive && p1539_gpu_lease','p1542_grace_next(&p1542_gpu_long_streak','p1542-gpu-job:','p1542-gpu-present:','hakios_p1542_present_arm(p1539_gpu_jobs)'])assert(m.includes(k),k);
+// The early wake telemetry is compiled before the governor section.
+const inputDecl='extern bool hakios_p123_input_quiet(uint64_t now);';
+assert.equal(m.split(inputDecl).length,2,'exactly one input quiet declaration');
+assert(m.indexOf(inputDecl)<m.indexOf('mali_submit_observed(uint64_t chain'),'input quiet prototype must precede early submit function');
+assert(m.indexOf('hakios_p123_input_quiet(')===m.indexOf(inputDecl)+12,'first occurrence must be the typed declaration');
 assert(d.includes('p1542_present_rows[24]')&&d.includes('__atomic_compare_exchange_n(&p1542_present_watch')&&d.includes('p1542_present_rows[ticket-1].ready,1,__ATOMIC_RELEASE'));
 assert(r('drivers/core/hakios.stubs.c').includes('hakios_p1542_present_take'));
 assert(w.includes('bool strict=reject==0;')&&w.includes('scope=apple80211_shape_only'));

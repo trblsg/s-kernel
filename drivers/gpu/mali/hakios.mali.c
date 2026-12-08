@@ -78,6 +78,7 @@ extern vm_offset_t phystokv(uint64_t pa);
 extern boolean_t pmap_valid_address(uint64_t addr);             /* memory the kernel manages */
 extern int hakios_mfc_carved(uint64_t phys);                    /* the video decoder's (hakios.exynos_mfc.c, mfc_zc; stubs.c) */
 extern int hakios_scanout_carved(uint64_t phys);                /* the DPU's pool (hakios.exynos_dpu.c; stubs.c) */
+extern bool hakios_p123_input_quiet(uint64_t now); /* also used by early job wake telemetry */
 extern void hakios_exynos_bus_busy(void);                      /* drivers/soc/exynos/hakios.exynos_acpm.c */
 extern void HakiosMaliReap(void);
 extern void HakiosMaliP12711Stats(char *out,size_t size);
@@ -2839,7 +2840,6 @@ static uint64_t p123_floor_until, p123_gap_ms, p123_present_count;
 static uint64_t p1231_hash_until;
 static uint32_t p123_static_streak;
 static uint64_t p123_eligible_windows, p123_bypass_windows;
-extern bool hakios_p123_input_quiet(uint64_t now);
 extern uint64_t hakios_exynos_tmu_age_ms(void);
 
 /* Touch producer only revokes leases; no fake present, no MMIO or clock
