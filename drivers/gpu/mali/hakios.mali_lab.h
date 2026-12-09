@@ -65,6 +65,39 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLF
 /* Lease uses the qualified mode3 path; no independent power transition.
  * Every next gate requires an actual completed first job from the prior OFF.
  * Expiry/thermal/display change can restore without a job, counted separately. */
+static unsigned p1546_gpu_streak,p1546_gpu_auto;
+static void p1539_gpu_begin_locked(unsigned v,bool adaptive,uint64_t now){
+    p1539_gpu_used=1;p1539_gpu_lease=v;p1539_gpu_limit=v==300?12u:24u;
+    p1539_gpu_jobs=p1539_gpu_stop=p1539_gpu_forced=0;
+    p1542_gpu_long_streak=p1542_gpu_present_last=0;
+    __atomic_store_n(&p1542_gpu_grace,10000,__ATOMIC_RELEASE);
+    p1542_gpu_adaptive=adaptive?1u:0u;
+    __atomic_store_n(&p1542_gpu_hint,p1542_gpu_adaptive,__ATOMIC_RELEASE);
+    p1539_gpu_start=now;p1539_gpu_end=0;p1539_gpu_off_ns=0;p1539_gpu_off_ns0=g3d_lab_off_residency_ns;
+    p1537_gpu_used=p1537_gpu_active=1;p1537_gpu_result=p1537_gpu_job_ok=p1537_gpu_wake_failed=0;
+    p1537_gpu_off0=g3d_lab_off_count;p1538_gpu_off_delta=0;
+    clock_interval_to_deadline(v*1000u,NSEC_PER_MSEC,&p1537_gpu_until);
+    p9_auto_gpu=0;g3d_lab_gate=3;
+}
+static void p1546_gpu_admit_locked(uint64_t now){
+    if(!hakios_p1546_enabled() || p1537_gpu_used || p1539_gpu_used)return;
+    bool ready=hakios_p1546_ready() && hakios_p152_ready() &&
+        __atomic_load_n(&g3d_lab_monitor_started,__ATOMIC_ACQUIRE) && p1537_gpu_ready_locked(now);
+    p1546_gpu_streak=p1546_quiet_step(p1546_gpu_streak,ready);
+    if(p1546_gpu_streak==2){
+        p1546_gpu_auto=1;
+        p1539_gpu_begin_locked(600,true,now);
+        say("p1546-gpu-auto: admitted seconds=600 gates=24 grace=10000 scope=once_per_boot\n");
+    }
+}
+static int p1546_gpu_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;
+    char out[160];snprintf(out,sizeof(out),"version=1 enabled=%u ready=%u streak=%u admitted=%u used=%u active=%u",
+        hakios_p1546_enabled(),hakios_p1546_ready(),p1546_gpu_streak,p1546_gpu_auto,p1539_gpu_used,p1537_gpu_active);
+    lck_mtx_unlock(&mali_job_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_gpu_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_gpu_auto_stats,"A","One automatic bounded GPU adaptive lease");
 static int p1539_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
@@ -81,17 +114,7 @@ static int p1539_gpu_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused
     if(p1537_gpu_used || !p1537_gpu_ready_locked(now) || !__atomic_load_n(&g3d_lab_monitor_started,__ATOMIC_ACQUIRE)){
         lck_mtx_unlock(&mali_job_lock);return EBUSY;
     }
-    p1539_gpu_used=1;p1539_gpu_lease=(unsigned)v;p1539_gpu_limit=v==300?12u:24u;
-    p1539_gpu_jobs=p1539_gpu_stop=p1539_gpu_forced=0;
-    p1542_gpu_long_streak=p1542_gpu_present_last=0;
-    __atomic_store_n(&p1542_gpu_grace,10000,__ATOMIC_RELEASE);
-    p1542_gpu_adaptive=adaptive?1u:0u;
-    __atomic_store_n(&p1542_gpu_hint,p1542_gpu_adaptive,__ATOMIC_RELEASE);
-    p1539_gpu_start=now;p1539_gpu_end=0;p1539_gpu_off_ns=0;p1539_gpu_off_ns0=g3d_lab_off_residency_ns;
-    p1537_gpu_used=p1537_gpu_active=1;p1537_gpu_result=p1537_gpu_job_ok=p1537_gpu_wake_failed=0;
-    p1537_gpu_off0=g3d_lab_off_count;p1538_gpu_off_delta=0;
-    clock_interval_to_deadline((unsigned)v*1000u,NSEC_PER_MSEC,&p1537_gpu_until);
-    p9_auto_gpu=0;g3d_lab_gate=3;
+    p1539_gpu_begin_locked((unsigned)v,adaptive,now);
     lck_mtx_unlock(&mali_job_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1539_gpu_lease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1539_gpu_ctl,"I","One bounded 300/600s awake lease, 12/24 gates; 601 selects adaptive 600s, zero restores");
@@ -162,6 +185,7 @@ g3d_lab_mon(__unused void *arg, __unused wait_result_t why)
                 if(why){p1539_gpu_stop=why;p1537_gpu_finish_locked();}
             }else if(now>=p1537_gpu_until || p1537_gpu_job_ok || p1537_gpu_wake_failed || g3d_lab_fault || g3d_lab_gate!=3 || hakios_display_requested_on()!=1 || !p1537_gpu_thermal())p1537_gpu_finish_locked();
         }
+        p1546_gpu_admit_locked(now);
 		p7_gpu_gate_watchdog(now);
 		absolutetime_to_nanoseconds(now, &up_ns);
 		status = rd(pmu, PMU_G3D_STATUS);

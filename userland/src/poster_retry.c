@@ -148,12 +148,19 @@ main(int argc, char **argv)
 	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "poster_retry=")) != NULL) {
 		mode = atoi(at + strlen("poster_retry="));
 	}
+    /* Thermal First: leave existing services alone. Suppress only our
+     * optional recovery helper, never Apple's normal lifecycle. */
+    if(p141_read("kern.hakios.p1546_profile")==1){
+        printf("p1546-poster: optional recovery suppressed; normal services unchanged\n");
+        return 0;
+    }
 	(void)p1274_emit(5,mode,0,0,0,0,1,0); /* start, if lease already active */
 	if (mode == 0) {
 		printf("poster_retry: off (poster_retry=0)\n");
 		return 0;
 	}
 	for (int waited = 0; waited < limit; sleep(LOOK), waited += LOOK) {
+        if(p141_read("kern.hakios.p1546_profile")==1){printf("p1546-poster: optional recovery suppressed\n");return 0;}
 		if ((board = find("PosterBoard")) == 0) {
 			continue;
 		}

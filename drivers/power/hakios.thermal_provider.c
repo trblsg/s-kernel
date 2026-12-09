@@ -20,6 +20,7 @@
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
 #include "hakios.p152_policy.h"
+#include "hakios.p1546_policy.h"
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <kern/hakios_p125.h>
@@ -272,7 +273,28 @@ static unsigned p14_stop_reason,p14_soc_strikes,p14_batt_strikes;
 static unsigned p14_physical_mhz;
 static int p141_slope,p141_hottest,p141_battery;
 static unsigned p141_metal_pacing;
-void hakios_p12714_enable(void){__atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);}
+static unsigned p1546_enabled,p1546_ready;
+static unsigned p1522_gl_stride=1;
+unsigned hakios_p1546_enabled(void){return __atomic_load_n(&p1546_enabled,__ATOMIC_ACQUIRE);}
+unsigned hakios_p1546_ready(void){return __atomic_load_n(&p1546_ready,__ATOMIC_ACQUIRE);}
+void hakios_p1546_mark_ready(void){
+    if(hakios_p1546_enabled() && !__atomic_exchange_n(&p1546_ready,1,__ATOMIC_ACQ_REL))
+        printf("p1546-policy: startup_ramp_done first_present quiet=1\n");
+}
+void hakios_p12714_enable(void){
+    unsigned cool=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0;
+    if(PE_parse_boot_argn("c46",&cool,sizeof(cool)) && cool==1 &&
+       PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
+       PE_parse_boot_argn("p1278",&repair,sizeof(repair)) && repair==2 &&
+       PE_parse_boot_argn("p1277",&rev7,sizeof(rev7)) && rev7==1 &&
+       PE_parse_boot_argn("p122",&base,sizeof(base)) && base==1 &&
+       !(PE_parse_boot_argn("i37",&irq,sizeof(irq)) && irq!=0) &&
+       !(PE_parse_boot_argn("w43",&diag,sizeof(diag)) && diag!=0)){
+        __atomic_store_n(&p1522_gl_stride,16,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1546_enabled,1,__ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);
+}
 unsigned hakios_p12714_enabled(void){return __atomic_load_n(&p14_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p12714_stop_claim(void){return __atomic_exchange_n(&p14_stop,1,__ATOMIC_ACQ_REL)==0;}
 unsigned hakios_p1271463_thermal_stopped(void){return __atomic_load_n(&p14_stop,__ATOMIC_ACQUIRE) || __atomic_load_n(&p14_stop_reason,__ATOMIC_ACQUIRE);}
@@ -301,6 +323,27 @@ unsigned hakios_p12714_frame_budget(void){
     if(!at || now<at || ns>3000000000ull)return 20;
     return (unsigned)(p152_read()&255u);
 }
+unsigned hakios_p1546_notify_budget(void){
+    return p1546_notify_budget(hakios_p12714_frame_budget(),hakios_p1546_enabled());
+}
+static int p1546_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=(int)hakios_p1546_enabled();return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_profile,"I","Thermal First profile active");
+static int p1546_fps(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=(int)hakios_p1546_notify_budget();return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_fps,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_fps,"I","Notification cap separate from thermal budget");
+static int p1546_policy_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];unsigned en=hakios_p1546_enabled(),ready=hakios_p1546_ready();
+    snprintf(out,sizeof(out),"version=1 enabled=%u ready=%u thermal_fps=%u notify_fps=%u little_limit=%u big_limit=%u scope=lower_only_policy_not_physical_rate",
+        en,ready,hakios_p12714_frame_budget(),hakios_p1546_notify_budget(),en&&ready?1248000:0,en&&ready?1261000:0);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_policy_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_policy_stats,"A","Thermal First boot policy");
 unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     if(!hakios_p12714_enabled())return 0;
     uint64_t now=mach_absolute_time(),ns=0;absolutetime_to_nanoseconds(now,&ns);
@@ -334,7 +377,6 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     __atomic_store_n(&p14_at,now,__ATOMIC_RELEASE);
     return p14_heat.stop_reason;
 }
-static unsigned p1522_gl_stride=1;
 static int p1522_gl_timing_stride(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=(int)__atomic_load_n(&p1522_gl_stride,__ATOMIC_ACQUIRE);
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
@@ -495,6 +537,8 @@ static int p1541_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_revision,"I","Rev15.2.21 guarded autonomous awake floor and stock DISP isolation");
 static int p1542_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1542;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1542_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1542_revision,"I","Rev15.2.22 bounded runtime GPU and floor retry with stock-only DISP");
+static int p1546_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1546;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_revision,"I","Rev15.2.26 Thermal First");
 static int p1545_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1545;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1545_revision,"I","Rev15.2.25 producer lifecycle and idle observation");
 static int p1544_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1544;return SYSCTL_OUT(req,&v,sizeof(v));}

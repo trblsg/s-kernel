@@ -70,6 +70,7 @@
 #include "hakios.mali_lab_policy.h" /* opt-in runtime power/rail lab with portable policy tests */
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
+#include "hakios.p1546_policy.h"
 #include "hakios.p122_diag.h" /* pure read-only latency histogram and mode guards */
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>

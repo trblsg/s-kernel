@@ -160,6 +160,7 @@
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
 #include "hakios.p152_policy.h"
+#include "hakios.p1546_policy.h"
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
@@ -1277,6 +1278,7 @@ ceiling_now(struct cluster *c)
         if(boot)max=MIN(max,boot);
         if(thermal)max=MIN(max,thermal);
     }
+    if(p1463_repair_boot)max=p1546_cpu_ceiling(max,c==&clusters[1],hakios_p1546_ready(),hakios_p1546_enabled());
 	if(c==&clusters[0] && p1279_profile){
         uint32_t requested=c->levels[level_at_most(c,max)];
         max=p14_attainable(requested,1);
@@ -2724,6 +2726,12 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
         }
 		measure(now - then > 0 ? now - then : 1);
         p152_start_tick();
+        /* Existing boot ramp, first real present and quiet input; this is
+         * a readiness proxy, not proof of every launchd service check-in. */
+        if(p1463_repair_boot && hakios_p1546_enabled() && !hakios_p1546_ready() &&
+           __atomic_load_n(&p152_start_done,__ATOMIC_ACQUIRE) && __atomic_load_n(&frame_last,__ATOMIC_ACQUIRE) &&
+           hakios_display_requested_on()==1 && hakios_p152_ready() && hakios_p123_input_quiet(now))
+            hakios_p1546_mark_ready();
         p1521_wake_cpu_trace();
 		p12753_guard_tick(now); /* opt-in independent boot guard, no profile ownership */
 		p1274_tick(now); /* bounded direct TMU, recorder and lower-only OFF policy */
