@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const h=r('drivers/power/max77705/hakios.p1549_policy.h'),m=r('drivers/power/max77705/hakios.p1549_manager.h'),c=r('drivers/power/max77705/hakios.max77705.c'),t=r('drivers/power/hakios.thermal_provider.c');
+for(const x of ['p1549_absent','((i->dtls00>>5)&3u)<2u','p1549_write_allowed','p142_input_ma(p->want)<p142_input_ma(i->c09)','(p->want&63u)<(i->c02&63u)','p->want==(uint8_t)(i->c00&~1u)','(i->ok&0xdcu)==0xdcu','i->bc==0x82','epoch!=s->last_epoch','p.bc_candidate_ma=s->stable>=3u?900u:0u','s->terminal','s->io_fault','s->session_start','chg==11u','!(i->dtls02&15u)','(i->c06&12u)==12u'])assert(h.includes(x),x);
+assert.equal((m.match(/charger_write\(/g)||[]).length,1);
+for(const x of ['p1549_same(&x,&before)','p1549_write_allowed(&before.i,&p)','p1549_epoch(before.i.bc)!=before.epoch','elapsed>500000000ull','p1549_after(&before,&after,&p)','p1549_st.io_fault=true','j->c04','j->c09','j->c02','j->c00','raise_writes=0 enable_writes=0','ns<=1500000000ull'])assert(m.includes(x),x);
+assert(c.includes('if(track_p1549)p1549_link_observe(bc_ok,bc)')&&c.includes('else if(__atomic_load_n(&p1548_charger_enabled')&&c.includes('if(hakios_p1549_requested())'));
+assert(t.includes('PE_parse_boot_argn("c49"')&&t.includes('(old!=now)')&&t.includes('p1549_revision'));
+assert(r('drivers/map').includes('bsd/dev/hakios.p1549_manager.h')&&r('drivers/map').includes('bsd/dev/hakios.p1549_policy.h'));
+console.log('PASS P1549 source lifecycle, one-way transactions, no current grant, paired guard and verification');

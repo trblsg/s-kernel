@@ -1,0 +1,162 @@
+#ifndef HAKIOS_P1549_POLICY_H
+#define HAKIOS_P1549_POLICY_H
+#include "hakios.p1548_charge.h"
+/* No current raise, charge enable, mode restart, WDT rearm or AFC.
+ * BC classification is independent of Rp; it is NOT an active grant.
+ * The fast source observer is a change witness, not a cable identity.
+ * Scion #421 21a0c44: Samsung S9 temperature bands and session timers. */
+enum {P1549_NONE=0,P1549_WDT=1,P1549_INPUT_DOWN=2,P1549_CHARGE_DOWN=3,P1549_CHARGE_OFF=4};
+enum {P1549_BAD_READ=1u,P1549_BAD_SOURCE=2u,P1549_BAD_MODE=4u,P1549_BAD_CC=8u,
+      P1549_HW_FAULT=16u,P1549_TEMP=32u,P1549_FULL=64u,P1549_TIMER=128u,
+      P1549_LATCH=256u,P1549_OWN_OFF=512u,P1549_NO_RAISE=1024u,P1549_OBSERVER=2048u};
+struct p1549_state {
+    bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached;
+    unsigned absent,session,stable,last_key;
+    uint64_t last_seconds,charging_s,last_epoch,off_epoch,session_start;
+};
+struct p1549_plan {
+    unsigned action,guard,source,bc_candidate_ma,source_stable,rp,cc_path;
+    uint8_t reg,want;
+};
+static inline bool p1549_absent(const struct p142_charge_in *i){
+    /* OVLO (2) is never detach evidence. */
+    return i->valid && !(i->bc&128u) && !(i->ok&64u) && (i->st1>>4)==0 &&
+        ((i->dtls00>>5)&3u)<2u;
+}
+static inline bool p1549_base(const struct p142_charge_in *i){
+    return i->valid && (i->bc&128u) && (i->st1>>4)==2u &&
+        ((i->dtls00>>5)&3u)==3u && (i->ok&0x4cu)==0x4cu &&
+        ((i->dtls01>>4)&7u)==3u && !(i->dtls02&15u) &&
+        ((i->c00&15u)==4u || (i->c00&15u)==5u) && (i->c06&12u)==12u;
+}
+static inline bool p1549_cc_safe(const struct p142_charge_in *i,bool valid,uint8_t c0,uint8_t c1){
+    /* Exact observed contradiction only permits no-raise protective
+     * writes/maintenance, never a grant. Other CC faults stay blocked. */
+    return valid && (p1548_rp_ma(c0,c1) ||
+        (c0==0 && c1==8 && p1549_base(i) && p1548_inherited_limit(i)));
+}
+/* Independent final no-increase gate at the hardware transaction boundary. */
+static inline bool p1549_write_allowed(const struct p142_charge_in *i,const struct p1549_plan *p){
+    if(!p1549_base(i) || p142_float_mv(i->c04)>4350u)return false;
+    unsigned chg=i->dtls01&15u;
+    if(chg>4u && !((i->c00&15u)==4u && chg==8u))return false;
+    switch(p->action){
+    case P1549_WDT: return p->reg==0xbdu && (i->c00&16u) &&
+        (i->ok&(chg==8u?0xccu:0xdcu))==(chg==8u?0xccu:0xdcu) &&
+        p->want==(uint8_t)((i->c06&~3u)|1u);
+    case P1549_INPUT_DOWN: return p->reg==0xc0u && (p->want&128u)==(i->c09&128u) &&
+        p142_input_ma(p->want)<p142_input_ma(i->c09) && p142_input_ma(p->want)<=500u;
+    case P1549_CHARGE_DOWN: return p->reg==0xb9u && (p->want&192u)==(i->c02&192u) &&
+        (p->want&63u)<(i->c02&63u) && (p->want&63u)<=9u;
+    case P1549_CHARGE_OFF: return p->reg==0xb7u && (i->c00&15u)==5u &&
+        p->want==(uint8_t)(i->c00&~1u);
+    default:return false;
+    }
+}
+static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p142_charge_in *i,
+        bool cc_valid,uint8_t cc0,uint8_t cc1,uint64_t epoch,bool due_wdt){
+    struct p1549_plan p={.guard=P1549_NO_RAISE,.source=p142_source_of(i->bc)};
+    unsigned chg=i->dtls01&15u,mode=i->c00&15u,chgin=(i->dtls00>>5)&3u,bat=(i->dtls01>>4)&7u;
+    p.rp=cc_valid?p1548_rp_ma(cc0,cc1):0;
+    p.cc_path=p1548_cc_path(i,cc_valid,cc0,cc1);
+    if(!i->valid){s->absent=0;s->stable=0;s->last_seconds=0;p.guard|=P1549_BAD_READ;return p;}
+    /* Thermal alarm permits only a one-way protective CHG-off action. */
+    bool hard_fault=chgin==2u || (i->dtls02&15u) || chg==6u || chg==10u || chg==11u ||
+       p142_float_mv(i->c04)>4350u || (i->temp_valid && i->uv>4350000) ||
+       ((i->bc&128u) && (bat==0u || bat==2u || bat==5u));
+    bool thermal_alarm=i->temp_valid && i->temp>=4500;
+    if(hard_fault || thermal_alarm)s->terminal=true;
+    if(p1549_absent(i)){
+        if(s->absent<2u)s->absent++;
+        if(s->absent==2u && s->attached){
+            /* Terminal/ambiguous I/O faults remain latched for this boot.
+             * Clear only the nonterminal session after physical absence. */
+            bool terminal=s->terminal,io_fault=s->io_fault;
+            unsigned session=s->session;
+            *s=(struct p1549_state){.terminal=terminal,.io_fault=io_fault,.absent=2,.session=session};
+        }
+        s->stable=0;s->last_seconds=0;p.guard|=P1549_BAD_SOURCE;return p;
+    }
+    s->absent=0;
+    if(!s->attached && (i->bc&128u)){s->attached=true;s->session++;s->session_start=i->seconds;}
+    if(s->owned_off && (epoch!=s->off_epoch || mode!=4u))s->owned_off=false;
+    if(i->temp_valid){
+        if(i->temp>=4100)s->hot=true;
+        else if(i->temp<=3900)s->hot=false;
+        if(i->temp<=500)s->cold=true;
+        else if(i->temp>=1000)s->cold=false;
+        if(i->temp<=1500)s->reduced=true;
+        else if(i->temp>=2000)s->reduced=false;
+    }
+    if(chg==4u || i->soc>=10000)s->full=true;
+    else if(s->full && (i->uv<4280000 || i->soc<9800))s->full=false;
+    if(s->last_seconds && i->seconds>=s->last_seconds && i->seconds-s->last_seconds<=15u &&
+        (i->c00&1u) && chg<=3u)s->charging_s+=i->seconds-s->last_seconds;
+    s->last_seconds=i->seconds;
+    /* Conservative five-hour session bound; never extend due to BC changes. */
+    if(s->charging_s>=18000u || (s->attached && i->seconds>=s->session_start && i->seconds-s->session_start>=18000u))s->expired=true;
+    if(s->full)p.guard|=P1549_FULL;
+    if(s->expired)p.guard|=P1549_TIMER;
+    if(!i->temp_valid || s->hot || s->cold || i->temp<1000 || i->temp>3900)p.guard|=P1549_TEMP;
+    bool base=p1549_base(i),safe_cc=p1549_cc_safe(i,cc_valid,cc0,cc1);
+    if(!base)p.guard|=P1549_BAD_SOURCE;
+    if(mode!=4u && mode!=5u)p.guard|=P1549_BAD_MODE;
+    if(!safe_cc)p.guard|=P1549_BAD_CC;
+    if(s->terminal)p.guard|=P1549_HW_FAULT;
+    if(s->io_fault)p.guard|=P1549_LATCH;
+    if(s->owned_off)p.guard|=P1549_OWN_OFF;
+    /* Exact CDP classification has its own stability witness, even when
+     * CC is unresolved. It remains a preview; no active raise exists. */
+    unsigned key=(unsigned)i->bc|((unsigned)i->host<<8);
+    bool cdp=base && safe_cc && (i->ok&0xdcu)==0xdcu && i->bc==0x82 && i->host &&
+        i->temp_valid && i->temp>=1000 && i->temp<=3900 && !s->terminal && !s->io_fault &&
+        i->uv>=3000000 && i->uv<=4350000 && chg<=4u && epoch!=0;
+    if(!cdp)s->stable=0;
+    else if(epoch!=s->last_epoch || key!=s->last_key || !s->stable)s->stable=1;
+    else if(s->stable<3u)s->stable++;
+    s->last_epoch=epoch;s->last_key=key;
+    p.source_stable=s->stable;p.bc_candidate_ma=s->stable>=3u?900u:0u;
+    if(!base || !safe_cc || s->io_fault)return p;
+    /* Optional USB observer can be absent/stale: do not make the original
+     * inherited watchdog maintenance depend on its availability. Require
+     * the observer for all new protective configuration transactions. */
+    if(epoch==0){
+        p.guard|=P1549_OBSERVER;
+        if(due_wdt && !s->terminal && !p1548_wdt_guard(i,cc_valid,cc0,cc1,false)){
+            p.action=P1549_WDT;p.reg=0xbd;p.want=(i->c06&~3u)|1u;
+        }
+        return p;
+    }
+    if(hard_fault)return p;
+    /* Only turn off an existing CHG bit. A newly observed thermal alarm
+     * may inhibit an existing charge bit; terminal state never permits a
+     * keepalive or an increase. No automatic enable after recovery. */
+    if(mode==5u && chg<=4u && (!s->terminal || thermal_alarm) && (!i->temp_valid || s->hot || s->cold || s->expired)){
+        p.action=P1549_CHARGE_OFF;p.reg=0xb7;p.want=i->c00&~1u;return p;
+    }
+    if(s->terminal)return p;
+    /* Full is a policy witness only; do not turn a healthy full charger
+     * off or restart it. Input downshift is independent of charge state. */
+    if(chg>4u && !(mode==4u && chg==8u))return p;
+    unsigned cap=(p.source==P142_SDP || p.source==P142_UNKNOWN || !(i->ok&128u))?475u:500u;
+    if(p142_input_ma(i->c09)>cap){
+        p.action=P1549_INPUT_DOWN;p.reg=0xc0;p.want=(i->c09&128u)|(uint8_t)(cap/25u-1u);return p;
+    }
+    if((i->c02&63u)>9u){
+        p.action=P1549_CHARGE_DOWN;p.reg=0xb9;p.want=(i->c02&192u)|9u;return p;
+    }
+    if(!due_wdt || (chg==8u && !s->owned_off))return p;
+    unsigned wdt=p1548_wdt_guard(i,cc_valid,cc0,cc1,false);
+    /* If WE turned off CHG, state8/buck-only is expected. Preserve WDTEN,
+     * only with valid 5V, AICL, good battery, nonterminal temp and limits.
+     * Never infer ownership from arbitrary state8 or rearm state11. */
+    bool off_wdt=s->owned_off && epoch==s->off_epoch && mode==4u && chg==8u &&
+        (i->c00&16u) && (i->ok&0xccu)==0xccu && p1548_inherited_limit(i) &&
+        i->temp_valid && i->temp>=1000 && i->temp<=3900 &&
+        i->uv>=3000000 && i->uv<=4350000;
+    if(!wdt || off_wdt){
+        p.action=P1549_WDT;p.reg=0xbd;p.want=(i->c06&~3u)|1u;
+    }
+    return p;
+}
+#endif

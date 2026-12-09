@@ -474,6 +474,16 @@ usbsw_close(void)
 	return false;
 }
 
+/* Read-only source-change witness for the battery worker. The USB
+ * switch's existing logic is unchanged; no charger write on this thread. */
+static uint64_t p1549_link_word,p1549_link_at;
+static void p1549_link_observe(bool valid,uint8_t bc){
+    uint64_t old=__atomic_load_n(&p1549_link_word,__ATOMIC_RELAXED);
+    unsigned value=valid?(256u|bc):0u;
+    uint64_t next=(old&511u)==value?old:(((old>>9)+1u)<<9)|value;
+    __atomic_store_n(&p1549_link_word,next,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1549_link_at,mach_absolute_time(),__ATOMIC_RELEASE);
+}
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -481,6 +491,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 	static const uint32_t again[] = { 0, 2, 6, 12, 24 };
 	uint32_t lows = 0, since_in = 0xffffffffu;
 	bool vbus = false, known = false;
+    const bool track_p1549=hakios_p1549_requested()!=0;
 
 	for (;;) {
 		uint8_t bc = 0;
@@ -516,7 +527,9 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 			}
 			usbsw_say("after the test");
 		}
-		if (read8(MUIC, MUIC_BC_STATUS, &bc) == 0) {
+        bool bc_ok=read8(MUIC,MUIC_BC_STATUS,&bc)==0;
+        if(track_p1549)p1549_link_observe(bc_ok,bc);
+		if (bc_ok) {
 			bool now = (bc & BC_VBUS) != 0;
 
 			if (now) {
@@ -1153,6 +1166,8 @@ static int p1548_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1548_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1548_charger_stats,"A","Guarded watchdog and independent source eligibility; no limit writes");
 
+#include "hakios.p1549_manager.h"
+
 /* max77705_fg_s=S: the gauge's short line (only reads) */
 static void
 fg_short_say(void)
@@ -1284,8 +1299,13 @@ battery_thread(void *arg, __unused wait_result_t result)
 		(void)PE_parse_boot_argn("max77705_wdt", &chg_wdt, sizeof(chg_wdt));
         if(hakios_p1548_requested() && board==&battery_boards[0]){
             if(pmic_rev_ok && rev==3){
+                if(hakios_p1549_requested()){
+                    __atomic_store_n(&p1549_enabled,1,__ATOMIC_RELEASE);
+                    say("p1549-charger: enabled pmic_rev=3 no_raise=1 no_enable=1 no_rearm=1\n");
+                }else{
                 __atomic_store_n(&p1548_charger_enabled,1,__ATOMIC_RELEASE);
                 say("p1548-charger: policy_rev=2 guarded watchdog interval=20s pmic_rev=3 input_limit=unchanged charge_limit=unchanged\n");
+                }
             }else say("p1548-charger: policy_rev=2 refused unknown or unsupported PMIC revision\n");
         }
 		if (chg_wdt) {
@@ -1301,7 +1321,8 @@ battery_thread(void *arg, __unused wait_result_t result)
 			chg_wdt_kick();
 		}
 		bool read_ok=battery_read(&b);
-        if(__atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE) && tick%4==0)p1548_charger_step(&b,read_ok);
+        if(__atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE))p1549_manage(&b,read_ok);
+        else if(__atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE) && tick%4==0)p1548_charger_step(&b,read_ok);
         if(tick<24 || tick%6==0)p142_charger_shadow(&b,read_ok);
 		if (read_ok) {
 			failed = 0;

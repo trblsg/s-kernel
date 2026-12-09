@@ -285,8 +285,9 @@ void hakios_p1546_mark_ready(void){
 /* The charger worker can run before the first TMU publication. Parse the
  * same paired boot contract rather than depending on thermal enable order. */
 unsigned hakios_p1548_requested(void){
-    unsigned c=0,other=0,p=0,r=0,b=0,v=0;
-    return PE_parse_boot_argn("c48",&c,sizeof(c)) && c==1 &&
+    unsigned c=0,d=0,other=0,p=0,r=0,b=0,v=0;
+    bool old=PE_parse_boot_argn("c48",&c,sizeof(c)),now=PE_parse_boot_argn("c49",&d,sizeof(d));
+    return (old!=now) && ((old && c==1) || (now && d==1)) &&
        !PE_parse_boot_argn("c46",&other,sizeof(other)) &&
        !PE_parse_boot_argn("c47",&other,sizeof(other)) &&
        !PE_parse_boot_argn("w43",&other,sizeof(other)) &&
@@ -297,11 +298,17 @@ unsigned hakios_p1548_requested(void){
        PE_parse_boot_argn("p1277",&v,sizeof(v)) && v==1 &&
        PE_parse_boot_argn("p122",&b,sizeof(b)) && b==1;
 }
+unsigned hakios_p1549_requested(void){
+    unsigned c=0;
+    return hakios_p1548_requested() && PE_parse_boot_argn("c49",&c,sizeof(c)) && c==1;
+}
 void hakios_p12714_enable(void){
     unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0,next=0;
     bool old=PE_parse_boot_argn("c46",&cool,sizeof(cool));
     bool efficiency=PE_parse_boot_argn("c47",&active,sizeof(active));
     bool next_present=PE_parse_boot_argn("c48",&next,sizeof(next));
+    unsigned managed=0;
+    next_present=PE_parse_boot_argn("c49",&managed,sizeof(managed)) || next_present;
     bool next_ok=next_present && hakios_p1548_requested();
     if(((!next_present && (old!=efficiency) && ((old && cool==1) || (efficiency && active==1))) || next_ok) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
@@ -563,6 +570,11 @@ static int p1547_profile(__unused struct sysctl_oid *o,__unused void *a,__unused
     int v=(int)hakios_p1547_enabled();return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_profile,"I","Active efficiency profile");
+static int p1549_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=1549;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1549_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1549_revision,"I","Rev15.2.29 bounded charger management");
 static int p1548_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;int v=1548;return SYSCTL_OUT(req,&v,sizeof(v));
 }
