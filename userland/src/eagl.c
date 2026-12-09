@@ -402,6 +402,7 @@ struct eagl {
 	bool g2_fault;                          /* any verification mismatch fails this context closed */
 	struct s9_gl_diag diag;                 /* sampled path timings, read-only diagnostics */
 	uint32_t p0_hashes,p0_verified,p0_mismatch,p0_scalar;
+    uint64_t p1550_duplicate,p1550_unrolled,p1550_unrolled_bytes,p1550_timed_bytes,p1550_timed_us;
 	uint64_t p0_serial;                    /* verification schedule across 60-frame windows */
 	const char *sources[256];       /* the text of the shaders being made, by name (modulo this) */
 	bool fragment[256];             /* ... and which of the two kinds each is */
@@ -414,7 +415,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on;
 static unsigned p1543_context_serial;
 static uint64_t p11_shadow_used;
 static unsigned p11_sampling_retired;
@@ -1313,9 +1314,13 @@ surface_changed(struct eagl *e, struct image *image)
 {
     p11_policy_poll(e);
 	IOSurfaceRef surface = image->surface;
-	size_t size = IOSurfaceGetBytesPerRow(surface) * (size_t)(image->height - 1) +
+    /* Existing same-frame skip already returns false before any pixel
+     * read. Avoid even querying the backing for that exact same case. */
+    bool duplicate=p1550_render_on && image->looked==e->frames+1;
+    if(duplicate)e->p1550_duplicate++;
+	size_t size = duplicate?0:IOSurfaceGetBytesPerRow(surface) * (size_t)(image->height - 1) +
 	    (size_t)image->width * bytes_a_pixel(image->format, image->type);
-	const uint8_t *base = IOSurfaceGetBaseAddress(surface);
+	const uint8_t *base = duplicate?NULL:IOSurfaceGetBaseAddress(surface);
 	uint64_t sum = size, word;
 	bool hash4=p0hash_on || (e->p1231_hash_mode==2 && (p1279_gl_on || !__atomic_load_n(&p0hash_disabled,__ATOMIC_RELAXED)));
 	bool p0_force_dirty = image->p1231_hash4_sum!=hash4 || image->p11_force_refresh;
@@ -1426,6 +1431,7 @@ surface_changed(struct eagl *e, struct image *image)
 	uint64_t hash_began = p1522_timed ? now_us() : 0;
     uint32_t p10_seed_before=p1279_gl_on?IOSurfaceGetSeed(surface):0;
     size_t hash_bytes=hash4?size:size&~(size_t)7;
+    bool unrolled=false;
 	if (hash4) {
 		/* Both fast and fallback reference use the same digest for the full
 		 * byte range. Switching after a CPU verification failure does not
@@ -1434,7 +1440,10 @@ surface_changed(struct eagl *e, struct image *image)
 			sum=s9_ioshash4_reference(base,size);
 			e->p0_scalar++;
 		} else {
-			sum=s9_ioshash4_fast(base,size);
+            unrolled=p1550_render_on && size>=256;
+            if(unrolled){
+                sum=s9_ioshash4_unroll(base,size);e->p1550_unrolled++;e->p1550_unrolled_bytes+=size;
+            }else sum=s9_ioshash4_fast(base,size);
 			e->p0_hashes++;
 			bool verify=(p0verify_on || e->p1231_hash_mode==2) && (++e->p0_serial % 128u)==1u;
 			if(verify && e->p1231_hash_mode==2){
@@ -1470,6 +1479,7 @@ surface_changed(struct eagl *e, struct image *image)
 		}
 	}
 	uint64_t elapsed_hash_us = p1522_timed ? now_us()-hash_began : 0;
+    if(unrolled && p1522_timed){e->p1550_timed_bytes+=hash_bytes;e->p1550_timed_us+=elapsed_hash_us;}
     if(p12_candidate){
         bool same=sum==image->sum && !p0_force_dirty && !image->p12710_baseline_stale &&
             IOSurfaceGetSeed(surface)==p12_seed && p12_seed==image->seed;
@@ -2837,6 +2847,11 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
             p1543_gl_end(e,after);
             if(s9_p1279_report_due(&e->p1279,after)){
                 struct s9_p1279_gl *p=&e->p1279;
+                if(p1550_render_on)say("p1550-render: ctx=%p at=%llu frames=%u duplicate=%llu unrolled=%llu bytes=%llu timed_bytes=%llu timed_us=%llu fallback=%d scope=cumulative_full_digest_no_new_skip\n",
+                    (void*)e,(unsigned long long)mach_absolute_time(),e->frames,(unsigned long long)e->p1550_duplicate,
+                    (unsigned long long)e->p1550_unrolled,(unsigned long long)e->p1550_unrolled_bytes,
+                    (unsigned long long)e->p1550_timed_bytes,(unsigned long long)e->p1550_timed_us,
+                    __atomic_load_n(&p0hash_disabled,__ATOMIC_RELAXED));
                 say("p1279-gl: ctx=%p first_us=%llu last_us=%llu frames=%u wall_us=%llu max_us=%llu attach_us=%llu zero_refill_frames=%u zero_wall_us=%llu zero_hash_bytes=%llu zero_hash_us=%llu hash_bytes=%llu hash_us=%llu hash_same=%u hash_dirty=%u cpu_samples=%u cpu_us=%llu paired_wall_us=%llu sampled_frame_slots=1in16\n",
                     (void*)e,(unsigned long long)p->first,(unsigned long long)after,p->frames,
                     (unsigned long long)p->wall,(unsigned long long)p->max_wall,(unsigned long long)p->attach,
@@ -6230,6 +6245,10 @@ install(void)
 		p122_enabled = s9_has_boot_flag(arguments, "p122=1");
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
+        int integrated=0;size_t integrated_size=sizeof(integrated);
+        p1550_render_on=p1279_gl_on && s9_has_boot_flag(arguments,"c50=1") &&
+            sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;
+        if(p1550_render_on)say("p1550-render: enabled=1 full_digest=1 no_new_sampling=1\n");
         if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");
 		if(p122_enabled){
 			/* Diagnostic mode0 is light regardless of old glstage/glcost.

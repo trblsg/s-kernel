@@ -8,6 +8,7 @@ static unsigned p1549_enabled;
 static struct p1549_state p1549_st;
 static uint64_t p1549_seq,p1549_at,p1549_a,p1549_b,p1549_c,p1549_d,p1549_e,p1549_f,p1549_g,p1549_h;
 static unsigned p1549_writes,p1549_verified,p1549_errors,p1549_kicks,p1549_downs,p1549_offs;
+static unsigned p1550_cc_retained;
 static uint64_t p1549_last_kick;
 struct p1549_snapshot {
     struct p142_charge_in i;
@@ -84,7 +85,7 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
            check.reg!=p.reg || check.want!=p.want || !p1549_write_allowed(&before.i,&p) ||
            (p.action!=P1549_WDT && !before.epoch) ||
            p1549_epoch(before.i.bc)!=before.epoch){
-            p1549_st.stable=0;p.bc_candidate_ma=0;result=1;
+            p1549_st.stable=0;p1549_st.legacy_wdt_epoch=0;p.bc_candidate_ma=0;result=1;
             /* Preserve a terminal observation from the recheck even when no write occurred. */
             if(copy.terminal)p1549_st.terminal=true;
         }else{
@@ -97,7 +98,13 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
                     p1549_errors++;p1549_st.io_fault=true;x.i.valid=false;result=3;
                 }else{
                     p1549_verified++;result=4;
-                    if(p.action==P1549_WDT){p1549_kicks++;p1549_last_kick=after.i.seconds;}
+                    if(p.action==P1549_WDT){
+                        p1549_kicks++;p1549_last_kick=after.i.seconds;
+                        if(p1549_st.integrated && after.cc0==0x71u && after.cc1==8u)__atomic_fetch_add(&p1550_cc_retained,1,__ATOMIC_RELAXED);
+                        if(p1549_st.integrated && after.epoch && after.i.bc==0x82 && after.i.host &&
+                           after.cc0==0 && after.cc1==8 && p1548_inherited_limit(&after.i))
+                            p1549_st.legacy_wdt_epoch=after.epoch;
+                    }
                     else if(p.action==P1549_CHARGE_OFF){
                         p1549_offs++;p1549_st.owned_off=true;p1549_st.off_epoch=after.epoch;
                     }else p1549_downs++;
@@ -162,4 +169,12 @@ static int p1549_charger_stats(__unused struct sysctl_oid *o,__unused void *a0,_
     return SYSCTL_OUT(req,buf,strlen(buf)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1549_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1549_charger_stats,"A","Bounded charger management; no raises or automatic enable");
+static int p1550_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];snprintf(out,sizeof(out),"version=1 enabled=%u retained_cc_kicks=%u raise_writes=0 scope=maintenance_only",
+        hakios_p1550_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p1550_cc_retained,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1550_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1550_charger_stats,"A","Restricted contradictory CC maintenance");
 #endif

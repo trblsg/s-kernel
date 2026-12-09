@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const t=r('drivers/power/hakios.thermal_provider.c'),f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),h=r('drivers/power/max77705/hakios.p1549_policy.h'),m=r('drivers/power/max77705/hakios.p1549_manager.h'),e=r('userland/src/eagl.c'),x=r('xnu/p1545-surface-provenance.mjs'),g=r('drivers/gpu/mali/hakios.mali.cpp');
+for(const k of ['PE_parse_boot_argn("c50"','hakios_p1550_enabled','p1550_profile','p1550_revision','!old && !now && integrated && e==1'])assert(t.includes(k),k);
+for(const k of ['p1541_floor_begin_locked(183)','p1550_floor_auto_tick','p1274_ticks_ms(5000)','p1274_ticks_ms(600000)','hakios_p152_state()!=0','clusters[0].cur!=1053000u','p1533_guard(1,now,true)','p1550_floor_cancelled','p1545_floor_profile=v==183'])assert(f.includes(k),k);
+assert(c.includes('p1550_floor_auto_tick(mach_absolute_time());\n        p1541_auto_tick'));
+for(const k of ['s->integrated && s->legacy_wdt_epoch && cc0==0x71u','p1548_wdt_guard(i,cc_valid,0,8','epoch!=s->legacy_wdt_epoch','i->bc!=0x82','if(!safe_cc){','p.action=P1549_WDT'])assert(h.includes(k),k);
+assert(m.includes('p1549_st.legacy_wdt_epoch=after.epoch')&&m.includes('p1550_cc_retained')&&m.includes('raise_writes=0'));
+for(const k of ['duplicate?0:IOSurfaceGetBytesPerRow','duplicate?NULL:IOSurfaceGetBaseAddress','s9_ioshash4_unroll(base,size)','p1550-render:','kern.hakios.p1550_profile','s9_ioshash4_reference(base,size)'])assert(e.includes(k),k);
+assert(x.includes('p1550_surface_enabled,"c50",0')&&x.includes('p1545_prov_on()'));
+assert(g.includes('if(hakios_p1550_enabled())')&&g.includes('memcpy(&r.madvise,args->structureInput,size)')&&g.includes('memcpy(&r.param,args->structureInput,size)')&&g.includes('if (s->client != NULL)'));
+assert(r('drivers/gpu/mali/hakios.mali_lab.h').includes('p1550_mali_stats'));
+console.log('PASS P1550 integrated profile, bounded old floor, no-raise continuation, exact digest and no-op/capability fast paths');

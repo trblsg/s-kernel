@@ -2768,6 +2768,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		decide(&clusters[0], now, (uint32_t)span_ms);
         if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].cur>=1053000u)p1533_tick(mach_absolute_time());
 		decide(&clusters[1], now, (uint32_t)span_ms);
+        p1550_floor_auto_tick(mach_absolute_time());
         p1541_auto_tick(mach_absolute_time());
 		if(p1274_pending_finish){unsigned reason=p1274_pending_finish;p1274_pending_finish=0;p1274_finish(reason,mach_absolute_time());}
 		ramp_check(now);

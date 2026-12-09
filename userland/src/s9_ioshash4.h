@@ -81,4 +81,32 @@ static inline uint64_t s9_ioshash4_fast(const void *data, size_t size) {
     }
     return s9_ioshash4_finish(lane, size);
 }
+/* P1550: same digest, four 32B steps per loop. No read beyond size,
+ * no seed-based skipping and no change to the existing tail semantics.
+ * Separate entry permits c49 rollback and target timing comparison. */
+static inline uint64_t s9_ioshash4_unroll(const void *data,size_t size){
+    const uint8_t *base=(const uint8_t *)data;
+    uint64_t lane[4];
+    size_t at=0;unsigned index=0;
+    s9_ioshash4_init(lane,size);
+    for(;size-at>=128;at+=128){
+#define S9_HASH4_BLOCK(o) do { \
+    uint64_t w0,w1,w2,w3; \
+    memcpy(&w0,base+at+(o),8);memcpy(&w1,base+at+(o)+8,8); \
+    memcpy(&w2,base+at+(o)+16,8);memcpy(&w3,base+at+(o)+24,8); \
+    lane[0]=s9_ioshash4_step(lane[0],w0,8);lane[1]=s9_ioshash4_step(lane[1],w1,8); \
+    lane[2]=s9_ioshash4_step(lane[2],w2,8);lane[3]=s9_ioshash4_step(lane[3],w3,8); \
+} while(0)
+        S9_HASH4_BLOCK(0);S9_HASH4_BLOCK(32);S9_HASH4_BLOCK(64);S9_HASH4_BLOCK(96);
+    }
+    for(;size-at>=32;at+=32){S9_HASH4_BLOCK(0);}
+#undef S9_HASH4_BLOCK
+    for(;at<size;index++){
+        size_t take=size-at<8?size-at:8;
+        uint64_t word=0;memcpy(&word,base+at,take);
+        lane[index&3]=s9_ioshash4_step(lane[index&3],word,(unsigned)take);
+        at+=take;
+    }
+    return s9_ioshash4_finish(lane,size);
+}
 #endif

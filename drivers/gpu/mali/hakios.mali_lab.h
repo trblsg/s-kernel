@@ -113,6 +113,15 @@ static void p1547_gpu_admit_locked(uint64_t now){
     }
 }
 extern uint64_t HakiosMaliP1547Madvise(void);
+extern uint64_t HakiosMaliP1550Param(void);
+extern uint64_t HakiosMaliP1550Compact(void);
+static int p1550_mali_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];snprintf(out,sizeof(out),"version=1 enabled=%u param_unlocked=%llu compact_madvise=%llu scope=immutable_or_noop_not_bo_lifetime",
+        hakios_p1550_enabled(),(unsigned long long)HakiosMaliP1550Param(),(unsigned long long)HakiosMaliP1550Compact());
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1550_mali_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1550_mali_stats,"A","Immutable and no-op request fast paths");
 static int p1547_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;

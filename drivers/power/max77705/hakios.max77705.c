@@ -1300,6 +1300,7 @@ battery_thread(void *arg, __unused wait_result_t result)
         if(hakios_p1548_requested() && board==&battery_boards[0]){
             if(pmic_rev_ok && rev==3){
                 if(hakios_p1549_requested()){
+                    p1549_st.integrated=hakios_p1550_requested()!=0;
                     __atomic_store_n(&p1549_enabled,1,__ATOMIC_RELEASE);
                     say("p1549-charger: enabled pmic_rev=3 no_raise=1 no_enable=1 no_rearm=1\n");
                 }else{

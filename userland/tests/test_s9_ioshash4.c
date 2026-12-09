@@ -18,6 +18,7 @@ static uint64_t next_random(void) {
 static void compare(const uint8_t *mem,size_t n) {
     const uint64_t a=s9_ioshash4_fast(mem,n);
     const uint64_t b=s9_ioshash4_reference(mem,n);
+    assert(s9_ioshash4_unroll(mem,n)==b);
     if(a!=b) {fprintf(stderr,"P0 MISMATCH size=%zu fast=%llx scalar=%llx\n",
         n,(unsigned long long)a,(unsigned long long)b);abort();}
 }

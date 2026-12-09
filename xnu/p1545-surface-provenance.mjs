@@ -13,6 +13,8 @@ edit('OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);',`OSDefineMetaClas
  * Dead records retained until boot ends, never recycled by numeric sid. */
 extern "C" void hakios_p1273_identity(uint64_t *,uint64_t *,uint32_t *);
 static TUNABLE(uint32_t,p1545_surface_enabled,"w43",0);
+static TUNABLE(uint32_t,p1550_surface_enabled,"c50",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1;}
 struct p1545_surface_row {
     uint32_t id,pid,format,w,h,stride,seed,locks,device,refs,ports,consumer_pid,live,path,lookup,port_lookup;
     uint64_t gen,task,consumer_task,alloc,desc,map;
@@ -21,12 +23,12 @@ struct p1545_surface_row {
 static p1545_surface_row p1545_surface_rows[32];
 static unsigned p1545_surface_count,p1545_surface_dropped;
 static p1545_surface_row *p1545_surface_find(MiniIOSurface *s){
-    if(!p1545_surface_enabled || !s->client || s->info.allocSize<1048576)return NULL;
+    if(!p1545_prov_on() || !s->client || s->info.allocSize<1048576)return NULL;
     for(unsigned i=0;i<p1545_surface_count;i++)if(p1545_surface_rows[i].live && p1545_surface_rows[i].id==s->sid)return &p1545_surface_rows[i];
     return NULL;
 }
 static void p1545_surface_birth(MiniIOSurface *s,const char *creator){
-    if(!p1545_surface_enabled || !s->client || s->info.allocSize<1048576)return;
+    if(!p1545_prov_on() || !s->client || s->info.allocSize<1048576)return;
     if(p1545_surface_count==32){p1545_surface_dropped++;return;}
     p1545_surface_row &r=p1545_surface_rows[p1545_surface_count++];
     r.id=s->sid;r.gen=p1545_surface_count;r.live=1;r.seed=1;
@@ -66,7 +68,7 @@ extern "C" void hakios_p1545_surface_page(unsigned page,char *out,size_t size){
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
 }
 `);
-edit('IOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;', 'char p1545_creator[32]="?";\n\tif(p1545_surface_enabled && s->client && alloc>=1048576)proc_selfname(p1545_creator,sizeof(p1545_creator));\n\tIOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;');
+edit('IOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;', 'char p1545_creator[32]="?";\n\tif(p1545_prov_on() && s->client && alloc>=1048576)proc_selfname(p1545_creator,sizeof(p1545_creator));\n\tIOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;');
 edit('sh->displayable = 1;','sh->displayable = 1;\n\tp1545_surface_birth(s,p1545_creator);');
 edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator', 'IOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,1);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator');
 edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker', 'IOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,2);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker');
@@ -76,6 +78,6 @@ edit('gSurfaceTable[s->sid] = NULL;','if(p1545_surface_row *r=p1545_surface_find
 edit('surfaceHold(surface);\n\treturn ref;','surfaceHold(surface);\n\tp1545_surface_ref(surface);\n\treturn ref;');
 edit('sh->seed = seed + 1;','sh->seed = seed + 1;\n\tif(p1545_surface_row *r=p1545_surface_find(s)){r->device++;r->seed=sh->seed;}');
 edit('sh->seed++;\n\t\t}', 'sh->seed++;\n\t\t\tif(p1545_surface_row *r=p1545_surface_find(ref->surface)){r->locks++;r->seed=sh->seed;}\n\t\t}');
-edit('name = makeSendRight(fTask, s);','name = makeSendRight(fTask, s);\n\tif(name && p1545_surface_enabled){IOLockLock(gSurfaceLock);if(p1545_surface_row *r=p1545_surface_find(s))r->ports++;IOLockUnlock(gSurfaceLock);}');
+edit('name = makeSendRight(fTask, s);','name = makeSendRight(fTask, s);\n\tif(name && p1545_prov_on()){IOLockLock(gSurfaceLock);if(p1545_surface_row *r=p1545_surface_find(s))r->ports++;IOLockUnlock(gSurfaceLock);}');
 writeFileSync(path,s);
 console.log('P1545 pinned wrapped lifecycle overlay verified');

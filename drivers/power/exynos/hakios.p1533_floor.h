@@ -585,6 +585,70 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD
  * 22s admission budget, 2.5/4s pulse lengths, exact fresh normal flush,
  * and clean I/O-abort retry only. No sustained floor, no boot override.
  * Auto state is published under auto_lock; the governor is sole ticker. */
+static unsigned p1550_floor_started,p1550_floor_cancelled,p1550_floor_mask,p1550_floor_checks;
+static uint64_t p1550_floor_quiet_at,p1550_floor_check_at,p1550_floor_first_at;
+static void p1541_floor_begin_locked(int v){
+    p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;p1543_floor_extended=v==181;p1544_floor_quiet=v==182;p1545_floor_profile=v==183;p1545_noentries=p1545_noentry_mhz=0;
+    p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
+    p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;p1542_floor_delay_ms=0;
+    __atomic_store_n(&p1541_auto_stop,0,__ATOMIC_RELEASE);
+    memset(&p1541_abort,0,sizeof(p1541_abort));
+    p1541_auto_next=mach_absolute_time();
+    __atomic_store_n(&p1537_ack_ticks,0,__ATOMIC_RELAXED);
+    p1537_until=p1541_auto_next+p1274_ticks_ms(180000);
+    __atomic_store_n(&p1537_active,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1541_auto,1,__ATOMIC_RELEASE);
+}
+/* Reuse the exact original bounded 183 controller. No new rate writer.
+ * One admission per boot, five seconds of quiet after ordinary readiness.
+ * Never initiate an extra flush or prolong an I/O reservation. */
+static int p1550_floor_admit_locked(uint64_t now){
+    P1277_ADMISSION(true,false);
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    unsigned state=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
+    if(__atomic_load_n(&p1550_floor_cancelled,__ATOMIC_ACQUIRE) || p1537_used || state || p1533_used || p1536_used ||
+       p1533_guard(1,now,true) || hakios_p152_state()!=0 || !hakios_p1546_ready() ||
+       hakios_p1271463_thermal_stopped() || clusters[0].cur!=1053000u){
+        lck_mtx_unlock(&p1277_auto_lock);return EPERM;
+    }
+    p1541_floor_begin_locked(183);
+    __atomic_store_n(&p1550_floor_started,1,__ATOMIC_RELEASE);
+    lck_mtx_unlock(&p1277_auto_lock);
+    say("p1550-floor: admitted existing fresh 183 controller, max180s/8pulses/22s ACK\n");
+    return 0;
+}
+static void p1550_floor_auto_tick(uint64_t now){
+    static unsigned profile;
+    if(!profile)profile=hakios_p1550_requested()?1u:2u;
+    if(profile!=1 || __atomic_load_n(&p1550_floor_started,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1550_floor_cancelled,__ATOMIC_ACQUIRE))return;
+    if(!p1550_floor_first_at)p1550_floor_first_at=now;
+    if(now-p1550_floor_first_at>=p1274_ticks_ms(600000)){
+        __atomic_store_n(&p1550_floor_mask,1024u,__ATOMIC_RELEASE);
+        __atomic_store_n(&p1550_floor_cancelled,1,__ATOMIC_RELEASE);return;
+    }
+    if(p1550_floor_check_at && now-p1550_floor_check_at<p1274_ticks_ms(1000))return;
+    p1550_floor_check_at=now;
+    unsigned why=p1533_guard(1,now,true);
+    if(!hakios_p1546_ready() || hakios_p152_state()!=0 || hakios_p1271463_thermal_stopped())why|=256u;
+    if(clusters[0].cur!=1053000u)why|=512u;
+    __atomic_store_n(&p1550_floor_mask,why,__ATOMIC_RELEASE);
+    __atomic_fetch_add(&p1550_floor_checks,1,__ATOMIC_RELAXED);
+    if(why){p1550_floor_quiet_at=0;return;}
+    if(!p1550_floor_quiet_at)p1550_floor_quiet_at=now;
+    if(now-p1550_floor_quiet_at<p1274_ticks_ms(5000))return;
+    if(p1550_floor_admit_locked(now))p1550_floor_quiet_at=0;
+}
+static int p1550_floor_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];
+    snprintf(out,sizeof(out),"version=1 enabled=%u started=%u cancelled=%u checks=%u guard=%u scope=existing_183_one_window",
+        hakios_p1550_requested(),__atomic_load_n(&p1550_floor_started,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p1550_floor_cancelled,__ATOMIC_ACQUIRE),__atomic_load_n(&p1550_floor_checks,__ATOMIC_RELAXED),
+        __atomic_load_n(&p1550_floor_mask,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1550_floor_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1550_floor_stats,"A","Automatic bounded awake floor admission");
 static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
@@ -593,6 +657,7 @@ static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,_
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
     if(!v){
+        __atomic_store_n(&p1550_floor_cancelled,1,__ATOMIC_RELEASE);
         if(__atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE)){
             __atomic_store_n(&p1541_auto_stop,1,__ATOMIC_RELEASE);
             if(s==1 || s==2)__atomic_store_n(&p1533_cancel,1,__ATOMIC_RELEASE);
@@ -604,16 +669,7 @@ static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,_
     if(p1537_used || s || p1533_used || p1536_used || p1533_guard(1,mach_absolute_time(),true)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
-    p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;p1543_floor_extended=v==181;p1544_floor_quiet=v==182;p1545_floor_profile=v==183;p1545_noentries=p1545_noentry_mhz=0;
-    p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
-    p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;p1542_floor_delay_ms=0;
-    __atomic_store_n(&p1541_auto_stop,0,__ATOMIC_RELEASE);
-    memset(&p1541_abort,0,sizeof(p1541_abort));
-    p1541_auto_next=mach_absolute_time();
-    __atomic_store_n(&p1537_ack_ticks,0,__ATOMIC_RELAXED);
-    p1537_until=p1541_auto_next+p1274_ticks_ms(180000);
-    __atomic_store_n(&p1537_active,1,__ATOMIC_RELEASE);
-    __atomic_store_n(&p1541_auto,1,__ATOMIC_RELEASE);
+    p1541_floor_begin_locked(v);
     lck_mtx_unlock(&p1277_auto_lock);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_auto,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_auto_ctl,"I","Explicit 180s autonomous progressive 949 pulses; zero requests stop");

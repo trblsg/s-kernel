@@ -10,9 +10,9 @@ enum {P1549_BAD_READ=1u,P1549_BAD_SOURCE=2u,P1549_BAD_MODE=4u,P1549_BAD_CC=8u,
       P1549_HW_FAULT=16u,P1549_TEMP=32u,P1549_FULL=64u,P1549_TIMER=128u,
       P1549_LATCH=256u,P1549_OWN_OFF=512u,P1549_NO_RAISE=1024u,P1549_OBSERVER=2048u};
 struct p1549_state {
-    bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached;
+    bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached,integrated;
     unsigned absent,session,stable,last_key;
-    uint64_t last_seconds,charging_s,last_epoch,off_epoch,session_start;
+    uint64_t last_seconds,charging_s,last_epoch,off_epoch,session_start,legacy_wdt_epoch;
 };
 struct p1549_plan {
     unsigned action,guard,source,bc_candidate_ma,source_stable,rp,cc_path;
@@ -59,7 +59,7 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     unsigned chg=i->dtls01&15u,mode=i->c00&15u,chgin=(i->dtls00>>5)&3u,bat=(i->dtls01>>4)&7u;
     p.rp=cc_valid?p1548_rp_ma(cc0,cc1):0;
     p.cc_path=p1548_cc_path(i,cc_valid,cc0,cc1);
-    if(!i->valid){s->absent=0;s->stable=0;s->last_seconds=0;p.guard|=P1549_BAD_READ;return p;}
+    if(!i->valid){s->absent=0;s->stable=0;s->legacy_wdt_epoch=0;s->last_seconds=0;p.guard|=P1549_BAD_READ;return p;}
     /* Thermal alarm permits only a one-way protective CHG-off action. */
     bool hard_fault=chgin==2u || (i->dtls02&15u) || chg==6u || chg==10u || chg==11u ||
        p142_float_mv(i->c04)>4350u || (i->temp_valid && i->uv>4350000) ||
@@ -67,13 +67,14 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     bool thermal_alarm=i->temp_valid && i->temp>=4500;
     if(hard_fault || thermal_alarm)s->terminal=true;
     if(p1549_absent(i)){
+        s->legacy_wdt_epoch=0;
         if(s->absent<2u)s->absent++;
         if(s->absent==2u && s->attached){
             /* Terminal/ambiguous I/O faults remain latched for this boot.
              * Clear only the nonterminal session after physical absence. */
-            bool terminal=s->terminal,io_fault=s->io_fault;
+            bool terminal=s->terminal,io_fault=s->io_fault,integrated=s->integrated;
             unsigned session=s->session;
-            *s=(struct p1549_state){.terminal=terminal,.io_fault=io_fault,.absent=2,.session=session};
+            *s=(struct p1549_state){.terminal=terminal,.io_fault=io_fault,.absent=2,.session=session,.integrated=integrated};
         }
         s->stable=0;s->last_seconds=0;p.guard|=P1549_BAD_SOURCE;return p;
     }
@@ -99,6 +100,16 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     if(s->expired)p.guard|=P1549_TIMER;
     if(!i->temp_valid || s->hot || s->cold || i->temp<1000 || i->temp>3900)p.guard|=P1549_TEMP;
     bool base=p1549_base(i),safe_cc=p1549_cc_safe(i,cc_valid,cc0,cc1);
+    if(!epoch || epoch!=s->legacy_wdt_epoch || i->bc!=0x82 || !i->host ||
+       !cc_valid || !(cc1==8u && (cc0==0u || cc0==0x71u)) ||
+       p1548_wdt_guard(i,cc_valid,0,8,s->terminal || s->io_fault))s->legacy_wdt_epoch=0;
+    /* 315s observation: 71/08 followed a long healthy 00/08 sequence.
+     * This is still contradictory CC, NOT a verified source grant. Only
+     * retain an inherited WDT lease with the same observed BC epoch and
+     * a prior verified pulse, exact tuple and all normal hardware guards.
+     * No new configuration writes, no candidate and no restart. */
+    bool retained_cc=s->integrated && s->legacy_wdt_epoch && cc0==0x71u && cc1==8u &&
+        !s->expired && !s->hot && !s->cold && !p1548_wdt_guard(i,cc_valid,0,8,s->terminal || s->io_fault);
     if(!base)p.guard|=P1549_BAD_SOURCE;
     if(mode!=4u && mode!=5u)p.guard|=P1549_BAD_MODE;
     if(!safe_cc)p.guard|=P1549_BAD_CC;
@@ -116,7 +127,13 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     else if(s->stable<3u)s->stable++;
     s->last_epoch=epoch;s->last_key=key;
     p.source_stable=s->stable;p.bc_candidate_ma=s->stable>=3u?900u:0u;
-    if(!base || !safe_cc || s->io_fault)return p;
+    if(!base || s->io_fault)return p;
+    if(!safe_cc){
+        if(retained_cc && due_wdt){
+            p.action=P1549_WDT;p.reg=0xbd;p.want=(i->c06&~3u)|1u;
+        }
+        return p;
+    }
     /* Optional USB observer can be absent/stale: do not make the original
      * inherited watchdog maintenance depend on its availability. Require
      * the observer for all new protective configuration transactions. */

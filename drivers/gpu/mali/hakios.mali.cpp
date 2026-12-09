@@ -55,7 +55,10 @@ extern "C" {
 /* drivers/gpu/mali/hakios.mali.c (declared in bsd/sys/hakios.input.h, which is not seen from here) */
 bool hakios_mali_ready(void);
 unsigned hakios_p1547_enabled(void);
+unsigned hakios_p1550_enabled(void);
 uint64_t HakiosMaliP1547Madvise(void);
+uint64_t HakiosMaliP1550Param(void);
+uint64_t HakiosMaliP1550Compact(void);
 bool hakios_mali_parameter(uint32_t which, uint64_t * value);
 uint64_t hakios_mali_address(uint64_t size, bool executable);
 bool hakios_mali_map(uint64_t gpu, uint64_t phys);
@@ -1168,7 +1171,9 @@ HakiosMaliUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, I
 	return ret;
 }
 
-static uint64_t p1547_madvise_unlocked;
+static uint64_t p1547_madvise_unlocked,p1550_param_unlocked,p1550_madvise_compact;
+uint64_t HakiosMaliP1550Param(void){return __atomic_load_n(&p1550_param_unlocked,__ATOMIC_RELAXED);}
+uint64_t HakiosMaliP1550Compact(void){return __atomic_load_n(&p1550_madvise_compact,__ATOMIC_RELAXED);}
 uint64_t HakiosMaliP1547Madvise(void){return __atomic_load_n(&p1547_madvise_unlocked,__ATOMIC_RELAXED);}
 IOReturn
 HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments * args,
@@ -1202,6 +1207,30 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 		return kIOReturnNotReady;
 	}
     if(selector==kPanfrostGetParam && (size!=sizeof(r.param) || !args->structureOutput || args->structureOutputSize<sizeof(r.param)))return kIOReturnBadArgument;
+    /* Only complete immutable/no-op request shapes. No BO lookup, map,
+     * lifetime or GPU MMIO change. Same outputs, including untouched
+     * struct bytes. Do not clear the entire submit-sized union for these. */
+    if(hakios_p1550_enabled()){
+        if(selector==kPanfrostMadvise && size==sizeof(r.madvise) &&
+           args->structureOutput && args->structureOutputSize>=size){
+            memcpy(&r.madvise,args->structureInput,size);
+            r.madvise.retained=1;
+            memcpy(args->structureOutput,&r.madvise,size);
+            args->structureOutputSize=(uint32_t)size;
+            __atomic_fetch_add(&p1547_madvise_unlocked,1,__ATOMIC_RELAXED);
+            __atomic_fetch_add(&p1550_madvise_compact,1,__ATOMIC_RELAXED);
+            return kIOReturnSuccess;
+        }
+        if(selector==kPanfrostGetParam){
+            memcpy(&r.param,args->structureInput,size);
+            if(r.param.param==kMaliParamWrittenHandles || r.param.param==kMaliParamSampledHandles)r.param.value=1;
+            else if(!hakios_mali_parameter(r.param.param,&r.param.value))ret=kIOReturnBadArgument;
+            memcpy(args->structureOutput,&r.param,size);
+            args->structureOutputSize=(uint32_t)size;
+            __atomic_fetch_add(&p1550_param_unlocked,1,__ATOMIC_RELAXED);
+            return ret;
+        }
+    }
 	bzero(&r, sizeof(r));
 	memcpy(&r, args->structureInput, size);
 
