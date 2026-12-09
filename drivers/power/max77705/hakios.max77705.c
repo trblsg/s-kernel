@@ -5,7 +5,7 @@
  * hakios_battery_report() (drivers/power/hakios.battery.c). Only with boot-arg max77705=1: every address below belongs
  * to this phone.
  *
- * THIS DRIVER ONLY READS THE CHIP, with one exception that is off by default (max77705_wdt=1, below). The MAX77705 is the
+ * THIS DRIVER ONLY READS THE CHIP, except watchdog keepalive (legacy max77705_wdt=1 or guarded S9 c48=1, below). The MAX77705 is the
  * phone's charger: a wrong write there changes how the battery is charged. Nothing else is written to it, not even the latches its interrupt handler would clear on Android (the interrupt
  * registers are not read at all: reading them clears them). What is written is the bus's own: the clock gates of
  * CMGP's USI03, its mode word, the controller (drivers/soc/exynos/hakios.exynos_hsi2c.c).
@@ -90,6 +90,8 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 #include <sys/systm.h>
 #include <sys/sysctl.h>
 #include "hakios.p127142_charge.h"
+#include "hakios.p1548_charge.h"
+#include "hakios.thermal_provider.h"
 #include <sys/hakios.exynos_soc.h>
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
@@ -1024,6 +1026,116 @@ chg_wdt_kick(void)
 	}
 }
 
+/* P1548: sole active operation is the same Samsung WDTCLR masked write.
+ * Use the existing 5s battery worker, fresh battery/CC/charger snapshot,
+ * 20s cadence, no writes to mode, voltage, input or charge limits.
+ * No recovery of an expired watchdog or retry after an ambiguous write. */
+static unsigned p1548_charger_enabled;
+static uint64_t p1548_seq,p1548_at,p1548_raw,p1548_limits,p1548_battery,p1548_counts,p1548_result;
+static unsigned p1548_stable,p1548_last_key,p1548_acks,p1548_verified,p1548_errors;
+static bool p1548_latched;
+static void p1548_charger_step(const struct hakios_battery_state *b,bool battery_ok){
+    struct p142_charge_in i={0};
+    uint8_t cc0=0,cc1=0;
+    uint64_t at=mach_absolute_time();
+    i.valid=read8(MUIC,MUIC_BC_STATUS,&i.bc)==0 &&
+        read8(MUIC,MUIC_USBC_STATUS1,&i.st1)==0 &&
+        read8(CHARGER,CHG_INT_OK,&i.ok)==0 &&
+        read8(CHARGER,0xB3,&i.dtls00)==0 && read8(CHARGER,CHG_DTLS_01,&i.dtls01)==0 &&
+        read8(CHARGER,0xB5,&i.dtls02)==0 && read8(CHARGER,CHG_CNFG_00,&i.c00)==0 &&
+        read8(CHARGER,0xB9,&i.c02)==0 && read8(CHARGER,0xBB,&i.c04)==0 &&
+        read8(CHARGER,CHG_CNFG_06,&i.c06)==0 && read8(CHARGER,0xC0,&i.c09)==0;
+    bool cc_valid=read8(MUIC,0x0A,&cc0)==0 && read8(MUIC,0x0B,&cc1)==0;
+    i.temp_valid=battery_ok && b->present && last_adc>=0;
+    i.temp=battery_ok?b->temperature_hundredths:-27300;
+    i.soc=battery_ok?b->percent_hundredths:0;i.uv=battery_ok?b->voltage_uv:0;
+    i.host=hakios_p127142_usb_host();i.siop=hakios_display_requested_on()!=0;
+    /* Latch only genuine unsafe/terminal observations, not ordinary detach.
+     * The existing hardware watchdog stays enabled and expires on hang. */
+    if(i.valid && ((i.dtls01&15)==11 || (i.dtls02&15) ||
+       (i.temp_valid && (i.temp>=4500 || i.uv>4350000)) ||
+       ((i.bc&128) && ((i.dtls01&15)>4 || (i.c06&12)!=12))))
+        p1548_latched=true;
+    unsigned why=p1548_wdt_guard(&i,cc_valid,cc0,cc1,p1548_latched);
+    unsigned rp=cc_valid?p1548_rp_ma(cc0,cc1):0;
+    unsigned key=(unsigned)i.bc|((unsigned)cc0<<8)|((unsigned)cc1<<16)|((unsigned)i.host<<24);
+    bool eligible=!why && rp>=1500 && i.host && p142_source_of(i.bc)==P142_CDP &&
+        (i.ok&128) && p142_input_ma(i.c09)==500;
+    if(!eligible)p1548_stable=0;
+    else if(p1548_last_key!=key)p1548_stable=1;
+    else if(p1548_stable<3)p1548_stable++;
+    p1548_last_key=key;
+    unsigned target=p1548_hub_target(&i,why,rp,p1548_stable);
+    unsigned result=0;
+    if(!why){
+        uint8_t c00=0,c06=0,dtls=0,bc=0,cc_now0=0,cc_now1=0;
+        /* Recheck exact source and mode immediately before the write. */
+        if(read8(MUIC,MUIC_BC_STATUS,&bc) || read8(MUIC,0x0A,&cc_now0) ||
+           read8(MUIC,0x0B,&cc_now1) || read8(CHARGER,CHG_DTLS_01,&dtls) ||
+           read8(CHARGER,CHG_CNFG_00,&c00) || read8(CHARGER,CHG_CNFG_06,&c06) ||
+           bc!=i.bc || cc_now0!=cc0 || cc_now1!=cc1 || dtls!=i.dtls01 ||
+           c00!=i.c00 || (c06&~CHG_WDTCLR_MASK)!=(i.c06&~CHG_WDTCLR_MASK)){
+            result=1; /* changed/failed preflight: no write */
+            p1548_stable=0;target=0;
+        }else{
+            uint8_t kick=(uint8_t)((c06&~CHG_WDTCLR_MASK)|CHG_WDTCLR);
+            if(charger_write(CHG_CNFG_06,kick)){
+                p1548_errors++;p1548_latched=true;result=2;target=0;
+            }else{
+                p1548_acks++;
+                uint8_t after00=0,after06=0,afterdtls=0;
+                /* WDTCLR self-clears: verify preserved bits and live state,
+                 * not a readback of the pulse bit as proof of timer reset. */
+                if(read8(CHARGER,CHG_CNFG_00,&after00) || read8(CHARGER,CHG_CNFG_06,&after06) ||
+                   read8(CHARGER,CHG_DTLS_01,&afterdtls) || after00!=c00 ||
+                   (after06&~CHG_WDTCLR_MASK)!=(c06&~CHG_WDTCLR_MASK) || (afterdtls&15)>4){
+                    p1548_errors++;p1548_latched=true;result=3;target=0;
+                }else{p1548_verified++;result=4;}
+            }
+        }
+    }
+    if(p1548_latched){why|=P1548_LATCH;p1548_stable=0;target=0;}
+    uint64_t raw=(uint64_t)i.bc|((uint64_t)cc0<<8)|((uint64_t)cc1<<16)|
+        ((uint64_t)i.valid<<24)|((uint64_t)cc_valid<<25)|((uint64_t)i.temp_valid<<26)|
+        ((uint64_t)i.host<<27)|((uint64_t)(i.dtls01&15)<<28)|((uint64_t)i.c00<<32);
+    uint64_t limits=(uint64_t)(i.valid?p142_input_ma(i.c09):0)|
+        ((uint64_t)(i.valid?(i.c02&63)*50u:0)<<16)|((uint64_t)rp<<32)|((uint64_t)target<<48);
+    uint64_t battery=(uint32_t)i.temp|((uint64_t)(uint32_t)(battery_ok?b->current_ua/1000:0)<<32);
+    uint64_t counts=(uint64_t)p1548_acks|((uint64_t)p1548_verified<<32);
+    uint64_t outcome=(uint64_t)why|((uint64_t)result<<16)|((uint64_t)p1548_stable<<24)|((uint64_t)p1548_errors<<32);
+    __atomic_fetch_add(&p1548_seq,1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1548_at,at,__ATOMIC_SEQ_CST);__atomic_store_n(&p1548_raw,raw,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1548_limits,limits,__ATOMIC_SEQ_CST);__atomic_store_n(&p1548_battery,battery,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1548_counts,counts,__ATOMIC_SEQ_CST);__atomic_store_n(&p1548_result,outcome,__ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&p1548_seq,1,__ATOMIC_SEQ_CST);
+    say("p1548-charger: at=%llu valid=%u cc_valid=%u bc=%02x cc0=%02x cc1=%02x rp_ma=%u host=%u stable=%u target_input_ma=%u input_ma=%u charge_ma=%u state=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d uv=%d soc=%d limit_writes=0\n",
+        (unsigned long long)at,i.valid,cc_valid,i.bc,cc0,cc1,rp,i.host,p1548_stable,target,
+        i.valid?p142_input_ma(i.c09):0,i.valid?(i.c02&63)*50u:0,i.dtls01&15,why,result,
+        p1548_acks,p1548_verified,p1548_errors,i.temp,battery_ok?b->current_ua/1000:0,i.uv,i.soc);
+}
+static int p1548_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t seq=__atomic_load_n(&p1548_seq,__ATOMIC_SEQ_CST);
+    if(seq&1)return EBUSY;
+    uint64_t at=__atomic_load_n(&p1548_at,__ATOMIC_SEQ_CST),raw=__atomic_load_n(&p1548_raw,__ATOMIC_SEQ_CST),
+        lim=__atomic_load_n(&p1548_limits,__ATOMIC_SEQ_CST),bat=__atomic_load_n(&p1548_battery,__ATOMIC_SEQ_CST),
+        counts=__atomic_load_n(&p1548_counts,__ATOMIC_SEQ_CST),res=__atomic_load_n(&p1548_result,__ATOMIC_SEQ_CST);
+    if(seq!=__atomic_load_n(&p1548_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    uint64_t now=mach_absolute_time(),ns=0;
+    if(at && now>=at)absolutetime_to_nanoseconds(now-at,&ns);
+    unsigned age=at && now>=at && ns/1000000u<0xffffffffu?(unsigned)(ns/1000000u):0xffffffffu;
+    char buf[512];
+    snprintf(buf,sizeof(buf),"version=1 enabled=%u seq=%llu at=%llu age_ms=%u valid=%u cc_valid=%u temp_valid=%u bc=%02x cc0=%02x cc1=%02x host=%u state=%u c00=%02x input_ma=%u charge_ma=%u rp_ma=%u target_input_ma=%u stable=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d limit_writes=0 scope=wdt_only_target_preview",
+        __atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE),(unsigned long long)seq,(unsigned long long)at,age,
+        (unsigned)((raw>>24)&1),(unsigned)((raw>>25)&1),(unsigned)((raw>>26)&1),(unsigned)(raw&255),
+        (unsigned)((raw>>8)&255),(unsigned)((raw>>16)&255),(unsigned)((raw>>27)&1),(unsigned)((raw>>28)&15),
+        (unsigned)((raw>>32)&255),(unsigned)(lim&65535),(unsigned)((lim>>16)&65535),(unsigned)((lim>>32)&65535),(unsigned)(lim>>48),
+        (unsigned)((res>>24)&255),(unsigned)(res&65535),(unsigned)((res>>16)&255),(unsigned)counts,(unsigned)(counts>>32),
+        (unsigned)(res>>32),(int32_t)bat,(int32_t)(bat>>32));
+    return SYSCTL_OUT(req,buf,strlen(buf)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1548_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1548_charger_stats,"A","Guarded watchdog and independent source eligibility; no limit writes");
+
 /* max77705_fg_s=S: the gauge's short line (only reads) */
 static void
 fg_short_say(void)
@@ -1152,6 +1264,10 @@ battery_thread(void *arg, __unused wait_result_t result)
 		(void)PE_parse_boot_argn("max77705_fg_s", &fg_s, sizeof(fg_s));
 		fg_ticks = fg_s >= 5 && fg_s <= 600 ? (fg_s + POLL_MS / 2000) / (POLL_MS / 1000) : 0;
 		(void)PE_parse_boot_argn("max77705_wdt", &chg_wdt, sizeof(chg_wdt));
+        if(hakios_p1548_requested() && board==&battery_boards[0]){
+            __atomic_store_n(&p1548_charger_enabled,1,__ATOMIC_RELEASE);
+            say("p1548-charger: guarded watchdog interval=20s input_limit=unchanged charge_limit=unchanged\n");
+        }
 		if (chg_wdt) {
 			say("max77705: wdt: the charger's watchdog kicked every %u s while it is on (max77705_wdt=1)\n",
 			    WDT_KICK_POLLS * (POLL_MS / 1000));
@@ -1165,6 +1281,7 @@ battery_thread(void *arg, __unused wait_result_t result)
 			chg_wdt_kick();
 		}
 		bool read_ok=battery_read(&b);
+        if(__atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE) && tick%4==0)p1548_charger_step(&b,read_ok);
         if(tick<24 || tick%6==0)p142_charger_shadow(&b,read_ok);
 		if (read_ok) {
 			failed = 0;

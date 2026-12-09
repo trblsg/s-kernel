@@ -282,11 +282,28 @@ void hakios_p1546_mark_ready(void){
     if(hakios_p1546_enabled() && !__atomic_exchange_n(&p1546_ready,1,__ATOMIC_ACQ_REL))
         printf("p1546-policy: startup_ramp_done first_present quiet=1\n");
 }
+/* The charger worker can run before the first TMU publication. Parse the
+ * same paired boot contract rather than depending on thermal enable order. */
+unsigned hakios_p1548_requested(void){
+    unsigned c=0,other=0,p=0,r=0,b=0,v=0;
+    return PE_parse_boot_argn("c48",&c,sizeof(c)) && c==1 &&
+       !PE_parse_boot_argn("c46",&other,sizeof(other)) &&
+       !PE_parse_boot_argn("c47",&other,sizeof(other)) &&
+       !PE_parse_boot_argn("w43",&other,sizeof(other)) &&
+       !PE_parse_boot_argn("i37",&other,sizeof(other)) &&
+       !PE_parse_boot_argn("max77705_wdt",&other,sizeof(other)) &&
+       PE_parse_boot_argn("p1279",&p,sizeof(p)) && p==1 &&
+       PE_parse_boot_argn("p1278",&r,sizeof(r)) && r==2 &&
+       PE_parse_boot_argn("p1277",&v,sizeof(v)) && v==1 &&
+       PE_parse_boot_argn("p122",&b,sizeof(b)) && b==1;
+}
 void hakios_p12714_enable(void){
-    unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0;
+    unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0,next=0;
     bool old=PE_parse_boot_argn("c46",&cool,sizeof(cool));
     bool efficiency=PE_parse_boot_argn("c47",&active,sizeof(active));
-    if((old!=efficiency) && ((old && cool==1) || (efficiency && active==1)) &&
+    bool next_present=PE_parse_boot_argn("c48",&next,sizeof(next));
+    bool next_ok=next_present && hakios_p1548_requested();
+    if(((!next_present && (old!=efficiency) && ((old && cool==1) || (efficiency && active==1))) || next_ok) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
        PE_parse_boot_argn("p1278",&repair,sizeof(repair)) && repair==2 &&
        PE_parse_boot_argn("p1277",&rev7,sizeof(rev7)) && rev7==1 &&
@@ -295,7 +312,7 @@ void hakios_p12714_enable(void){
        !(PE_parse_boot_argn("w43",&diag,sizeof(diag)) && diag!=0)){
         __atomic_store_n(&p1522_gl_stride,16,__ATOMIC_RELEASE);
         __atomic_store_n(&p1546_enabled,1,__ATOMIC_RELEASE);
-        if(efficiency)__atomic_store_n(&p1547_enabled,1,__ATOMIC_RELEASE);
+        if(efficiency || next_ok)__atomic_store_n(&p1547_enabled,1,__ATOMIC_RELEASE);
     }
     __atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);
 }
@@ -546,6 +563,10 @@ static int p1547_profile(__unused struct sysctl_oid *o,__unused void *a,__unused
     int v=(int)hakios_p1547_enabled();return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_profile,"I","Active efficiency profile");
+static int p1548_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;int v=1548;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1548_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1548_revision,"I","Rev15.2.28 Charger Lifecycle");
 static int p1547_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1547;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_revision,"I","Rev15.2.27 Active Efficiency");
 static int p1546_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1546;return SYSCTL_OUT(req,&v,sizeof(v));}

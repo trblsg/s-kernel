@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const c=r('drivers/power/max77705/hakios.max77705.c'),t=r('drivers/power/hakios.thermal_provider.c');
+const x=c.slice(c.indexOf('static void p1548_charger_step('),c.indexOf('static int p1548_charger_stats('));
+assert(x.length>1000);
+assert.equal((x.match(/charger_write\(/g)||[]).length,1);
+for(const k of ['charger_write(CHG_CNFG_06,kick)','c06&~CHG_WDTCLR_MASK','p1548_wdt_guard','p1548_hub_target','cc_now0!=cc0','dtls!=i.dtls01','p1548_latched=true','after00!=c00','(afterdtls&15)>4','limit_writes=0','read8(MUIC,0x0A','read8(MUIC,0x0B'])assert(x.includes(k),k);
+assert(!x.includes('usbsw_write(')&&!x.includes('charger_write(0xC0')&&!x.includes('charger_write(0xB9'));
+assert(c.includes('&& tick%4==0)p1548_charger_step(&b,read_ok)')&&c.includes('hakios_p1548_requested() && board==&battery_boards[0]'));
+assert(c.includes('if(v==2)return ENOTSUP;')&&c.includes('p1548_charger_stats,CTLTYPE_STRING|CTLFLAG_RD'));
+assert(t.includes('PE_parse_boot_argn("c48"')&&t.includes('!PE_parse_boot_argn("max77705_wdt"')&&t.includes('if(efficiency || next_ok)__atomic_store_n(&p1547_enabled,1'));
+assert(r('drivers/map').includes('bsd/dev/hakios.p1548_charge.h'));
+assert(r('drivers/usb/hakios.usb_acm.h').includes('0xc0, 50'));
+console.log('PASS P1548 guarded WDT only, separate Type-C source preview, preserved USB descriptor and P1547 profile');
