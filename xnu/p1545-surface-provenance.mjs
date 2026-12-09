@@ -14,7 +14,8 @@ edit('OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);',`OSDefineMetaClas
 extern "C" void hakios_p1273_identity(uint64_t *,uint64_t *,uint32_t *);
 static TUNABLE(uint32_t,p1545_surface_enabled,"w43",0);
 static TUNABLE(uint32_t,p1550_surface_enabled,"c50",0);
-static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1;}
+static TUNABLE(uint32_t,p1551_surface_enabled,"c51",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1;}
 struct p1545_surface_row {
     uint32_t id,pid,format,w,h,stride,seed,locks,device,refs,ports,consumer_pid,live,path,lookup,port_lookup;
     uint64_t gen,task,consumer_task,alloc,desc,map;

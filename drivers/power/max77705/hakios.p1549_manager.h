@@ -2,7 +2,8 @@
 #define HAKIOS_P1549_MANAGER_H
 #include "hakios.p1549_policy.h"
 /* Included once after MAX77705 bus and legacy watchdog functions.
- * Only the existing battery worker writes charger registers. The USB
+ * P1549 accounting is only for this manager; c51 input lease is accounted
+ * separately by p1551_input_stats. Only the battery worker writes. The USB
  * observer merely publishes BC transitions; it never writes charger. */
 static unsigned p1549_enabled;
 static struct p1549_state p1549_st;
@@ -16,6 +17,9 @@ struct p1549_snapshot {
     bool cc_valid;
     uint64_t epoch;
 };
+/* Single-worker last snapshot; the input manager does not repeat the
+ * entire I2C scan when merely evaluating an ineligible candidate. */
+static struct p1549_snapshot p1551_last_snapshot;
 static uint64_t p1549_epoch(uint8_t bc){
     uint64_t a=__atomic_load_n(&p1549_link_word,__ATOMIC_ACQUIRE);
     uint64_t at=__atomic_load_n(&p1549_link_at,__ATOMIC_ACQUIRE),ns=0,now=mach_absolute_time();
@@ -118,6 +122,7 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
     unsigned flags=(p1549_st.hot?1u:0u)|(p1549_st.cold?2u:0u)|(p1549_st.full?4u:0u)|
         (p1549_st.expired?8u:0u)|(p1549_st.terminal?16u:0u)|(p1549_st.io_fault?32u:0u)|
         (p1549_st.owned_off?64u:0u)|(p1549_st.reduced?128u:0u);
+    p1551_last_snapshot=x;
     const struct p142_charge_in *i=&x.i;
     uint64_t a=(uint64_t)p.guard|((uint64_t)p.action<<16)|((uint64_t)result<<24)|
         ((uint64_t)p.source<<32)|((uint64_t)flags<<40)|((uint64_t)(i->dtls01&15u)<<48)|
@@ -157,7 +162,7 @@ static int p1549_charger_stats(__unused struct sysctl_oid *o,__unused void *a0,_
     if(at && now>=at)absolutetime_to_nanoseconds(now-at,&ns);
     unsigned age=at && now>=at && ns/1000000u<0xffffffffu?(unsigned)(ns/1000000u):0xffffffffu;
     char buf[640];
-    snprintf(buf,sizeof(buf),"version=1 enabled=%u seq=%llu at=%llu age_ms=%u epoch=%llu valid=%u temp_valid=%u cc_valid=%u host=%u bc=%02x cc0=%02x cc1=%02x source=%u flags=%u state=%u guard=%u action=%u result=%u input_ma=%u charge_ma=%u rp_ma=%u cdp_preview=%u stable=%u session=%u writes=%u verified=%u errors=%u kicks=%u downs=%u offs=%u charging_s=%u current_ma=%d raise_writes=0 enable_writes=0 scope=bounded_down_only",
+    snprintf(buf,sizeof(buf),"version=1 enabled=%u seq=%llu at=%llu age_ms=%u epoch=%llu valid=%u temp_valid=%u cc_valid=%u host=%u bc=%02x cc0=%02x cc1=%02x source=%u flags=%u state=%u guard=%u action=%u result=%u input_ma=%u charge_ma=%u rp_ma=%u cdp_preview=%u stable=%u session=%u writes=%u verified=%u errors=%u kicks=%u downs=%u offs=%u charging_s=%u current_ma=%d raise_writes=0 enable_writes=0 scope=legacy_manager_only",
         __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE),(unsigned long long)seq,(unsigned long long)at,age,(unsigned long long)h,
         (unsigned)((a>>56)&1),(unsigned)((a>>57)&1),(unsigned)((a>>58)&1),(unsigned)((a>>59)&1),
         (unsigned)((f>>40)&255),(unsigned)((f>>48)&255),(unsigned)(f>>56),

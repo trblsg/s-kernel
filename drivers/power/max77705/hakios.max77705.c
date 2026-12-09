@@ -889,6 +889,7 @@ haptic_start(void)
 /* Rev14.2 shadow samples on the existing worker only. No new I2C
  * thread, MUIC opcodes, watchdog kick or current writes. */
 extern bool hakios_p127142_usb_host(void);
+extern uint64_t hakios_p1551_usb_identity(void);
 extern int hakios_display_requested_on(void);
 static uint32_t p142_chg_shadow;
 static struct p142_charge_state p142_chg_state;
@@ -1167,6 +1168,7 @@ static int p1548_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1548_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1548_charger_stats,"A","Guarded watchdog and independent source eligibility; no limit writes");
 
 #include "hakios.p1549_manager.h"
+#include "hakios.p1551_input.h"
 
 /* max77705_fg_s=S: the gauge's short line (only reads) */
 static void
@@ -1302,7 +1304,8 @@ battery_thread(void *arg, __unused wait_result_t result)
                 if(hakios_p1549_requested()){
                     p1549_st.integrated=hakios_p1550_requested()!=0;
                     __atomic_store_n(&p1549_enabled,1,__ATOMIC_RELEASE);
-                    say("p1549-charger: enabled pmic_rev=3 no_raise=1 no_enable=1 no_rearm=1\n");
+                    say("p1549-charger: enabled pmic_rev=3 no_raise=1 no_enable=1 no_rearm=1 scope=legacy_manager_only\n");
+                    if(hakios_p1551_requested())say("p1551-input: enabled qualified CDP lease, separate accounting\n");
                 }else{
                 __atomic_store_n(&p1548_charger_enabled,1,__ATOMIC_RELEASE);
                 say("p1548-charger: policy_rev=2 guarded watchdog interval=20s pmic_rev=3 input_limit=unchanged charge_limit=unchanged\n");
@@ -1317,13 +1320,16 @@ battery_thread(void *arg, __unused wait_result_t result)
 			say("max77705: fg: a short gauge line every %u s (max77705_fg_s)\n", fg_ticks * (POLL_MS / 1000));
 		}
 	}
+    const bool p1551_profile=hakios_p1551_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE);
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {
 			chg_wdt_kick();
 		}
 		bool read_ok=battery_read(&b);
+        if(p1551_profile){p1551_battery_at=read_ok?mach_absolute_time():0;p1551_monitor(&b,read_ok);}
         if(__atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE))p1549_manage(&b,read_ok);
         else if(__atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE) && tick%4==0)p1548_charger_step(&b,read_ok);
+        if(p1551_profile){p1551_monitor(&b,read_ok);p1551_try(&b,read_ok);}
         if(tick<24 || tick%6==0)p142_charger_shadow(&b,read_ok);
 		if (read_ok) {
 			failed = 0;
@@ -1346,7 +1352,14 @@ battery_thread(void *arg, __unused wait_result_t result)
 		} else if (++failed == 10) {
 			say("max77705: 10 reads in a row have failed (%x); still trying\n", bus.last_error);
 		}
-		delay_for_interval(POLL_MS, NSEC_PER_MSEC);
+        /* Only while the elevated lease is active. No extra observer
+         * thread and no added fast I2C polling at inherited limits. */
+        if(p1551_profile && p1551_active){
+            for(unsigned ms=0;ms<POLL_MS;ms+=250u){
+                delay_for_interval(250,NSEC_PER_MSEC);
+                p1551_monitor(&b,read_ok);
+            }
+        }else delay_for_interval(POLL_MS,NSEC_PER_MSEC);
 	}
 out:
 	if (steps < 5) {

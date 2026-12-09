@@ -37,6 +37,7 @@ unsigned hakios_p1547_enabled(void);
 unsigned hakios_p1548_requested(void);
 unsigned hakios_p1549_requested(void);
 unsigned hakios_p1550_requested(void);
+unsigned hakios_p1551_requested(void);
 unsigned hakios_p1550_enabled(void);
 unsigned hakios_p1546_ready(void);
 void hakios_p1546_mark_ready(void);

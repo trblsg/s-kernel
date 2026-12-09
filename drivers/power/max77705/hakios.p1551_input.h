@@ -1,0 +1,152 @@
+#ifndef HAKIOS_P1551_INPUT_H
+#define HAKIOS_P1551_INPUT_H
+/* Included after p1549_manager. Single battery worker is the sole writer.
+ * A coherent BC1.2 CDP + valid sink CC is required; legacy CC00/08 and
+ * CC71/08 remain WDT-only evidence, never permission to increase current.
+ * One bounded input-only lease. No change to charge, float, mode, USB
+ * descriptor, WDTEN or PD/AFC. Polling is NOT an atomic detach interlock. */
+static bool p1551_used,p1551_active,p1551_raised,p1551_rollback_attempted,p1551_rollback_verified,p1551_fault;
+static unsigned p1551_guard,p1551_stable,p1551_ma;
+static uint64_t p1551_candidate_epoch,p1551_candidate_usb,p1551_lease_usb,p1551_deadline_at,p1551_pub,p1551_last_monitor,p1551_battery_at,p1551_pub_at,p1551_seq;
+static uint8_t p1551_candidate_c0,p1551_candidate_c1,p1551_c12,p1551_mode,p1551_charge,p1551_float,p1551_protect;
+static void p1551_publish(void){
+    uint64_t v=(uint64_t)p1551_guard|((uint64_t)p1551_ma<<16)|((uint64_t)p1551_stable<<32)|
+        ((uint64_t)p1551_used<<40)|((uint64_t)p1551_active<<41)|((uint64_t)p1551_raised<<42)|
+        ((uint64_t)p1551_rollback_attempted<<43)|((uint64_t)p1551_rollback_verified<<44)|((uint64_t)p1551_fault<<45);
+    __atomic_fetch_add(&p1551_seq,1,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1551_pub,v,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&p1551_pub_at,mach_absolute_time(),__ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&p1551_seq,1,__ATOMIC_SEQ_CST);
+}
+static unsigned p1551_check(const struct p1549_snapshot *x,uint8_t c12,bool c12_ok){
+    unsigned why=p1551_source_guard(&x->i,x->cc_valid,x->cc0,x->cc1,x->epoch);
+    uint64_t now=mach_absolute_time(),ns=0;
+    if(p1551_battery_at && now>=p1551_battery_at)absolutetime_to_nanoseconds(now-p1551_battery_at,&ns);
+    if(!p1551_battery_at || now<p1551_battery_at || ns>6500000000ull)why|=1u;
+    /* CHGINSEL=1, WCINSEL=0. Do not change input selection. */
+    if(!c12_ok || (c12&0x60u)!=0x20u)why|=32u;
+    int hottest=hakios_thermal_max_mc();
+    if(!hakios_p152_ready() || hakios_p152_state()!=0 || hottest<1000 || hottest>=67000)why|=64u;
+    if(p1549_st.terminal || p1549_st.io_fault || p1549_st.expired || p1549_st.hot ||
+       p1549_st.cold || p1549_st.owned_off || !(x->i.c00&1u))why|=128u;
+    if(!p1549_last_kick || x->i.seconds<p1549_last_kick || x->i.seconds-p1549_last_kick>30u)why|=256u;
+    return why;
+}
+/* A downward containment action has a separate guard: it must not
+ * require the disappeared source or good AICL. Never restore a stale
+ * high setting; do not write in OTG/unlocked/unknown mode. */
+static bool p1551_limit_read(uint8_t *mode,uint8_t *protect,uint8_t *limit){
+    return read8(CHARGER,CHG_CNFG_00,mode)==0 &&
+        read8(CHARGER,CHG_CNFG_06,protect)==0 && read8(CHARGER,0xc0,limit)==0;
+}
+static void p1551_rollback(unsigned why){
+    if(p1551_rollback_attempted)return;
+    p1551_rollback_attempted=true;p1551_active=false;p1549_st.input_epoch=0;
+    p1551_guard=why;p1551_ma=0;
+    uint8_t m=0,p=0,c=0,m2=0,p2=0,c2=0;
+    bool ok=p1551_limit_read(&m,&p,&c) && p1551_limit_read(&m2,&p2,&c2) &&
+        m==m2 && (p&~3u)==(p2&~3u) && c==c2;
+    if(ok && p142_input_ma(c)<=475u){p1551_rollback_verified=true;p1551_ma=p142_input_ma(c);}
+    else if(ok && p1551_rollback_allowed(m,p,c)){
+        uint8_t want=(c&128u)|0x12u;
+        if(!charger_write(0xc0,want) && p1551_limit_read(&m2,&p2,&c2) &&
+           m2==m && (p2&~3u)==(p&~3u) && c2==want){
+            p1551_rollback_verified=true;p1551_ma=475;
+        }
+    }
+    if(!p1551_rollback_verified){p1551_fault=true;p1549_st.io_fault=true;}
+    say("p1551-input: rollback why=%u verified=%u fault=%u input_ma=%u\n",
+        why,p1551_rollback_verified,p1551_fault,p1551_ma);
+    p1551_publish();
+}
+/* Read adjacent status bytes together and compare against ordinary
+ * samples. Failed bulk read/mismatch cannot authorize a raise. */
+static bool p1551_cc_pair(const struct p1549_snapshot *x){
+    uint8_t cc[2]={0};
+    return locked_read(MUIC,0x0a,cc,2)==0 && x->cc_valid && cc[0]==x->cc0 && cc[1]==x->cc1;
+}
+static void p1551_monitor(const struct hakios_battery_state *b,bool battery_ok){
+    if(!p1551_active)return;
+    struct p1549_snapshot x=p1549_read(b,battery_ok);
+    uint8_t c12=0;bool c12_ok=read8(CHARGER,0xc3,&c12)==0;
+    unsigned why=p1551_check(&x,c12,c12_ok);
+    if(!p1551_cc_pair(&x) || p1549_epoch(x.i.bc)!=x.epoch)why|=4u;
+    if(hakios_p1551_usb_identity()!=p1551_lease_usb)why|=2u;
+    if(!p1551_lease_matches(&p1549_st,&x.i,x.cc_valid,x.cc0,x.cc1,x.epoch) ||
+       x.i.c00!=p1551_mode || x.i.c02!=p1551_charge || x.i.c04!=p1551_float ||
+       (x.i.c06&~3u)!=p1551_protect || c12!=p1551_c12)why|=512u;
+    uint64_t now=mach_absolute_time(),gap=0;
+    if(p1551_last_monitor && now>=p1551_last_monitor)absolutetime_to_nanoseconds(now-p1551_last_monitor,&gap);
+    if(!p1551_last_monitor || now<p1551_last_monitor || gap>750000000ull)why|=8192u;
+    if(now>=p1551_deadline_at)why|=1024u;
+    if(why)p1551_rollback(why);else{p1551_last_monitor=now;p1551_publish();}
+}
+static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
+    if(p1551_used || p1551_fault)return;
+    struct p1549_snapshot x=p1551_last_snapshot;
+    uint8_t c12=0;bool c12_ok=read8(CHARGER,0xc3,&c12)==0;
+    unsigned why=p1551_check(&x,c12,c12_ok);
+    if(!p1551_cc_pair(&x))why|=4u;
+    uint64_t usb=hakios_p1551_usb_identity();
+    if(!(usb&1u))why|=2u;
+    if(p142_input_ma(x.i.c09)!=500u)why|=16u;
+    p1551_ma=x.i.valid?p142_input_ma(x.i.c09):0;
+    if(why){p1551_stable=0;p1551_candidate_epoch=0;}
+    else if(x.epoch!=p1551_candidate_epoch || usb!=p1551_candidate_usb || x.cc0!=p1551_candidate_c0 || x.cc1!=p1551_candidate_c1){
+        p1551_candidate_epoch=x.epoch;p1551_candidate_usb=usb;p1551_candidate_c0=x.cc0;p1551_candidate_c1=x.cc1;p1551_stable=1;
+    }else if(p1551_stable<3u)p1551_stable++;
+    unsigned guard=why|(p1551_stable<3u?256u:0u);
+    if(guard!=p1551_guard || p1551_stable==3u)say("p1551-input: guard=%u stable=%u bc=%02x cc=%02x/%02x cnfg12=%02x input_ma=%u\n",guard,p1551_stable,x.i.bc,x.cc0,x.cc1,c12,p1551_ma);
+    p1551_guard=guard;p1551_publish();
+    if(why || p1551_stable<3u)return;
+    uint64_t at=mach_absolute_time();
+    struct p1549_snapshot before=p1549_read(b,battery_ok);
+    uint8_t before12=0;bool before12_ok=read8(CHARGER,0xc3,&before12)==0;
+    uint64_t elapsed=0;absolutetime_to_nanoseconds(mach_absolute_time()-at,&elapsed);
+    if(elapsed>500000000ull || !p1549_same(&x,&before) ||
+       p1551_check(&before,before12,before12_ok) || !p1551_cc_pair(&before) || before12!=c12 ||
+       p1549_epoch(before.i.bc)!=before.epoch || hakios_p1551_usb_identity()!=usb || p142_input_ma(before.i.c09)!=500u){
+        p1551_stable=0;p1551_candidate_epoch=0;p1551_guard=512u;p1551_publish();return;
+    }
+    p1551_used=true;p1551_ma=0;p1551_publish();
+    uint8_t want=(before.i.c09&128u)|0x23u;
+    /* At most one increase. If ACK/readback is ambiguous, do not retry
+     * the raise. Attempt conservative downward containment exactly once. */
+    if(charger_write(0xc0,want)){
+        p1551_fault=true;p1549_st.io_fault=true;p1551_rollback(2048u);return;
+    }
+    struct p1549_snapshot after=p1549_read(b,battery_ok);
+    uint8_t after12=0;bool after12_ok=read8(CHARGER,0xc3,&after12)==0;
+    struct p1549_snapshot expected=before;expected.i.c09=want;
+    /* Exact pre/post comparison includes actual CC and all config bytes. */
+    if(!p1549_same(&expected,&after) || p1551_check(&after,after12,after12_ok) || !p1551_cc_pair(&after) ||
+       after12!=before12 || p1549_epoch(after.i.bc)!=after.epoch || hakios_p1551_usb_identity()!=usb){
+        p1551_fault=true;p1549_st.io_fault=true;p1551_rollback(4096u);return;
+    }
+    p1549_st.input_epoch=after.epoch;p1549_st.input_cc0=after.cc0;p1549_st.input_cc1=after.cc1;p1551_lease_usb=usb;
+    p1551_c12=after12;p1551_mode=after.i.c00;p1551_charge=after.i.c02;p1551_float=after.i.c04;
+    p1551_protect=after.i.c06&~3u;
+    uint64_t duration=0;nanoseconds_to_absolutetime(600000000000ull,&duration);
+    p1551_last_monitor=mach_absolute_time();p1551_deadline_at=p1551_last_monitor+duration;
+    p1551_active=true;p1551_raised=true;p1551_ma=900;p1551_guard=0;p1551_publish();
+    say("p1551-input: verified input=900 charge=%u epoch=%llu cc=%02x/%02x lease_s=600\n",
+        (after.i.c02&63u)*50u,(unsigned long long)after.epoch,after.cc0,after.cc1);
+}
+static int p1551_input_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t seq=__atomic_load_n(&p1551_seq,__ATOMIC_SEQ_CST);
+    if(seq&1u)return EBUSY;
+    uint64_t v=__atomic_load_n(&p1551_pub,__ATOMIC_SEQ_CST),at=__atomic_load_n(&p1551_pub_at,__ATOMIC_SEQ_CST);
+    if(seq!=__atomic_load_n(&p1551_seq,__ATOMIC_SEQ_CST))return EBUSY;
+    uint64_t now=mach_absolute_time(),ns=0;
+    if(at && now>=at)absolutetime_to_nanoseconds(now-at,&ns);
+    unsigned age=at && now>=at && ns/1000000u<0xffffffffu?(unsigned)(ns/1000000u):0xffffffffu;
+    char out[320];snprintf(out,sizeof(out),"version=1 enabled=%u age_ms=%u guard=%u input_ma=%u stable=%u attempted=%u active=%u raised=%u rollback_attempted=%u rollback_verified=%u fault=%u scope=qualified_cdp_lease",
+        hakios_p1551_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE),
+        age,(unsigned)(v&65535u),(unsigned)((v>>16)&65535u),(unsigned)((v>>32)&255u),
+        (unsigned)((v>>40)&1u),(unsigned)((v>>41)&1u),(unsigned)((v>>42)&1u),
+        (unsigned)((v>>43)&1u),(unsigned)((v>>44)&1u),(unsigned)((v>>45)&1u));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1551_input_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1551_input_stats,"A","Qualified CDP bounded input-only lease");
+#endif

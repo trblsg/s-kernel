@@ -415,7 +415,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on;
 static unsigned p1543_context_serial;
 static uint64_t p11_shadow_used;
 static unsigned p11_sampling_retired;
@@ -1440,7 +1440,7 @@ surface_changed(struct eagl *e, struct image *image)
 			sum=s9_ioshash4_reference(base,size);
 			e->p0_scalar++;
 		} else {
-            unrolled=p1550_render_on && size>=256;
+            unrolled=p1550_render_on && !p1551_render_on && size>=256;
             if(unrolled){
                 sum=s9_ioshash4_unroll(base,size);e->p1550_unrolled++;e->p1550_unrolled_bytes+=size;
             }else sum=s9_ioshash4_fast(base,size);
@@ -6246,9 +6246,11 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1550_render_on=p1279_gl_on && s9_has_boot_flag(arguments,"c50=1") &&
+        p1551_render_on=s9_has_boot_flag(arguments,"c51=1");
+        p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;
         if(p1550_render_on)say("p1550-render: enabled=1 full_digest=1 no_new_sampling=1\n");
+        if(p1550_render_on && p1551_render_on)say("p1551-render: exact original hash loop restored; duplicate query avoidance retained\n");
         if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");
 		if(p122_enabled){
 			/* Diagnostic mode0 is light regardless of old glstage/glcost.

@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const h=r('drivers/power/max77705/hakios.p1549_policy.h'),m=r('drivers/power/max77705/hakios.p1551_input.h'),c=r('drivers/power/max77705/hakios.max77705.c'),t=r('drivers/power/hakios.thermal_provider.c');
+for(const k of ['i->bc!=0x82','!p1548_rp_ma(c0,c1)','p1551_source_guard','p1551_lease_matches','p1551_rollback_allowed','p142_input_ma(i->c09)==900u','s->input_epoch==epoch','cap=900u','p1548_wdt_guard'])assert(h.includes(k),k);
+assert.equal((m.match(/charger_write\(/g)||[]).length,2);
+for(const k of ['p1551_used=true','p1551_stable<3u','p1551_cc_pair','locked_read(MUIC,0x0a,cc,2)','(c12&0x60u)!=0x20u','p1549_same(&x,&before)','p1549_same(&expected,&after)','p1551_check(&before','p1551_check(&after','0x23u','0x12u','p1551_rollback_allowed(m,p,c)','p1551_rollback_attempted','p1551_fault=true','p1549_st.input_epoch=0','600000000000ull','gap>750000000ull','ns>6500000000ull','p1551_input_stats','p1551_battery_at'])assert(m.includes(k),k);
+assert(c.includes('p1551_monitor(&b,read_ok)')&&c.includes('delay_for_interval(250,NSEC_PER_MSEC)')&&c.includes('p1551_try(&b,read_ok)'));
+assert(t.includes('PE_parse_boot_argn("c51"')&&t.includes('!old && !now && !integrated && source && f==1')&&t.includes('p1551_revision'));
+assert(r('drivers/map').includes('bsd/dev/hakios.p1551_input.h'));
+assert(r('drivers/usb/hakios.dwc3.c').includes('hakios_p1551_usb_identity')&&m.includes('hakios_p1551_usb_identity()!=p1551_lease_usb'));
+assert(r('userland/src/eagl.c').includes('p1550_render_on && !p1551_render_on && size>=256'));
+assert(r('xnu/p1545-surface-provenance.mjs').includes('p1551_surface_enabled,"c51",0'));
+console.log('PASS P1551 bounded real input transaction, separate qualification/rollback and inherited efficiency');
