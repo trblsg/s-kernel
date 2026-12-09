@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const f=r('drivers/power/exynos/hakios.p1533_floor.h'),g=r('drivers/gpu/mali/hakios.mali_lab.h'),m=r('drivers/gpu/mali/hakios.mali.c'),d=r('drivers/display/dpu/hakios.exynos_dpu.c'),disp=r('drivers/soc/exynos/hakios.p127545_disp.h'),w=r('drivers/wifi/hakios.apple80211.c');
-for(const k of ['p1542_floor_delay_ms=automatic?(p1544_floor_quiet?500u:100u+200u*','now-flush<p1274_ticks_ms(p1542_floor_delay_ms)','if(s==5 && !stop','p1542_auto_close=close','if(s==5 && !p1534_retry_ok(1,s))live|=256u','p1542-floor-abort:','scope=auto_bounded_949'])assert(f.includes(k),k);
+for(const k of ['p1542_floor_delay_ms=automatic?(p1545_floor_profile?100u:(p1544_floor_quiet?500u:100u+200u*','now-flush<p1274_ticks_ms(p1542_floor_delay_ms)','if(s==5 && !stop','p1542_auto_close=close','if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s))live|=256u','p1542-floor-abort:','scope=auto_bounded_949'])assert(f.includes(k),k);
 assert(f.includes('now-at<=p1274_ticks_ms(750)'));
 assert(disp.includes('if(v==200005 || v==200020 || v==200060 || v==134005 || v==134020 || v==134060)return EPERM;'));
 assert(disp.includes('if(v==200000 || v==134000)return EPERM;'));

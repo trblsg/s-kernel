@@ -103,7 +103,7 @@ extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
 /* Explicit diagnostic only. Ordinary requested OFF is not a panel-park
  * witness. The TMU writer owns the edge and retained generation. */
-static unsigned p1543_wake_state,p1543_wake_park,p1543_wake_gen;
+static unsigned p1543_wake_state,p1543_wake_park,p1543_wake_gen,p1545_static_window;
 static uint64_t p1543_wake_deadline,p1543_wake_start,p1543_wake_until;
 unsigned hakios_p1543_wake_active(void);
 unsigned hakios_p1543_wake_active(void){
@@ -129,7 +129,7 @@ static int p1543_wake_arm(__unused struct sysctl_oid *o,__unused void *a,__unuse
     unsigned state=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE);
     int v=state>=1 && state<=3?1:0;
     int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);if(e || !req->newptr)return e;
-    if(v!=1)return EINVAL;
+    if(v!=1 && v!=2)return EINVAL;
     unsigned gfx=0;if(!PE_parse_boot_argn("w43",&gfx,sizeof(gfx)) || gfx!=1)return EPERM;
     if((state!=0 && state!=4 && state!=5) || hakios_display_requested_on()!=1)return EBUSY;
     unsigned expected=state;
@@ -140,6 +140,7 @@ static int p1543_wake_arm(__unused struct sysctl_oid *o,__unused void *a,__unuse
     __atomic_store_n(&p1543_wake_park,0,__ATOMIC_RELAXED);
     __atomic_store_n(&p1543_wake_start,0,__ATOMIC_RELAXED);
     __atomic_store_n(&p1543_wake_until,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1545_static_window,(unsigned)(v==2),__ATOMIC_RELAXED);
     __atomic_store_n(&p1543_wake_state,1,__ATOMIC_RELEASE);
     return 0;
 }
@@ -147,9 +148,9 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1543_wake_arm,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_
 static int p1543_wake_window(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned state=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE);
-    char out[256];snprintf(out,sizeof(out),"version=1 state=%u gen=%u park=%u start=%llu until=%llu scope=requested_on_sample",
+    char out[256];snprintf(out,sizeof(out),"version=1 state=%u gen=%u park=%u start=%llu until=%llu scope=requested_on_sample static=%u",
         state,__atomic_load_n(&p1543_wake_gen,__ATOMIC_ACQUIRE),__atomic_load_n(&p1543_wake_park,__ATOMIC_ACQUIRE),
-        (unsigned long long)__atomic_load_n(&p1543_wake_start,__ATOMIC_ACQUIRE),(unsigned long long)__atomic_load_n(&p1543_wake_until,__ATOMIC_ACQUIRE));
+        (unsigned long long)__atomic_load_n(&p1543_wake_start,__ATOMIC_ACQUIRE),(unsigned long long)__atomic_load_n(&p1543_wake_until,__ATOMIC_ACQUIRE),__atomic_load_n(&p1545_static_window,__ATOMIC_RELAXED));
     if(state!=__atomic_load_n(&p1543_wake_state,__ATOMIC_ACQUIRE))return EBUSY;
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
@@ -199,7 +200,8 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         short_state=5;
     }
     if(short_state==1 && requested==0){
-        __atomic_store_n(&p1543_wake_state,2,__ATOMIC_RELEASE);short_state=2;
+        short_state=__atomic_load_n(&p1545_static_window,__ATOMIC_RELAXED)?5:2;
+        __atomic_store_n(&p1543_wake_state,short_state,__ATOMIC_RELEASE);
     }
     if(short_state==2 && park)__atomic_store_n(&p1543_wake_park,1,__ATOMIC_RELEASE);
     if(short_state==3){
@@ -209,7 +211,8 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
     }
     if(park || (short_state==2 && requested==0)){p1521_wake_last_off=1;__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
     if(hakios_display_requested_on()!=1){__atomic_store_n(&p1522_gpu_window,0,__ATOMIC_RELEASE);__atomic_store_n(&hakios_p1523_cpu_gen,0,__ATOMIC_RELEASE);return;}
-    if(p1521_wake_last_off){
+    bool static_start=short_state==1 && __atomic_load_n(&p1545_static_window,__ATOMIC_RELAXED) && requested==1;
+    if(p1521_wake_last_off || static_start){
         p1521_wake_last_off=0;
         __atomic_store_n(&p1521_wake_n,0,__ATOMIC_RELEASE);
         __atomic_fetch_add(&p1521_wake_gen,1,__ATOMIC_ACQ_REL);
@@ -222,7 +225,7 @@ static void p1521_trace_heat(uint64_t ms,int big,int lit,int gpu,unsigned valid,
         __atomic_store_n(&hakios_p1523_cpu_start,start,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1523_cpu_until,start+span,__ATOMIC_RELEASE);
         __atomic_store_n(&hakios_p1523_cpu_gen,__atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED),__ATOMIC_RELEASE);
-        if(short_state==2){
+        if(short_state==2 || static_start){
             __atomic_store_n(&p1543_wake_gen,__atomic_load_n(&p1521_wake_gen,__ATOMIC_RELAXED),__ATOMIC_RELAXED);
             __atomic_store_n(&p1543_wake_start,start,__ATOMIC_RELAXED);
             __atomic_store_n(&p1543_wake_until,start+span,__ATOMIC_RELAXED);
@@ -492,6 +495,8 @@ static int p1541_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_revision,"I","Rev15.2.21 guarded autonomous awake floor and stock DISP isolation");
 static int p1542_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1542;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1542_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1542_revision,"I","Rev15.2.22 bounded runtime GPU and floor retry with stock-only DISP");
+static int p1545_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1545;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1545_revision,"I","Rev15.2.25 producer lifecycle and idle observation");
 static int p1544_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1544;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1544_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1544_revision,"I","Rev15.2.24 retained wake and exact freshness");
 static int p1543_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1543;return SYSCTL_OUT(req,&v,sizeof(v));}

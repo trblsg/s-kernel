@@ -3906,6 +3906,14 @@ static int p1522_gpu_wake_stats(__unused struct sysctl_oid *o,__unused void *a,_
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1522_gpu_wake_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1522_gpu_wake_stats,"A","Wake window queued chains owner:submitterPID:fragment:other");
 /* Exact comparison only, bounded diagnostic. No unchecked mode2 authority. */
+extern void hakios_p1545_surface_page(unsigned page,char *out,size_t size);
+static int p1545_provenance(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>15)return EINVAL;
+    char out[640];hakios_p1545_surface_page((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1545_PROV(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_provenance##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1545_provenance,"A","Bounded wrapped surface lifecycle")
+P1545_PROV(0);P1545_PROV(1);P1545_PROV(2);P1545_PROV(3);P1545_PROV(4);P1545_PROV(5);P1545_PROV(6);P1545_PROV(7);
+P1545_PROV(8);P1545_PROV(9);P1545_PROV(10);P1545_PROV(11);P1545_PROV(12);P1545_PROV(13);P1545_PROV(14);P1545_PROV(15);
 static uint64_t p1544_hash_until;
 static bool p1544_hash_live(void){
     uint64_t until=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE);

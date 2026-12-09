@@ -1672,8 +1672,20 @@ target_to_surface(struct eagl *e, struct image *image)
         e->p1543.extra[image->mirror?W_TARGET_MIRROR:image->shared?W_TARGET_DIRECT:W_TARGET_COPY]++;
         if(image->invert)e->p1543.extra[W_TARGET_INVERT]++;
     }
-	if (image->mirror != 0) {
-		GLint read = 0, draw = 0;
+    if (image->mirror != 0) {
+        bool observed=e->p1543.frame_live;
+        uint64_t mirror_at=observed?now_us():0;
+        if(observed){
+            unsigned why=!share_surfaces?P9_SHARE_DISABLED:image->invert?P9_INVERT:image->alpha_first?P9_ALPHA:
+                image->format!=GL_BGRA||image->type!=GL_UNSIGNED_BYTE?P9_FORMAT:image->plane!=0?P9_PLANE:
+                (size_t)image->width!=IOSurfaceGetWidth(surface)||(size_t)image->height!=IOSurfaceGetHeight(surface)?P9_DIMENSIONS:0;
+            e->p1543.extra[why==0?W_DIRECT_GEOM_OK:why==P9_INVERT?W_DIRECT_INVERT:W_DIRECT_OTHER]++;
+            e->p1543.extra[W_MIRROR_BYTES]+=(uint64_t)image->width*image->height*4u;
+            if(!e->p1543.sum[W_TARGET_MIRROR] && e->p1543.extra[W_TARGET_MIRROR]==1)
+                say("p1545-target: gen=%u pid=%d ctx=%p instance=%u id=%u w=%d h=%d stride=%zu invert=%u reason=%u mirror=1 scope=geometry_not_direct_fbo_proof\n",
+                    e->p1543.gen,getpid(),(void*)e,e->p1543.instance,IOSurfaceGetID(surface),image->width,image->height,row,(unsigned)image->invert,why);
+        }
+        GLint read = 0, draw = 0;
 
 		/* the frame into the surface's memory, by the GPU (blit_targets); upside down if it is drawn so */
 		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
@@ -1688,17 +1700,23 @@ target_to_surface(struct eagl *e, struct image *image)
 		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->texture, 0);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
 		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->mirror, 0);
-	        if(p1279_gl_on)e->p1279.blit_n++;
+        if(observed && !e->p1543.sum[W_FBO_PROBE] && !e->p1543.extra[W_FBO_PROBE]){
+            GLenum a=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER),z=glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+            e->p1543.extra[W_FBO_PROBE]++;if(a!=GL_FRAMEBUFFER_COMPLETE || z!=GL_FRAMEBUFFER_COMPLETE)e->p1543.extra[W_FBO_BAD]++;
+            say("p1545-fbo: gen=%u pid=%d ctx=%p instance=%u read=%x draw=%x scope=existing_mirror_only\n",e->p1543.gen,getpid(),(void*)e,e->p1543.instance,a,z);
+        }
+        if(p1279_gl_on)e->p1279.blit_n++;
 		glBlitFramebuffer(0, 0, image->width, image->height, 0, image->invert ? image->height : 0, image->width,
 		    image->invert ? 0 : image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
-		if (IOSurfaceLock(surface, 0, NULL) == 0) {
-			IOSurfaceUnlock(surface, 0, NULL);
-		}
-		return;
-	}
-	if (image->shared) {
+        if (IOSurfaceLock(surface, 0, NULL) == 0) {
+            IOSurfaceUnlock(surface, 0, NULL);
+        }
+        if(observed)e->p1543.extra[W_MIRROR_US]+=now_us()-mirror_at;
+        return;
+    }
+    if (image->shared) {
 		/* whoever looks at the surface's seed is to see that it has changed */
 		if (IOSurfaceLock(surface, 0, NULL) == 0) {
 			IOSurfaceUnlock(surface, 0, NULL);
@@ -2098,11 +2116,13 @@ static void p1544_gl_report(const struct s9_p1543_wake *w,uintptr_t label,unsign
     say("p1543-gl-wake: gen=%u pid=%d ctx=%p instance=%u first=%llu last=%llu start=%llu until=%llu final=%u partial=%u frames=%llu blit=%llu finish=%llu fence=%llu flush=%llu upload_n=%llu upload_bytes=%llu hash_bytes=%llu hash_us=%llu readback_n=%llu readback_bytes=%llu direct=%llu mirror=%llu copied=%llu invert=%llu blur=%llu retained=%u scope=completed_frames\n",
         w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->first,(unsigned long long)w->last,(unsigned long long)w->start,(unsigned long long)w->until,final,w->partial,
         W64(W_FRAMES),W64(W_BLIT),W64(W_FINISH),W64(W_FENCE),W64(W_FLUSH),W64(W_UPLOAD_N),W64(W_UPLOAD_BYTES),W64(W_HASH_BYTES),W64(W_HASH_US),W64(W_READBACK_N),W64(W_READBACK_BYTES),W64(W_TARGET_DIRECT),W64(W_TARGET_MIRROR),W64(W_TARGET_COPY),W64(W_TARGET_INVERT),W64(W_BLUR),retained);
-    say("p1543-gl-cost: gen=%u pid=%d ctx=%p instance=%u last=%llu stage_n=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu cpu_samples=%llu cpu_us=%llu paired_wall_us=%llu g2_attempt=%llu g2_candidate=%llu g2_skip=%llu g2_exec=%llu g2_fault=%u share_ok=%llu share_invert=%llu share_backend=%llu mirror_ok=%llu scope=nested_sampled_not_GPU_time\n",
+    say("p1543-gl-cost: gen=%u pid=%d ctx=%p instance=%u last=%llu stage_n=%llu draw_us=%llu pre_sync_us=%llu sync_us=%llu copy_us=%llu cpu_samples=%llu cpu_us=%llu paired_wall_us=%llu g2_attempt=%llu g2_candidate=%llu g2_skip=%llu g2_exec=%llu g2_fault=%u share_ok=%llu share_invert=%llu share_backend=%llu mirror_ok=%llu retained=%u scope=nested_sampled_not_GPU_time\n",
         w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,W64(W_STAGE_N),W64(W_DRAW),W64(W_PRESENT),W64(W_SYNC),W64(W_COPY),W64(W_CPU_N),W64(W_CPU_US),W64(W_PAIRED_WALL),
-        W64(W_G2_ATTEMPTS),W64(W_G2_CANDIDATES),W64(W_G2_SKIP),W64(W_G2_EXEC),fault,W64(W_SHARE_OK),W64(W_INVERT),W64(W_SHARE_BACKEND),W64(W_MIRROR_OK));
-    say("p1544-gl-freshness: gen=%u pid=%d ctx=%p instance=%u last=%llu mode=%u stride=%u same=%llu dirty=%llu same_bytes=%llu same_us=%llu compares=%llu compare_bytes=%llu compare_us=%llu equal=%llu snapshot_bytes=%llu snapshot_us=%llu audit_dirty=%llu g2_invalid=%llu g2_different=%llu g2_client_same=%llu g2_unit_mismatch=%llu mode0_frames=%llu mode1_frames=%llu mode2_frames=%llu scope=completed_frame_deltas\n",
-        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,mode,stride,W64(W_SAME_SEED),W64(W_DIRTY_SEED),W64(W_SAME_BYTES),W64(W_SAME_US),W64(W_COMPARE_N),W64(W_COMPARE_BYTES),W64(W_COMPARE_US),W64(W_EQUAL),W64(W_SNAPSHOT_BYTES),W64(W_SNAPSHOT_US),W64(W_AUDIT_DIRTY),W64(W_G2_INVALID),W64(W_G2_DIFFERENT),W64(W_G2_CLIENT_SAME),W64(W_G2_UNIT_MISMATCH),W64(W_MODE0),W64(W_MODE1),W64(W_MODE2));
+        W64(W_G2_ATTEMPTS),W64(W_G2_CANDIDATES),W64(W_G2_SKIP),W64(W_G2_EXEC),fault,W64(W_SHARE_OK),W64(W_INVERT),W64(W_SHARE_BACKEND),W64(W_MIRROR_OK),retained);
+    say("p1544-gl-freshness: gen=%u pid=%d ctx=%p instance=%u last=%llu mode=%u stride=%u same=%llu dirty=%llu same_bytes=%llu same_us=%llu compares=%llu compare_bytes=%llu compare_us=%llu equal=%llu snapshot_bytes=%llu snapshot_us=%llu audit_dirty=%llu g2_invalid=%llu g2_different=%llu g2_client_same=%llu g2_unit_mismatch=%llu mode0_frames=%llu mode1_frames=%llu mode2_frames=%llu retained=%u scope=completed_frame_deltas\n",
+        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,mode,stride,W64(W_SAME_SEED),W64(W_DIRTY_SEED),W64(W_SAME_BYTES),W64(W_SAME_US),W64(W_COMPARE_N),W64(W_COMPARE_BYTES),W64(W_COMPARE_US),W64(W_EQUAL),W64(W_SNAPSHOT_BYTES),W64(W_SNAPSHOT_US),W64(W_AUDIT_DIRTY),W64(W_G2_INVALID),W64(W_G2_DIFFERENT),W64(W_G2_CLIENT_SAME),W64(W_G2_UNIT_MISMATCH),W64(W_MODE0),W64(W_MODE1),W64(W_MODE2),retained);
+    if(final)say("p1545-gl-target: gen=%u pid=%d ctx=%p instance=%u last=%llu mirror_us=%llu mirror_bytes=%llu geom_ok=%llu invert=%llu other=%llu fbo_probe=%llu fbo_bad=%llu retained=%u scope=cpu_wall_mirror_not_gpu_execution\n",
+        w->gen,getpid(),(void*)label,w->instance,(unsigned long long)w->last,W64(W_MIRROR_US),W64(W_MIRROR_BYTES),W64(W_DIRECT_GEOM_OK),W64(W_DIRECT_INVERT),W64(W_DIRECT_OTHER),W64(W_FBO_PROBE),W64(W_FBO_BAD),retained);
     if(final)for(unsigned i=0;i<P1544_SURFACES && w->surfaces[i].id;i++){
         const struct s9_p1544_surface *r=&w->surfaces[i];
         say("p1544-gl-surface: gen=%u pid=%d ctx=%p instance=%u last=%llu id=%u tex=%u status=%x span=%llu hash_n=%llu hash_bytes=%llu hash_us=%llu same=%llu dirty=%llu compares=%llu compare_bytes=%llu compare_us=%llu equal=%llu snapshot_bytes=%llu snapshot_us=%llu dropped=%llu scope=large_backend_reject_completed_frames\n",

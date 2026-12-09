@@ -56,6 +56,8 @@ int main(int argc,char **argv){
             coord_errno=rc==0?0:errno;coord=rc==0?1u:2u;
         }
         hint_end=mach_absolute_time();
+        /* Observe the already due flush only; a refusal never delays sync. */
+        int fresh_ticket=(!terminating && every==5 && !requested && display==1)?getint("kern.hakios.p1545_flush_ticket",0):0;
         uint64_t tick0=mach_absolute_time();
         sync();
         int fd=open("/private/var",O_RDONLY);
@@ -70,6 +72,10 @@ int main(int argc,char **argv){
         /* Only after the original successful flush AND log/dispatch work.
          * Do not defer the next flush, add timers, or wait for the governor. */
         if(!terminating && every==5 && !requested && display==1 && ok && (!p1530_active_ticket || p1530_active_ticket%8==5)){
+            if(fresh_ticket>0){
+                struct {uint64_t ticket,begin,end;} witness={(uint64_t)fresh_ticket,tick0,tick1};
+                (void)sysctlbyname("kern.hakios.p1545_flush_witness",NULL,NULL,&witness,sizeof(witness));
+            }
             int ticket=getint("kern.hakios.p1534_flush_pending",0);
             if(ticket>0)(void)p1530_send("kern.hakios.p1534_flush_done",ticket);
         }

@@ -47,6 +47,7 @@ fork_checkout() {
 			node "$HERE/p1529-apfs-qual.mjs" . || return 1
 			node "$HERE/p1534-apfs-lease.mjs" . || return 1
 			node "$HERE/p15371-apfs-roots.mjs" . || return 1
+			node "$HERE/p1545-surface-provenance.mjs" iokit/Kernel/MiniIOSurface.cpp || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

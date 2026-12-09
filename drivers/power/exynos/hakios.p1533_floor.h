@@ -6,7 +6,12 @@
 #ifndef HAKIOS_P1533_FLOOR_H
 #define HAKIOS_P1533_FLOOR_H
 static uint32_t p1533_mode,p1533_seq,p1533_reason,p1533_pass949,p1533_used;
-static unsigned p1543_floor_extended,p1544_floor_quiet;
+static unsigned p1543_floor_extended,p1544_floor_quiet,p1545_floor_profile;
+static unsigned p1545_witnesses,p1545_noentries,p1545_admit_mask,p1545_admit_last,p1545_checks,p1545_expired;
+static uint64_t p1545_last_check,p1545_max_gap,p1545_max_flush_age,p1545_last_io_age,p1545_last_witness;
+static unsigned p1545_noentry_mhz,p1545_pre_seq,p1545_pre_checks,p1545_pre_mask,p1545_witness_rejects;
+static uint64_t p1545_pre_at;
+
 static unsigned p1542_floor_delay_ms; /* governor-owned; only autonomous tickets */
 static uint32_t p1533_samples,p1533_stock_mhz,p1533_low_mhz,p1533_restore_mhz,p1533_restore_khz;
 static uint64_t p1533_queue_until,p1533_begin,p1533_until,p1533_restore_until,p1533_sample_at,p1533_low_ticks;
@@ -31,6 +36,24 @@ static void p1540_rate_ack_observe(uint64_t now,uint32_t khz){
 static bool p1534_flush_fresh(uint64_t now){
     uint64_t at=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
     return at && now>=at && now-at<=p1274_ticks_ms(750);
+}
+/* No entry is not a restore. Never reuse a ticket that entered a low
+ * phase or has an uncertain transport, cancellation or I/O crossing. */
+static bool p1545_no_entry(unsigned mode,unsigned state){
+    return p1545_floor_profile && mode==1 && state==5 && p1533_mode==1 &&
+        (p1533_reason&256u) && !(p1533_reason&~319u) &&
+        !p1533_begin && !p1533_stock_mhz && !p1533_low_mhz && !p1533_restore_mhz &&
+        !p1533_restore_khz && !p1533_samples && !p1534_low_begin && !p1534_low_total && !p1534_restore_at &&
+        !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && !p1534_io_error;
+}
+static bool p1545_retry_noentry(unsigned mode,unsigned state){
+    if(!p1537_is_active() || !p1545_no_entry(mode,state) || p1534_attempts[mode]>=p1537_attempt_limit(mode) ||
+       clusters[0].cur!=1053000u || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) || !hakios_p124_ufs_safe())return false;
+    return true;
 }
 static bool p1534_retry_ok(unsigned mode,unsigned state){
     return mode>=1 && mode<=2 && state==5 && p1533_mode==mode &&
@@ -107,15 +130,41 @@ static void p1533_tick(uint64_t now){
         if(__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) || now>=p1533_queue_until){
             p1533_reason=__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE)?64u:(why|256u);
             if(__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE)){p1533_reason|=2048;__atomic_store_n(&p1533_phase,6,__ATOMIC_RELEASE);return;}
+            if(p1545_floor_profile && p1537_is_active()){
+                p1545_noentry_mhz=0;
+                if(!__atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) && clusters[0].cur==1053000u){
+                    uint32_t stock=measure_mhz(&clusters[0]);if(p1273_rate_matches(stock,1053000u))p1545_noentry_mhz=stock;
+                }
+            }
             /* Never entered ACTIVE: no changed floor to restore. */
             __atomic_store_n(&p1533_phase,5,__ATOMIC_RELEASE);return;
         }
         uint64_t last=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE);
-        if(why || !p1534_flush_fresh(now) || (last && (now<last || now-last<p1274_ticks_ms((p1544_floor_quiet && p1542_floor_delay_ms==500u)?300:100))) || clusters[0].cur!=1053000u)return;
+        if(p1545_floor_profile && p1537_is_active()){
+            uint64_t flush=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
+            unsigned mask=why;
+            if(!flush || now<flush)mask|=512u;
+            else if(now-flush>p1274_ticks_ms(750)){mask|=1024u;p1545_expired=1;}
+            else if(now-flush<p1274_ticks_ms(p1542_floor_delay_ms))mask|=4096u;
+            if(last && (now<last || now-last<p1274_ticks_ms(300)))mask|=8192u;
+            if(clusters[0].cur!=1053000u)mask|=16384u;
+            if(p1545_last_check && now>=p1545_last_check && now-p1545_last_check>p1545_max_gap)p1545_max_gap=now-p1545_last_check;
+            p1545_last_check=now;p1545_checks++;p1545_admit_mask|=mask;p1545_admit_last=mask;
+            if(flush && now>=flush && now-flush>p1545_max_flush_age)p1545_max_flush_age=now-flush;
+            p1545_last_io_age=last && now>=last?now-last:0;
+        }
+        if(why || !p1534_flush_fresh(now) || (last && (now<last || now-last<p1274_ticks_ms(((p1545_floor_profile && p1537_is_active()) || (p1544_floor_quiet && p1542_floor_delay_ms==500u))?300:100))) || clusters[0].cur!=1053000u)return;
         uint64_t flush=__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE);
         if(p1542_floor_delay_ms && (now<flush || now-flush<p1274_ticks_ms(p1542_floor_delay_ms)))return;
         uint32_t m=measure_mhz(&clusters[0]);
-        if(!p1273_rate_matches(m,1053000u) || !p1534_flush_fresh(mach_absolute_time()) || p1533_guard(p1533_mode,mach_absolute_time(),true))return;
+        if(!p1273_rate_matches(m,1053000u) || !p1534_flush_fresh(mach_absolute_time()) || p1533_guard(p1533_mode,mach_absolute_time(),true)){
+            if(p1545_floor_profile && p1537_is_active()){p1545_admit_mask|=32768u;p1545_admit_last|=32768u;}
+            return;
+        }
+        if(p1545_floor_profile && p1537_is_active()){
+            uint64_t check=mach_absolute_time(),io=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE);
+            if(io && (check<io || check-io<p1274_ticks_ms(300))){p1545_admit_mask|=8192u;p1545_admit_last|=8192u;return;}
+        }
         p1533_stock_mhz=m;
         p1533_initial[0]=hakios_exynos_tmu_zone_mc(0);p1533_initial[1]=hakios_exynos_tmu_zone_mc(1);p1533_initial[2]=hakios_exynos_tmu_zone_mc(2);
         p1533_begin=mach_absolute_time();
@@ -202,18 +251,28 @@ static int p1533_request(int v,bool automatic){
     bool adaptive=p1537_is_active() && v==1;
     bool prior_ok=adaptive && state==4 && p1533_mode==1 && p1533_pass949 && !p1533_reason && !p1533_dvfs_error && !p1533_transition;
     if((p1537_is_active() && (v!=1 || mach_absolute_time()>=p1537_until || __atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=(p1538_adaptive_long?p1274_ticks_ms(p1543_floor_extended?28000:22000):p1274_ticks_ms(12500)))) ||
-       p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=p1537_attempt_limit((unsigned)v) || ((p1533_used&(1u<<v)) && !prior_ok && !p1534_retry_ok((unsigned)v,state)) || (v==2 && !p1533_pass949)){
+       p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=p1537_attempt_limit((unsigned)v) || ((p1533_used&(1u<<v)) && !prior_ok && !p1534_retry_ok((unsigned)v,state) && !(automatic && p1545_retry_noentry((unsigned)v,state))) || (v==2 && !p1533_pass949)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
     bool worker=v==1 && p1530_work_state==2 && p1530_work_cmd==5 && p1536_stage==0 && p1536_worker() && !p1533_used;
     if(!p1530_work_awake() || p1530_work_state==1 || (p1530_work_state==2 && !worker) || !p1277_auto_table() || __atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
         lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
     }
+    if(automatic && p1545_no_entry((unsigned)v,state)){
+        uint32_t mhz=measure_mhz(&clusters[0]);
+        if(!p1273_rate_matches(mhz,1053000u) || p1533_guard(1,mach_absolute_time(),true)){
+            lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
+        }
+        p1545_noentry_mhz=mhz;
+        say("p1545-noentry-retry: seq=%u stock_mhz=%u scope=never_entered\n",p1533_seq,mhz);
+    }
     p1536_long=!worker && v==1 && p1536_qualified && !adaptive;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
     /* Bounded phase diversity within the original <=750ms flush witness.
      * Never defer or suppress storage work. */
-    p1542_floor_delay_ms=automatic?(p1544_floor_quiet?500u:100u+200u*((p1534_attempts[v]-1u)%3u)):0u;
+    p1542_floor_delay_ms=automatic?(p1545_floor_profile?100u:(p1544_floor_quiet?500u:100u+200u*((p1534_attempts[v]-1u)%3u))):0u;
+    p1545_witnesses=p1545_admit_mask=p1545_admit_last=p1545_checks=p1545_expired=0;
+    p1545_last_check=p1545_max_gap=p1545_max_flush_age=p1545_last_io_age=p1545_last_witness=p1545_pre_at=0;p1545_pre_seq=p1545_pre_checks=p1545_pre_mask=p1545_witness_rejects=0;
     if(worker){
         hakios_p1273_identity(&p1536_tid,&p1536_task,&p1536_pid);
         p1536_ticket=(unsigned)p1530_work_ticket();p1536_seq=p1533_seq;
@@ -263,7 +322,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1533_floor_stats,CTLTYPE_STRING|CTLFLAG_RD|CT
 static int p1534_flush_pending(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    int v=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && !__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE)?(int)p1533_seq:0;
+    int v=!(p1545_floor_profile && p1537_is_active()) && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && !__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE)?(int)p1533_seq:0;
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_flush_pending,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1534_flush_pending,"I","Queued awake floor ticket awaiting normal flush");
@@ -273,7 +332,7 @@ static int p1534_flush_done(__unused struct sysctl_oid *o,__unused void *a,__unu
     if(v<=0 || !p1530_work_saver())return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     uint64_t now=mach_absolute_time();
-    bool ok=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && (unsigned)v==p1533_seq &&
+    bool ok=!(p1545_floor_profile && p1537_is_active()) && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && (unsigned)v==p1533_seq &&
         now<p1533_queue_until && !__atomic_load_n(&p1534_flush_at,__ATOMIC_ACQUIRE) && p1530_work_awake();
     if(ok)__atomic_store_n(&p1534_flush_at,now,__ATOMIC_RELEASE);
     lck_mtx_unlock(&p1277_auto_lock);
@@ -281,6 +340,44 @@ static int p1534_flush_done(__unused struct sysctl_oid *o,__unused void *a,__unu
     return ok?0:ECANCELED;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1534_flush_done,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,NULL,0,p1534_flush_done,"I","var_sync post-flush exact ticket hint only");
+/* Before an already-due normal flush: quiet is a qualification, not
+ * permission to defer it. A second distinct genuine completion may replace
+ * an expired witness, within the same 8s ticket and original freshness. */
+static int p1545_flush_ticket(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr || !p1530_work_saver())return EPERM;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t now=mach_absolute_time(),last=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE);
+    int v=0;
+    if(p1545_floor_profile && p1537_is_active() && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && now<p1533_queue_until){
+        unsigned mask=p1533_guard(1,now,true);
+        if(last && (now<last || now-last<p1274_ticks_ms(300)))mask|=8192u;
+        if(__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE))mask|=16u;
+        if(p1545_witnesses>=2 || p1534_flush_fresh(now))mask|=65536u;
+        p1545_pre_checks++;p1545_pre_mask|=mask;
+        if(!mask){v=(int)p1533_seq;p1545_pre_seq=(unsigned)v;p1545_pre_at=now;}
+    }
+    lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_flush_ticket,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,p1545_flush_ticket,"I","Quiet-qualified preflush ticket");
+struct p1545_flush_msg {uint64_t ticket,begin,end;};
+static int p1545_flush_witness(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!req->newptr || req->newlen!=sizeof(struct p1545_flush_msg) || !p1530_work_saver())return EPERM;
+    struct p1545_flush_msg msg;int e=SYSCTL_IN(req,&msg,sizeof(msg));if(e)return e;
+    if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
+    uint64_t now=mach_absolute_time();
+    bool ok=p1545_floor_profile && p1537_is_active() && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 &&
+        msg.ticket==p1533_seq && msg.ticket==p1545_pre_seq && p1545_pre_at && msg.begin>=p1545_pre_at &&
+        msg.begin-p1545_pre_at<=p1274_ticks_ms(750) && now<p1533_queue_until && p1545_witnesses<2 &&
+        msg.begin && msg.begin<=msg.end && msg.end<=now && now-msg.end<=p1274_ticks_ms(750) &&
+        msg.end>p1545_last_witness && !p1534_flush_fresh(now) && p1530_work_awake() &&
+        !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE);
+    if(ok){p1545_pre_seq=0;p1545_pre_at=0;p1545_witnesses++;p1545_last_witness=msg.end;__atomic_store_n(&p1534_flush_at,msg.end,__ATOMIC_RELEASE);}
+    else if(p1545_floor_profile && msg.ticket==p1533_seq && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1)p1545_witness_rejects++;
+    lck_mtx_unlock(&p1277_auto_lock);
+    if(ok)(void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);
+    return ok?0:ECANCELED;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_flush_witness,CTLTYPE_OPAQUE|CTLFLAG_WR|CTLFLAG_LOCKED,NULL,0,p1545_flush_witness,"S,p1545_flush_msg","Distinct actual successful normal flush timestamps");
 static int p1534_floor_detail(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
@@ -491,7 +588,7 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1537_adaptive_stats,CTLTYPE_STRING|CTLFLAG_RD
 static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0,e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;
-    if(v!=0 && v!=180 && v!=181 && v!=182)return EINVAL;
+    if(v!=0 && v!=180 && v!=181 && v!=182 && v!=183)return EINVAL;
     P1277_ADMISSION(true,false);
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
     unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
@@ -507,7 +604,7 @@ static int p1541_floor_auto_ctl(__unused struct sysctl_oid *o,__unused void *a,_
     if(p1537_used || s || p1533_used || p1536_used || p1533_guard(1,mach_absolute_time(),true)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
-    p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;p1543_floor_extended=v==181;p1544_floor_quiet=v==182;
+    p1537_used=1;p1538_adaptive_long=1;p1538_adaptive_quiet=0;p1543_floor_extended=v==181;p1544_floor_quiet=v==182;p1545_floor_profile=v==183;p1545_noentries=p1545_noentry_mhz=0;
     p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
     p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;p1542_floor_delay_ms=0;
     __atomic_store_n(&p1541_auto_stop,0,__ATOMIC_RELEASE);
@@ -543,6 +640,13 @@ static void p1541_auto_tick(uint64_t now){
     if(p1533_seq!=p1541_auto_seen){
         p1541_auto_seen=p1533_seq;
         if(s==4)p1541_auto_quiet++;
+        if(p1545_floor_profile){
+            unsigned noentry=p1545_no_entry(1,s);
+            p1545_noentries+=noentry;
+            say("p1545-admission: seq=%u state=%u reason=%u no_entry=%u witnesses=%u pre_checks=%u pre_mask=%u witness_rejects=%u checks=%u mask=%u last_mask=%u expired=%u max_gap_ticks=%llu max_flush_age_ticks=%llu io_age_ticks=%llu scope=queued_admission\n",
+                p1533_seq,s,p1533_reason,noentry,p1545_witnesses,p1545_pre_checks,p1545_pre_mask,p1545_witness_rejects,p1545_checks,p1545_admit_mask,p1545_admit_last,p1545_expired,
+                (unsigned long long)p1545_max_gap,(unsigned long long)p1545_max_flush_age,(unsigned long long)p1545_last_io_age);
+        }
         if(s==5 && __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 &&
            __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE)){
             p1541_abort_count++;
@@ -564,7 +668,7 @@ static void p1541_auto_tick(uint64_t now){
     else if(p1534_attempts[1]>=p1537_attempt_limit(1))close=3;
     else if(__atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(p1543_floor_extended?28000:22000))close=4;
     else if(p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000))close=5;
-    else if(s==5 && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
+    else if(s==5 && !p1545_no_entry(1,s) && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
         !p1533_stock_mhz || !p1533_restore_mhz || p1533_restore_khz<1053000u ||
         !p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) || !p1534_restore_at ||
         !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) ||
@@ -577,7 +681,7 @@ static void p1541_auto_tick(uint64_t now){
         lck_mtx_unlock(&p1277_auto_lock);return;
     }
     unsigned live=p1533_guard(1,now,true);
-    if(s==5 && !p1534_retry_ok(1,s))live|=256u;
+    if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s))live|=256u;
     bool due=now>=p1541_auto_next && !live;
     if(now>=p1541_auto_next && !due)p1542_auto_note(live,now);
     if(due)p1541_auto_next=now+p1274_ticks_ms(8000);
@@ -587,9 +691,9 @@ static void p1541_auto_tick(uint64_t now){
 static int p1541_floor_auto_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&p1277_auto_lock))return EBUSY;
-    char out[256];snprintf(out,sizeof(out),"version=1 active=%u stop=%u quiet=%u attempts=%u seq=%u close_reason=%u wait_samples=%u wait_mask=%u extended=%u quiet_profile=%u scope=auto_bounded_949",
+    char out[384];snprintf(out,sizeof(out),"version=1 active=%u stop=%u quiet=%u attempts=%u seq=%u close_reason=%u wait_samples=%u wait_mask=%u extended=%u quiet_profile=%u fresh_profile=%u no_entries=%u noentry_mhz=%u scope=auto_bounded_949",
         __atomic_load_n(&p1541_auto,__ATOMIC_ACQUIRE),__atomic_load_n(&p1541_auto_stop,__ATOMIC_ACQUIRE),
-        p1541_auto_quiet,p1534_attempts[1],p1533_seq,p1542_auto_close,p1542_auto_waits,p1542_auto_wait_mask,p1543_floor_extended,p1544_floor_quiet);
+        p1541_auto_quiet,p1534_attempts[1],p1533_seq,p1542_auto_close,p1542_auto_waits,p1542_auto_wait_mask,p1543_floor_extended,p1544_floor_quiet,p1545_floor_profile,p1545_noentries,p1545_noentry_mhz);
     lck_mtx_unlock(&p1277_auto_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_floor_auto_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_floor_auto_stats,"A","Autonomous bounded floor qualification");

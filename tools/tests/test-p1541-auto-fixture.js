@@ -12,6 +12,11 @@ static unsigned p1533_phase,p1533_cancel,p1533_io_abort,p1534_io_ready,p1533_seq
 static unsigned p1534_io_pid,p1534_io_part,p1534_io_op;
 static unsigned p1543_floor_extended,p1542_floor_delay_ms,p1533_stock_mhz,p1533_restore_mhz,p1533_restore_khz,p1533_transition,p1533_dvfs_error,p1534_io_errors,p1534_io_error;
 static uint64_t p1534_flush_at,p1533_begin;
+static unsigned p1545_floor_profile,p1545_noentries,p1545_witnesses,p1545_checks,p1545_admit_mask,p1545_admit_last,p1545_expired,p1545_pre_checks,p1545_pre_mask,p1545_witness_rejects;
+static uint64_t p1545_max_gap,p1545_max_flush_age,p1545_last_io_age;
+static bool noentry;
+static bool p1545_no_entry(unsigned mode,unsigned s){assert(mode==1);return s==5&&noentry;}
+static bool p1545_retry_noentry(unsigned mode,unsigned s){return p1545_no_entry(mode,s);}
 #define say(...) printf(__VA_ARGS__)
 static bool p1273_rate_matches(unsigned mhz,unsigned khz){return mhz==khz/1000;}
 static uint64_t p1534_io_task,p1534_io_tid,p1534_io_bytes,p1534_io_at,p1534_io_end,p1540_restore_enter,p1540_restore_ack,p1534_restore_at,p1537_until,p1537_ack_ticks;
@@ -37,7 +42,7 @@ static void reset(void){
     p1541_auto=p1537_active=1;p1541_auto_stop=p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
     memset(&p1541_abort,0,sizeof(p1541_abort));p1541_auto_next=1000;p1537_until=181000;p1537_ack_ticks=0;
     p1533_phase=p1533_cancel=p1533_io_abort=p1534_io_ready=p1533_seq=p1533_reason=p1534_attempts[1]=0;
-    guard=thermal=requests=0;display=1;retry=false;p1277_auto_lock=0;
+    guard=thermal=requests=0;display=1;retry=false;noentry=false;p1545_floor_profile=p1545_noentries=0;p1277_auto_lock=0;
     p1543_floor_extended=0;p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;
     p1533_stock_mhz=p1533_restore_mhz=1053;p1533_restore_khz=1053000;p1534_restore_at=1;
     p1533_transition=p1533_dvfs_error=p1534_io_errors=p1534_io_error=0;
@@ -66,6 +71,9 @@ int main(void){
     p1541_auto_tick(3000);assert(p1541_auto && !p1541_abort_count);
     p1534_io_ready=2;p1541_auto_tick(3100);assert(p1541_auto && p1541_abort_count==1);
     retry=true;p1541_auto_tick(11100);assert(requests==2);
+    reset();p1545_floor_profile=1;noentry=true;p1533_phase=5;p1533_reason=256;p1533_seq=1;p1534_attempts[1]=1;
+    p1541_auto_tick(1000);assert(p1541_auto&&p1545_noentries==1&&!requests);
+    p1541_auto_tick(9000);assert(requests==1);
     reset();p1533_phase=6;p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();p1541_auto_tick(164000);assert(!p1541_auto&&!requests);
     reset();display=0;p1541_auto_tick(1000);assert(!p1541_auto&&!requests);

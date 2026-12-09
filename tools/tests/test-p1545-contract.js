@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const f=r('drivers/power/exynos/hakios.p1533_floor.h'),u=r('userland/src/var_sync.c'),e=r('userland/src/eagl.c'),x=r('xnu/p1545-surface-provenance.mjs'),t=r('drivers/power/hakios.thermal_provider.c'),m=r('drivers/gpu/mali/hakios.mali.cpp');
+for(const k of ['v!=182 && v!=183','p1545_floor_profile=v==183','p1545_witnesses<2','msg.end>p1545_last_witness','msg.begin>=p1545_pre_at','now-msg.end<=p1274_ticks_ms(750)','&p1534_flush_at,msg.end','p1545_retry_noentry','p1545-noentry-retry:','p1545-admission:','p1545_noentry_mhz','p1545_floor_profile?100u:'])assert(f.includes(k),k);
+assert(u.indexOf('p1545_flush_ticket')<u.indexOf('sync();')&&u.indexOf('p1545_flush_witness')>u.indexOf('F_FULLFSYNC'));
+assert(u.includes('tick0,tick1')&&u.includes('display==1 && ok'));
+for(const k of ['af891eaddb160942d62056db2df15e7425f47e0a89df44728394f703279acdcf','p1545_surface_rows[32]','p1545_surface_birth(s,p1545_creator)','p1545_surface_event(s,1)','p1545_surface_event(s,2)','p1545_surface_event(ref->surface,3)','p1545_surface_event(ref->surface,4)','r->locks++','r->device++','r->live=0','wrapped_lifecycle_not_write_seal'])assert(x.includes(k),k);
+assert(r('xnu/fork.sh').includes('p1545-surface-provenance.mjs'));
+assert(m.includes('if (s->client != NULL)')&&m.includes('return kIOReturnUnsupported'));
+for(const k of ['p1545-target:','p1545-fbo:','p1545-gl-target:','scope=cpu_wall_mirror_not_gpu_execution','W_MIRROR_US','glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)'])assert(e.includes(k),k);
+assert(t.includes('p1545_static_window')&&t.includes('short_state==2 || static_start')&&t.includes('p1545_revision,CTLTYPE_INT'));
+console.log('PASS P1545 bounded lifecycle, unchanged wrapped denial, target observation, static window and genuine fresh admission');
