@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <string>
 #include <unordered_map>
+#include "P1547FunctionKey.h"
 #include <vector>
 #include <sys/mman.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -398,6 +399,24 @@ static bool p141_target(){
 }
 static int p141_read_int(const char *key){
  int v=0;size_t n=sizeof(v);return sysctlbyname(key,&v,&n,NULL,0)==0 && n==sizeof(v)?v:0;
+}
+static bool p1547_efficiency_target(){
+ static const bool eligible=[](){
+  const char *n=getprogname();
+  return n && (p15371_poster_target() || !strcmp(n,"backboardd") || !strcmp(n,"SpringBoard") ||
+    !strcmp(n,"EmojiPosterExtension") || !strcmp(n,"GradientPosterExtension")) &&
+    p141_read_int("kern.hakios.p1547_profile")==1;
+ }();
+ return eligible;
+}
+static std::atomic<uint64_t> p1547_fn_hits{0},p1547_fn_misses{0},p1547_fn_stores{0},p1547_fn_us{0};
+static std::atomic<unsigned> p1547_fn_live{0};
+static void p1547_fn_note(bool hit,uint64_t began){
+ uint64_t n=hit?p1547_fn_hits.fetch_add(1)+1:p1547_fn_misses.fetch_add(1)+1;
+ if(hit)p1547_fn_us+=nowUs()-began;
+ if(n<=2 || n%64==0)NBSAY(@"p1547-metal-function: pid=%d proc=%s ticks=%llu hits=%llu misses=%llu stores=%llu live=%u hit_wall_us=%llu scope=exact_live_library",
+  getpid(),getprogname(),(unsigned long long)mach_absolute_time(),(unsigned long long)p1547_fn_hits.load(),
+  (unsigned long long)p1547_fn_misses.load(),(unsigned long long)p1547_fn_stores.load(),p1547_fn_live.load(),(unsigned long long)p1547_fn_us.load());
 }
 static std::atomic<uint64_t> p15371_cache_hits{0},p15371_cache_misses{0},p15371_cache_bypass{0},p15371_cache_stored{0};
 static void p141_report(){
@@ -915,11 +934,14 @@ static NBTexture *textureOnSurface(NBBuffer *buffer,MTLTextureDescriptor *d,IOSu
 @end
 
 // ---- libraries, functions, states ----
+@class NBFunction;
 @interface NBLibrary : NBObject
 @property(nonatomic) NmbLibrary *handle;
+@property(nonatomic,strong) NSMutableDictionary<NSData *,NBFunction *> *p1547_functions;
 @end
 @interface NBFunction : NBObject
 @property(nonatomic) NmbFunction *handle;
+@property(nonatomic,strong) NBFunction *p1547_owner; /* private immutable backing */
 @property(nonatomic,copy) NSString *name;
 @property(nonatomic) MTLFunctionType functionType;
 @property(nonatomic) std::string constantsText;   // name:type:hex of each constant value it was specialized with (the journal's)
@@ -938,7 +960,7 @@ static NBTexture *textureOnSurface(NBBuffer *buffer,MTLTextureDescriptor *d,IOSu
 - (BOOL)required {return _constantRequired;}
 @end
 @implementation NBFunction
-- (void)dealloc {nmb_function_release(_handle);}
+- (void)dealloc {if(!_p1547_owner)nmb_function_release(_handle);}
 - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
 - (NSDictionary<NSString *,MTLFunctionConstant *> *)functionConstantsDictionary {
  NSMutableDictionary *constants=[NSMutableDictionary dictionary];
@@ -979,8 +1001,50 @@ static uint64_t constantBytes(uint64_t type) {
  return 0;
 }
 static std::string quartzCoreCallers();
+/* Private owner never reaches an API caller. Each call gets a fresh label
+ * and wrapper; the owner's native handle lives as long as any alias.
+ * No compilation or callback under the library monitor. */
+static NBFunction *p1547_fn_alias(NBFunction *owner){
+ NBFunction *f=[NBFunction new];f.p1547_owner=owner;f.handle=owner.handle;
+ f.name=owner.name;f.functionType=owner.functionType;f.constantsText=owner.constantsText;return f;
+}
+static NSData *p1547_fn_key(NSString *name,bool specialized,const std::vector<NmbConstant> &constants){
+ if(!p1547_efficiency_target() || !name || constants.size()>64)return nil;
+ const char *n=name.UTF8String;size_t len=[name lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+ std::string key;if(!p1547::begin(key,n,len,specialized,constants.size()))return nil;
+ for(const auto &c:constants){
+  size_t nl=c.name?strnlen(c.name,p1547::key_limit+1):0;
+  if(nl>p1547::key_limit || !p1547::constant(key,c.type,c.index,c.name,nl,c.bytes,c.length))return nil;
+ }
+ return [NSData dataWithBytes:key.data() length:key.size()];
+}
+static NBFunction *p1547_fn_find(NBLibrary *library,NSData *key){
+ if(!key)return nil;NBFunction *owner=nil;
+ @synchronized(library){owner=library.p1547_functions[key];}
+ return owner?p1547_fn_alias(owner):nil;
+}
+static NBFunction *p1547_fn_keep(NBLibrary *library,NSData *key,NBFunction *candidate){
+ if(!key)return candidate;
+ NBFunction *owner=nil;
+ @synchronized(library){
+  owner=library.p1547_functions[key];
+  if(!owner && library.p1547_functions.count<16){
+   unsigned live=p1547_fn_live.load();
+   while(live<64 && !p1547_fn_live.compare_exchange_weak(live,live+1)){}
+   if(live<64){
+    if(!library.p1547_functions)library.p1547_functions=[NSMutableDictionary dictionary];
+    if(library.p1547_functions){library.p1547_functions[key]=candidate;owner=candidate;p1547_fn_stores++;}
+    else p1547_fn_live--;
+   }
+  }
+ }
+ return owner?p1547_fn_alias(owner):candidate;
+}
 @implementation NBLibrary
-- (void)dealloc {nmb_library_release(_handle);}
+- (void)dealloc {
+ if(_p1547_functions)p1547_fn_live.fetch_sub((unsigned)_p1547_functions.count);
+ nmb_library_release(_handle);
+}
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {
  if(!name || !values || !methodABI(values,@selector(newIndexedConstantArray),"@16@0:8") || !methodABI(values,@selector(newNamedConstantArray),"@16@0:8")) {
   NBLOG(@"native-metal: specialized function %@: unqualified function constant values (%@)",name,values?NSStringFromClass([values class]):@"none");
@@ -1003,6 +1067,13 @@ static std::string quartzCoreCallers();
   }
   constants.push_back({v.dataType,group?0:v.index,group?v.name.UTF8String:nullptr,v.data,bytes});
  }
+ uint64_t lookupBegan=nowUs();
+ NSData *cacheKey=p1547_fn_key(name,true,constants);
+ if(cacheKey){
+  NBFunction *hit=p1547_fn_find(self,cacheKey);
+  if(hit){p1547_fn_note(true,lookupBegan);if(error)*error=nil;return (id<MTLFunction>)hit;}
+  p1547_fn_note(false,lookupBegan);
+ }
  std::string text;
  for(const NmbConstant &c:constants) {
   char head[32];if(!c.name)snprintf(head,sizeof head,"#%llu",(unsigned long long)c.index);
@@ -1023,7 +1094,7 @@ static std::string quartzCoreCallers();
   if(error)*error=nbError([NSString stringWithFormat:@"specialized function: %@",lastError()]);return nil;
  }
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
- function.constantsText=text;if(error)*error=nil;return (id<MTLFunction>)function;
+ function.constantsText=text;if(error)*error=nil;return (id<MTLFunction>)p1547_fn_keep(self,cacheKey,function);
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
  NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values error:&error];
@@ -1065,11 +1136,18 @@ static std::string quartzCoreCallers();
  return names;
 }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
+ uint64_t lookupBegan=nowUs();
+ NSData *cacheKey=p1547_fn_key(name,false,{});
+ if(cacheKey){
+  NBFunction *hit=p1547_fn_find(self,cacheKey);
+  if(hit){p1547_fn_note(true,lookupBegan);return (id<MTLFunction>)hit;}
+  p1547_fn_note(false,lookupBegan);
+ }
  P141Scope p141_measure(1);const uint64_t functionBegan=nowUs();
  NmbFunction *handle=name?nmb_function_new(_handle,name.UTF8String):nullptr;gTimeFunction.add(functionBegan);
  if(!handle)return nil;
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
- return (id<MTLFunction>)function;
+ return (id<MTLFunction>)p1547_fn_keep(self,cacheKey,function);
 }
 // Shader priming (PrimeShaders.h): the function with each of its function constants set to zero, or nil.
 - (id<MTLFunction>)nb_newFunctionWithZeroConstants:(NSString *)name {
@@ -1081,9 +1159,10 @@ static std::string quartzCoreCallers();
 @end
 @interface NBComputePipeline : NBObject
 @property(nonatomic) NmbComputePipeline *handle;
+@property(nonatomic,strong) NBComputePipeline *p1547_owner;
 @end
 @implementation NBComputePipeline
-- (void)dealloc {nmb_compute_pipeline_release(_handle);}
+- (void)dealloc {if(!_p1547_owner)nmb_compute_pipeline_release(_handle);}
 - (NSUInteger)maxTotalThreadsPerThreadgroup {return nmb_compute_pipeline_max_threads(_handle);}
 - (NSUInteger)threadExecutionWidth {return nmb_compute_pipeline_execution_width(_handle);}
 @end
@@ -2226,6 +2305,31 @@ static void p15371_clear_render(){
   p15371_render_live=0;
  }
 }
+/* Plain function-only compute creation; descriptor/options/reflection and
+ * archive semantics are intentionally not cached. Eight immutable owners,
+ * same device and retained canonical function, fresh caller wrapper. */
+struct P1547ComputeEntry {
+ __strong NBFunction *function=nil;
+ __strong NBComputePipeline *owner=nil;
+ NmbDevice *device=nullptr;
+};
+static std::mutex p1547_compute_lock;
+static P1547ComputeEntry p1547_compute_entries[8];
+static std::atomic<uint64_t> p1547_compute_hits{0},p1547_compute_misses{0};
+static NBComputePipeline *p1547_compute_alias(NBComputePipeline *owner){
+ NBComputePipeline *p=[NBComputePipeline new];p.p1547_owner=owner;p.handle=owner.handle;return p;
+}
+static NBComputePipeline *p1547_compute_find(NBFunction *f){
+ std::lock_guard<std::mutex> lock(p1547_compute_lock);
+ for(auto &e:p1547_compute_entries)if(e.owner && e.device==gDevice && e.function==f)return e.owner;
+ return nil;
+}
+static NBComputePipeline *p1547_compute_keep(NBFunction *f,NBComputePipeline *owner){
+ std::lock_guard<std::mutex> lock(p1547_compute_lock);
+ for(auto &e:p1547_compute_entries)if(e.owner && e.device==gDevice && e.function==f)return e.owner;
+ for(auto &e:p1547_compute_entries)if(!e.owner){e.function=f;e.device=gDevice;e.owner=owner;return owner;}
+ return nil;
+}
 // ---- heaps ----
 // Metal heaps over the runtime's: an automatic heap places each resource, a placement heap takes an offset. Resources made from one keep it
 // alive (their `heap`); a heap's resources share its storage mode, CPU cache mode and (here) hazard tracking mode.
@@ -2653,9 +2757,22 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  if(![(id)function isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign function");return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
  P141Scope p141_measure(p15371_poster_target()?6:2);const uint64_t pipelineBegan=nowUs();
+ bool eligible=p1547_efficiency_target() && !options && !reflection;
+ NBFunction *canonical=(NBFunction *)function;canonical=canonical.p1547_owner?:canonical;
+ if(eligible){
+  NBComputePipeline *owner=p1547_compute_find(canonical);
+  if(owner){
+   uint64_t hits=p1547_compute_hits.fetch_add(1)+1;gTimePipeline.add(pipelineBegan);
+   if(hits<=2 || hits%64==0)NBSAY(@"p1547-metal-compute: pid=%d proc=%s hits=%llu misses=%llu scope=exact_live_plain_function",getpid(),getprogname(),(unsigned long long)hits,(unsigned long long)p1547_compute_misses.load());
+   if(error)*error=nil;return (id<MTLComputePipelineState>)p1547_compute_alias(owner);
+  }
+  p1547_compute_misses++;
+ }
  NmbComputePipeline *handle=nmb_compute_pipeline_new_with_options(gDevice,[(NBFunction *)function handle],&creation);gTimePipeline.add(pipelineBegan);
  if(!handle)return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
- NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
+ NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;
+ if(eligible){NBComputePipeline *owner=p1547_compute_keep(canonical,state);if(owner)state=p1547_compute_alias(owner);}
+ if(error)*error=nil;return (id<MTLComputePipelineState>)state;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
@@ -2689,10 +2806,12 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
  P141Scope p141_measure(2);const uint64_t pipelineBegan=nowUs();
- bool poster=p15371_poster_target(),enabled=poster && p141_read_int("kern.hakios.p15371_poster")==1;
+ bool poster=p15371_poster_target(),efficiency=p1547_efficiency_target();
+ bool enabled=efficiency || (poster && p141_read_int("kern.hakios.p15371_poster")==1);
  if(poster && !enabled && p15371_render_live.load())p15371_clear_render();
  bool eligible=enabled && !options && !reflection && archives.empty();
  NBFunction *vertex=(NBFunction *)d.vertexFunction,*fragment=(NBFunction *)d.fragmentFunction;
+ if(efficiency){vertex=vertex.p1547_owner?:vertex;fragment=fragment.p1547_owner?:fragment;}
  if(eligible){
   NBRenderPipeline *owner=p15371_find_render(*p,vertex,fragment);
   if(owner){
@@ -2707,7 +2826,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  journalRenderPipeline(d,pipelineBegan,handle?nullptr:nmb_last_error(),gJournalPath.empty()?std::string():NBCost::now().since(costBegan));
  if(!handle){delete p;return failWith<id<MTLRenderPipelineState>>(error,@"render pipeline",nil);}
  NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;gPipelines++;
- if(eligible && p141_read_int("kern.hakios.p15371_poster")==1){
+ if(eligible && (efficiency || p141_read_int("kern.hakios.p15371_poster")==1)){
   NBRenderPipeline *owner=p15371_store_render(*p,vertex,fragment,state);
   if(owner)state=p15371_alias(owner);
  }

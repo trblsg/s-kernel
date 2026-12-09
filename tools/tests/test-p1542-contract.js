@@ -8,7 +8,7 @@ assert(disp.includes('if(v==200000 || v==134000)return EPERM;'));
 const ctrl=disp.slice(disp.indexOf('static int p1541_disp_control'),disp.indexOf('static int p1522_disp_hold_sysctl'));
 assert(!/p545_disp_set_locked\(|\bwr\(/.test(ctrl));assert(ctrl.includes('P1542_CMU_READ')&&ctrl.includes('P1542_CMU_DONE'));
 for(const k of ['bool adaptive=v==601','if(adaptive)v=600','p1539_gpu_limit=v==300?12u:24u','p1537_gpu_used || !p1537_gpu_ready_locked(now)','p1539_gpu_jobs>=p1539_gpu_limit','__atomic_store_n(&p1542_gpu_hint,0','p1542_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN'])assert(g.includes(k),k);
-for(const k of ['return 15000','return 8000','return 10000','p1542_gpu_adaptive && p1539_gpu_lease','p1542_grace_next(&p1542_gpu_long_streak','p1542-gpu-job:','p1542-gpu-present:','hakios_p1542_present_arm(p1539_gpu_jobs)'])assert(m.includes(k),k);
+for(const k of ['return 15000','return 8000','return 10000','p1542_gpu_adaptive && p1539_gpu_lease','p1542_grace_next(&p1542_gpu_long_streak','p1542-gpu-job:','p1542-gpu-present:','hakios_p1542_present_arm(p1547_present_ticket(p1539_gpu_jobs))'])assert(m.includes(k),k);
 // The early wake telemetry is compiled before the governor section.
 const inputDecl='extern bool hakios_p123_input_quiet(uint64_t now);';
 assert.equal(m.split(inputDecl).length,2,'exactly one input quiet declaration');

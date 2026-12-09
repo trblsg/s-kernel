@@ -33,6 +33,7 @@ void hakios_p12714_enable(void);
 unsigned hakios_p12714_enabled(void);
 unsigned hakios_p12714_frame_budget(void);
 unsigned hakios_p1546_enabled(void);
+unsigned hakios_p1547_enabled(void);
 unsigned hakios_p1546_ready(void);
 void hakios_p1546_mark_ready(void);
 unsigned hakios_p1546_notify_budget(void);

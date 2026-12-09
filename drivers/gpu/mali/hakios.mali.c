@@ -71,6 +71,7 @@
 #include "hakios.thermal_provider.h"
 #include "hakios.p12714_policy.h"
 #include "hakios.p1546_policy.h"
+#include "hakios.p1547_policy.h"
 #include "hakios.p122_diag.h" /* pure read-only latency histogram and mode guards */
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
@@ -255,6 +256,9 @@ static uint64_t p1539_gpu_start,p1539_gpu_end,p1539_gpu_off_ns0,p1539_gpu_off_ns
 /* Explicit adaptive lease only; protected by mali_job_lock. Atomic
  * grace publication is a hint until it is rechecked under that lock. */
 static unsigned p1542_gpu_adaptive,p1542_gpu_hint,p1542_gpu_grace=10000,p1542_gpu_long_streak,p1542_gpu_present_last;
+/* Boot-global ticket namespace (24 slots) for the bounded auto lifecycle. */
+static unsigned p1547_gpu_ticket_base;
+static unsigned p1547_present_ticket(unsigned local){return local?p1547_gpu_ticket_base+local:0;}
 static unsigned p1542_grace_next(unsigned *streak,uint64_t off_ns,uint64_t wake_ns){
     if(off_ns<5000000000ULL || wake_ns>3000000ULL){*streak=0;return 15000;}
     if(off_ns>=15000000000ULL && wake_ns<=2000000ULL){
@@ -266,6 +270,7 @@ static unsigned p1542_grace_next(unsigned *streak,uint64_t off_ns,uint64_t wake_
 extern void hakios_p1542_present_arm(unsigned ticket);
 extern uint64_t hakios_p1542_present_take(unsigned ticket,unsigned *generation);
 static void p1542_gpu_present_finish(unsigned ticket){
+    ticket=p1547_present_ticket(ticket);
     if(!ticket || ticket<=p1542_gpu_present_last)return;
     p1542_gpu_present_last=ticket;
     unsigned generation=0;
@@ -2487,13 +2492,13 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
          * OFF with a fast wake permits the modest 8s experiment. */
         unsigned next=p1542_grace_next(&p1542_gpu_long_streak,off_ns,wake_ns);
         __atomic_store_n(&p1542_gpu_grace,next,__ATOMIC_RELEASE);
-        hakios_p1542_present_arm(p1539_gpu_jobs);
+        hakios_p1542_present_arm(p1547_present_ticket(p1539_gpu_jobs));
         /* No log or wait under mali_lock: capture fields and emit below. */
     }
 	__atomic_store_n(&g3d_last_busy, mach_absolute_time(), __ATOMIC_RELAXED);
 	lck_mtx_unlock(&mali_lock);
     if(adaptive_wake && finished && !status)
-        say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",p1539_gpu_jobs,(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE));
+        say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",p1547_present_ticket(p1539_gpu_jobs),(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE));
 	lck_mtx_unlock(&mali_job_lock);
 	return status;
 }
@@ -3446,10 +3451,13 @@ g3d_lab_age_ms(uint64_t now, uint64_t last)
  * first job will run g3d_ensure_on before touching the GPU. The 10fps
  * static panel never meets the >=1.5s long-quiet condition.
  */
-static bool p1537_gpu_thermal(void){
+static unsigned p1547_gpu_thermal_mask(void){
     int b=hakios_exynos_tmu_zone_mc(0),l=hakios_exynos_tmu_zone_mc(1),g=hakios_exynos_tmu_zone_mc(2),bat=hakios_battery_temperature();
-    return b>0 && b<67000 && l>0 && l<66000 && g>0 && g<68000 && bat>0 && bat<45 && hakios_exynos_tmu_age_ms()<=2000;
+    return (b<=0 || b>=67000?2u:0u) | (l<=0 || l>=66000?4u:0u) |
+        (g<=0 || g>=68000?8u:0u) | (bat<=0 || bat>=45?16u:0u) |
+        (hakios_exynos_tmu_age_ms()>2000?32u:0u);
 }
+static bool p1537_gpu_thermal(void){return p1547_gpu_thermal_mask()==0;}
 static void
 g3d_idle_gate(void)
 {

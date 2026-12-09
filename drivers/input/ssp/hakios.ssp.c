@@ -108,6 +108,8 @@ static inline void hakios_p126_diag_add(unsigned index,uint64_t count){(void)ind
 #include <miscfs/devfs/devfs.h>
 #include <sys/hakios.exynos_soc.h>
 #include "hakios.bcm_shub.h"
+#include "hakios.thermal_provider.h"
+#include "hakios.p1547_policy.h"
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
 
@@ -1207,6 +1209,12 @@ static struct {
 	uint64_t enabled;
 } ssp;
 
+/* Worker-only certainty about a successfully sent rate transaction.
+ * Raw command/transport/reset paths invalidate rather than infer state. */
+static uint64_t p1547_shub_known;
+static uint64_t p1547_shub_same,p1547_shub_changes;
+static unsigned p1547_shub_generation;
+static void p1547_shub_invalidate(void){p1547_shub_known=0;p1547_shub_generation++;}
 static LCK_GRP_DECLARE(shub_lck_grp, "hakios_ssp");
 static LCK_MTX_DECLARE(shub_lock, &shub_lck_grp);       /* last[], the queue: hub thread and readers */
 
@@ -1343,6 +1351,7 @@ ssp_stream(void)
 
 			ssp.frames++;
 			ssp.init_done += c.init_done;
+            if(c.init_done || r!=SSP_FRAME_OK)p1547_shub_invalidate();
 			if (r != SSP_FRAME_OK && ssp.frame_errors++ < 8) {
 				size_t at = c.stopped_at;
 
@@ -1403,11 +1412,14 @@ static bool
 ssp_cmd(uint8_t cmd, uint16_t type, uint32_t arg, uint8_t *buf, uint16_t len)
 {
 	uint8_t h[9];
+    if((cmd==SSP_SENSOR_ADD || cmd==SSP_SENSOR_REMOVE || cmd==SSP_CHANGE_DELAY) && len && buf && buf[0]<SSP_SENSORS)
+        p1547_shub_known&=~(1ull<<buf[0]);
 
 	shub_ssp_header(h, cmd, len, type, arg);
 	ssp.answered = false;
 	ssprx.want_read = type == SSP_AP2HUB_READ ? len : 0;
 	if (!ssp_send(h, sizeof(h))) {
+        p1547_shub_invalidate();
 		return false;
 	}
 	if (len == 0) {
@@ -1418,13 +1430,16 @@ ssp_cmd(uint8_t cmd, uint16_t type, uint32_t arg, uint8_t *buf, uint16_t len)
 		say("shub: SSP %02x: %s (options %x)\n", cmd, ssp.answered ? "another answer" : "no answer",
 		    ssp.answered ? ssp.answer_opts : 0);
 		ssprx.want_read = 0;
+        p1547_shub_invalidate();
 		return false;
 	}
 	if (type == SSP_AP2HUB_READ) {
 		memcpy(buf, ssp.answer, len < ssp.answer_len ? len : ssp.answer_len);
 		return true;
 	}
-	return ssp_send(buf, len);
+	bool ok=ssp_send(buf, len);
+    if(!ok)p1547_shub_invalidate();
+    return ok;
 }
 
 static bool
@@ -1496,10 +1511,12 @@ sensor_on(uint8_t id, uint32_t ms)
 	b[0] = id;
 	shub_put32(b + 5, 0);           /* no batching: every sample as it comes */
 	b[9] = 0;
+    unsigned generation=p1547_shub_generation;
 	if (!ssp_cmd(SSP_SENSOR_ADD, SSP_AP2HUB_WRITE, 0, b, sizeof(b))) {
 		return false;
 	}
 	ssp.enabled |= 1ull << id;
+    if(generation==p1547_shub_generation)p1547_shub_known|=1ull<<id;
 	__atomic_store_n(&p127_shub_rate[id],ms,__ATOMIC_RELAXED);
 	__atomic_store_n(&p127_shub_mask,ssp.enabled,__ATOMIC_RELEASE);
 	return true;
@@ -2128,6 +2145,7 @@ gnss_pending(void)
 static void
 gnss_do(void)
 {
+    p1547_shub_invalidate(); /* arbitrary RPC/SSP command */
 	static uint8_t pay[SHUB_TL_MAX];
 	const uint8_t *r = gnss_req;
 	uint16_t n = gnss_req_len;
@@ -2388,6 +2406,11 @@ apply_rates(void)
 			continue;
 		}
 		ms = want[id] == HAKIOS_SENSOR_RATE_BOOT ? boot_ms(id) : want[id];
+        if(hakios_p1547_enabled() && p1547_sensor_same((ssp.enabled&(1ull<<id))!=0,
+            (p1547_shub_known&(1ull<<id))!=0,ms,__atomic_load_n(&p127_shub_rate[id],__ATOMIC_RELAXED))){
+            __atomic_fetch_add(&p1547_shub_same,1,__ATOMIC_RELAXED);
+            continue;
+        }
 		if (ms == 0) {
 			if ((ssp.enabled & (1ull << id)) && ssp_cmd(SSP_SENSOR_REMOVE, SSP_AP2HUB_WRITE, 0, b, 5)) {
 				ssp.enabled &= ~(1ull << id);
@@ -2397,7 +2420,10 @@ apply_rates(void)
 		}
 		if (ssp.enabled & (1ull << id)) {
 			shub_put32(b + 1, ms);
+            unsigned generation=p1547_shub_generation;
 			if (ssp_cmd(SSP_CHANGE_DELAY, SSP_AP2HUB_WRITE, 0, b, sizeof(b))) {
+                if(generation==p1547_shub_generation)p1547_shub_known|=1ull<<id;
+                __atomic_fetch_add(&p1547_shub_changes,1,__ATOMIC_RELAXED);
 				__atomic_store_n(&p127_shub_rate[id],ms,__ATOMIC_RELAXED);
 				say("shub: sensor %u every %u ms (asked by user space)\n", id, ms);
 				continue;
@@ -2510,6 +2536,14 @@ static int p127143_shub_rates(__unused struct sysctl_oid *o,__unused void *a,__u
     lck_mtx_unlock(&shub_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_shub_rates,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_shub_rates,"A","Requested/applied sensor interval and callback owner");
+static int p1547_shub_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[170];snprintf(out,sizeof(out),"version=1 enabled=%u identical_skipped=%llu changes=%llu scope=same_rate_command_not_sample_batching",
+        hakios_p1547_enabled(),(unsigned long long)__atomic_load_n(&p1547_shub_same,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1547_shub_changes,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_shub_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_shub_stats,"A","Suppressed redundant sensor commands");
 static void
 run(void)
 {
@@ -2661,6 +2695,7 @@ out:
 static void
 console_do(void)
 {
+    p1547_shub_invalidate(); /* includes raw mutation and retry */
 	char a[sizeof(console_cmd)];
 	uint8_t v = 0;
 

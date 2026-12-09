@@ -273,7 +273,8 @@ static unsigned p14_stop_reason,p14_soc_strikes,p14_batt_strikes;
 static unsigned p14_physical_mhz;
 static int p141_slope,p141_hottest,p141_battery;
 static unsigned p141_metal_pacing;
-static unsigned p1546_enabled,p1546_ready;
+static unsigned p1546_enabled,p1546_ready,p1547_enabled;
+unsigned hakios_p1547_enabled(void){return __atomic_load_n(&p1547_enabled,__ATOMIC_ACQUIRE);}
 static unsigned p1522_gl_stride=1;
 unsigned hakios_p1546_enabled(void){return __atomic_load_n(&p1546_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p1546_ready(void){return __atomic_load_n(&p1546_ready,__ATOMIC_ACQUIRE);}
@@ -282,8 +283,10 @@ void hakios_p1546_mark_ready(void){
         printf("p1546-policy: startup_ramp_done first_present quiet=1\n");
 }
 void hakios_p12714_enable(void){
-    unsigned cool=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0;
-    if(PE_parse_boot_argn("c46",&cool,sizeof(cool)) && cool==1 &&
+    unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0;
+    bool old=PE_parse_boot_argn("c46",&cool,sizeof(cool));
+    bool efficiency=PE_parse_boot_argn("c47",&active,sizeof(active));
+    if((old!=efficiency) && ((old && cool==1) || (efficiency && active==1)) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
        PE_parse_boot_argn("p1278",&repair,sizeof(repair)) && repair==2 &&
        PE_parse_boot_argn("p1277",&rev7,sizeof(rev7)) && rev7==1 &&
@@ -292,6 +295,7 @@ void hakios_p12714_enable(void){
        !(PE_parse_boot_argn("w43",&diag,sizeof(diag)) && diag!=0)){
         __atomic_store_n(&p1522_gl_stride,16,__ATOMIC_RELEASE);
         __atomic_store_n(&p1546_enabled,1,__ATOMIC_RELEASE);
+        if(efficiency)__atomic_store_n(&p1547_enabled,1,__ATOMIC_RELEASE);
     }
     __atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);
 }
@@ -537,6 +541,13 @@ static int p1541_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1541_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1541_revision,"I","Rev15.2.21 guarded autonomous awake floor and stock DISP isolation");
 static int p1542_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1542;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1542_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1542_revision,"I","Rev15.2.22 bounded runtime GPU and floor retry with stock-only DISP");
+static int p1547_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=(int)hakios_p1547_enabled();return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_profile,"I","Active efficiency profile");
+static int p1547_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1547;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_revision,"I","Rev15.2.27 Active Efficiency");
 static int p1546_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1546;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1546_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1546_revision,"I","Rev15.2.26 Thermal First");
 static int p1545_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){int v=1545;return SYSCTL_OUT(req,&v,sizeof(v));}
@@ -661,9 +672,9 @@ static int p152_vsync_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p152_vsync_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p152_vsync_stats,"A","Residual software vsync notifications during guarded OFF");
 static int p12714_pacing_stats (__unused struct sysctl_oid *oidp,__unused void *arg1,__unused int arg2,struct sysctl_req *req) {
-    char out[180];
-    snprintf(out,sizeof(out),"version=1 fps=%u sent=%llu dropped=%llu limited=%llu scope=notifications_only",
-        hakios_p12714_frame_budget(),(unsigned long long)__atomic_load_n(&p14_vsync_sent,__ATOMIC_RELAXED),
+    char out[220];
+    snprintf(out,sizeof(out),"version=1 fps=%u notify_fps=%u sent=%llu dropped=%llu limited=%llu scope=notifications_only",
+        hakios_p12714_frame_budget(),hakios_p1546_notify_budget(),(unsigned long long)__atomic_load_n(&p14_vsync_sent,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p14_vsync_dropped,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p14_vsync_limited,__ATOMIC_RELAXED));
     return SYSCTL_OUT(req,out,strlen(out)+1);

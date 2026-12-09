@@ -54,6 +54,8 @@ extern "C" void hakios_keep(const char * format, ...) __printflike(1, 2);
 extern "C" {
 /* drivers/gpu/mali/hakios.mali.c (declared in bsd/sys/hakios.input.h, which is not seen from here) */
 bool hakios_mali_ready(void);
+unsigned hakios_p1547_enabled(void);
+uint64_t HakiosMaliP1547Madvise(void);
 bool hakios_mali_parameter(uint32_t which, uint64_t * value);
 uint64_t hakios_mali_address(uint64_t size, bool executable);
 bool hakios_mali_map(uint64_t gpu, uint64_t phys);
@@ -1166,6 +1168,8 @@ HakiosMaliUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, I
 	return ret;
 }
 
+static uint64_t p1547_madvise_unlocked;
+uint64_t HakiosMaliP1547Madvise(void){return __atomic_load_n(&p1547_madvise_unlocked,__ATOMIC_RELAXED);}
 IOReturn
 HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments * args,
     IOExternalMethodDispatch * dispatch, OSObject * target, void * reference)
@@ -1200,6 +1204,19 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
     if(selector==kPanfrostGetParam && (size!=sizeof(r.param) || !args->structureOutput || args->structureOutputSize<sizeof(r.param)))return kIOReturnBadArgument;
 	bzero(&r, sizeof(r));
 	memcpy(&r, args->structureInput, size);
+
+    /* MADVISE has never purged or touched a BO in this backend.
+     * Preserve the common client/ready/shape gates and exact output.
+     * The well-formed no-op does not need the global GPU buffer lock.
+     * All other shapes retain the old path; no userspace ioctl bypass. */
+    if(selector==kPanfrostMadvise && hakios_p1547_enabled() && size==sizeof(r.madvise) &&
+       args->structureOutput && args->structureOutputSize>=size){
+        r.madvise.retained=1;
+        memcpy(args->structureOutput,&r,size);
+        args->structureOutputSize=(uint32_t)size;
+        __atomic_fetch_add(&p1547_madvise_unlocked,1,__ATOMIC_RELAXED);
+        return kIOReturnSuccess;
+    }
 
 	/* the two waits, without holding everybody else up */
 	if (selector == kHakiosMaliWait || selector == kPanfrostWaitBO) {

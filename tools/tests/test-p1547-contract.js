@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const m=r('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),g=r('drivers/gpu/mali/hakios.mali_lab.h'),c=r('drivers/gpu/mali/hakios.mali.c'),cpp=r('drivers/gpu/mali/hakios.mali.cpp'),t=r('drivers/power/hakios.thermal_provider.c'),s=r('drivers/input/ssp/hakios.ssp.c');
+for(const k of ['p1547_functions.count<16','live<64','constants.size()>64','p1547::constant(key,c.type,c.index,c.name,nl,c.bytes,c.length)','if(!_p1547_owner)nmb_function_release(_handle)','f.p1547_owner=owner','p1547_fn_find(self,cacheKey)','p1547_fn_keep(self,cacheKey,function)','vertex=vertex.p1547_owner?:vertex','enabled && !options && !reflection && archives.empty()','p1547_compute_entries[8]','p1547_efficiency_target() && !options && !reflection','if(!_p1547_owner)nmb_compute_pipeline_release(_handle)','p1547_compute_keep(canonical,state)'])assert(m.includes(k),k);
+assert(m.indexOf('p1547_fn_find(self,cacheKey)')<m.indexOf('nmb_function_new_specialized(_handle'));
+for(const k of ['p1547_gpu_plan(p1547_gpu_spent_ms','p1547_gpu_clean(p1537_gpu_result','p1547_gpu_accounted_end=p1539_gpu_end','p1547_gpu_ready_locked(now,p1547_gpu_sessions!=0)','p1547_gpu_ticket_base=p1547_gpu_gates','p1539_gpu_limit=P1547_GPU_MAX_GATES-p1547_gpu_gates','p1547_gpu_stop_mask=stop_mask','last_failure.count || g3d_lab_wake_failed','p1547_gpu_stats,CTLTYPE_STRING|CTLFLAG_RD'])assert(g.includes(k),k);
+assert(c.includes('hakios_p1542_present_arm(p1547_present_ticket(p1539_gpu_jobs))')&&c.includes('ticket=p1547_present_ticket(ticket)'));
+assert(g.includes('p1537_gpu_used || !p1537_gpu_ready_locked(now)'));assert(!g.includes('p1537_gpu_used=0;')&&!g.includes('p1539_gpu_used=0;'));
+assert(cpp.indexOf('selector==kPanfrostMadvise && hakios_p1547_enabled()')>cpp.indexOf('if (!hakios_mali_ready())'));
+assert(cpp.includes('size==sizeof(r.madvise)')&&cpp.includes('p1547_madvise_unlocked')&&cpp.includes('if (s->client != NULL)'));
+for(const k of ['p1547_sensor_same','p1547_shub_invalidate(); /* arbitrary RPC/SSP command */','if(c.init_done || r!=SSP_FRAME_OK)p1547_shub_invalidate()','generation==p1547_shub_generation','p1547_shub_stats,CTLTYPE_STRING|CTLFLAG_RD','shub_put32(b + 5, 0)'])assert(s.includes(k),k);
+assert(t.includes('PE_parse_boot_argn("c47"')&&t.includes('old!=efficiency')&&t.includes('p1547_revision,CTLTYPE_INT')&&t.includes('fps=%u notify_fps=%u'));
+assert(r('drivers/map').includes('bsd/dev/hakios.p1547_policy.h'));
+console.log('PASS P1547 exact native cache ownership, global ticket budget, no-op lock removal, sensor rate and retained wrapped denial');
