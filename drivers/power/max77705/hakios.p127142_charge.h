@@ -48,7 +48,8 @@ static inline struct p142_charge_out p142_charge_step(struct p142_charge_state *
         if(i->temp<=500)s->cold=true;else if(i->temp>=1000)s->cold=false;
         if(i->temp<=1500)s->reduced=true;else if(i->temp>=2000)s->reduced=false;
     }
-    if(s->hot)o.reason|=P142_HOT;if(s->cold)o.reason|=P142_COLD;
+    if(s->hot){o.reason|=P142_HOT;}
+    if(s->cold){o.reason|=P142_COLD;}
     if(chg==4 || i->soc>=10000)s->full=true;
     else if(s->full && (i->uv<4280000 || i->soc<9800)){s->full=false;s->charging_s=0;}
     if(s->full)o.reason|=P142_FULL;
