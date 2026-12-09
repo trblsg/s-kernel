@@ -1058,9 +1058,9 @@ static void p1548_charger_step(const struct hakios_battery_state *b,bool battery
         p1548_latched=true;
     unsigned why=p1548_wdt_guard(&i,cc_valid,cc0,cc1,p1548_latched);
     unsigned rp=cc_valid?p1548_rp_ma(cc0,cc1):0;
+    unsigned cc_path=p1548_cc_path(&i,cc_valid,cc0,cc1);
     unsigned key=(unsigned)i.bc|((unsigned)cc0<<8)|((unsigned)cc1<<16)|((unsigned)i.host<<24);
-    bool eligible=!why && rp>=1500 && i.host && p142_source_of(i.bc)==P142_CDP &&
-        (i.ok&128) && p142_input_ma(i.c09)==500;
+    bool eligible=p1548_preview_guard(&i,why,rp,3)==0;
     if(!eligible)p1548_stable=0;
     else if(p1548_last_key!=key)p1548_stable=1;
     else if(p1548_stable<3)p1548_stable++;
@@ -1069,12 +1069,22 @@ static void p1548_charger_step(const struct hakios_battery_state *b,bool battery
     unsigned result=0;
     if(!why){
         uint8_t c00=0,c06=0,dtls=0,bc=0,cc_now0=0,cc_now1=0;
-        /* Recheck exact source and mode immediately before the write. */
-        if(read8(MUIC,MUIC_BC_STATUS,&bc) || read8(MUIC,0x0A,&cc_now0) ||
-           read8(MUIC,0x0B,&cc_now1) || read8(CHARGER,CHG_DTLS_01,&dtls) ||
-           read8(CHARGER,CHG_CNFG_00,&c00) || read8(CHARGER,CHG_CNFG_06,&c06) ||
-           bc!=i.bc || cc_now0!=cc0 || cc_now1!=cc1 || dtls!=i.dtls01 ||
-           c00!=i.c00 || (c06&~CHG_WDTCLR_MASK)!=(i.c06&~CHG_WDTCLR_MASK)){
+        uint8_t st1=0,ok=0,dtls00=0,dtls02=0,c02=0,c04=0,c09=0;
+        /* Recheck both independent physical witnesses, inherited limits,
+         * protection and source immediately before the pulse. Never
+         * extend an ambiguous/changed transaction. */
+        if(read8(MUIC,MUIC_BC_STATUS,&bc) || read8(MUIC,MUIC_USBC_STATUS1,&st1) ||
+           read8(MUIC,0x0A,&cc_now0) || read8(MUIC,0x0B,&cc_now1) ||
+           read8(CHARGER,CHG_INT_OK,&ok) || read8(CHARGER,0xB3,&dtls00) ||
+           read8(CHARGER,CHG_DTLS_01,&dtls) || read8(CHARGER,0xB5,&dtls02) ||
+           read8(CHARGER,CHG_CNFG_00,&c00) || read8(CHARGER,0xB9,&c02) ||
+           read8(CHARGER,0xBB,&c04) || read8(CHARGER,CHG_CNFG_06,&c06) ||
+           read8(CHARGER,0xC0,&c09) ||
+           bc!=i.bc || st1!=i.st1 || cc_now0!=cc0 || cc_now1!=cc1 ||
+           ok!=i.ok || dtls00!=i.dtls00 || dtls!=i.dtls01 || dtls02!=i.dtls02 ||
+           c00!=i.c00 || c02!=i.c02 || c04!=i.c04 || c09!=i.c09 ||
+           hakios_p127142_usb_host()!=i.host ||
+           (c06&~CHG_WDTCLR_MASK)!=(i.c06&~CHG_WDTCLR_MASK)){
             result=1; /* changed/failed preflight: no write */
             p1548_stable=0;target=0;
         }else{
@@ -1083,21 +1093,27 @@ static void p1548_charger_step(const struct hakios_battery_state *b,bool battery
                 p1548_errors++;p1548_latched=true;result=2;target=0;
             }else{
                 p1548_acks++;
-                uint8_t after00=0,after06=0,afterdtls=0;
+                uint8_t after00=0,after06=0,afterdtls=0,after02=0,after04=0,after09=0;
                 /* WDTCLR self-clears: verify preserved bits and live state,
                  * not a readback of the pulse bit as proof of timer reset. */
                 if(read8(CHARGER,CHG_CNFG_00,&after00) || read8(CHARGER,CHG_CNFG_06,&after06) ||
-                   read8(CHARGER,CHG_DTLS_01,&afterdtls) || after00!=c00 ||
-                   (after06&~CHG_WDTCLR_MASK)!=(c06&~CHG_WDTCLR_MASK) || (afterdtls&15)>4){
+                   read8(CHARGER,CHG_DTLS_01,&afterdtls) || read8(CHARGER,0xB9,&after02) ||
+                   read8(CHARGER,0xBB,&after04) || read8(CHARGER,0xC0,&after09) ||
+                   after00!=c00 || after02!=c02 || after04!=c04 || after09!=c09 ||
+                   (after06&~CHG_WDTCLR_MASK)!=(c06&~CHG_WDTCLR_MASK) || (afterdtls&15)>4 ||
+                   ((afterdtls>>4)&7)!=3){
                     p1548_errors++;p1548_latched=true;result=3;target=0;
                 }else{p1548_verified++;result=4;}
             }
         }
     }
     if(p1548_latched){why|=P1548_LATCH;p1548_stable=0;target=0;}
+    unsigned preview_guard=p1548_preview_guard(&i,why,rp,p1548_stable);
+    if(result!=4){preview_guard|=P1548_PRE_WDT;target=0;}
     uint64_t raw=(uint64_t)i.bc|((uint64_t)cc0<<8)|((uint64_t)cc1<<16)|
         ((uint64_t)i.valid<<24)|((uint64_t)cc_valid<<25)|((uint64_t)i.temp_valid<<26)|
-        ((uint64_t)i.host<<27)|((uint64_t)(i.dtls01&15)<<28)|((uint64_t)i.c00<<32);
+        ((uint64_t)i.host<<27)|((uint64_t)(i.dtls01&15)<<28)|((uint64_t)i.c00<<32)|
+        ((uint64_t)cc_path<<40)|((uint64_t)preview_guard<<48);
     uint64_t limits=(uint64_t)(i.valid?p142_input_ma(i.c09):0)|
         ((uint64_t)(i.valid?(i.c02&63)*50u:0)<<16)|((uint64_t)rp<<32)|((uint64_t)target<<48);
     uint64_t battery=(uint32_t)i.temp|((uint64_t)(uint32_t)(battery_ok?b->current_ua/1000:0)<<32);
@@ -1108,8 +1124,8 @@ static void p1548_charger_step(const struct hakios_battery_state *b,bool battery
     __atomic_store_n(&p1548_limits,limits,__ATOMIC_SEQ_CST);__atomic_store_n(&p1548_battery,battery,__ATOMIC_SEQ_CST);
     __atomic_store_n(&p1548_counts,counts,__ATOMIC_SEQ_CST);__atomic_store_n(&p1548_result,outcome,__ATOMIC_SEQ_CST);
     __atomic_fetch_add(&p1548_seq,1,__ATOMIC_SEQ_CST);
-    say("p1548-charger: at=%llu valid=%u cc_valid=%u bc=%02x cc0=%02x cc1=%02x rp_ma=%u host=%u stable=%u target_input_ma=%u input_ma=%u charge_ma=%u state=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d uv=%d soc=%d limit_writes=0\n",
-        (unsigned long long)at,i.valid,cc_valid,i.bc,cc0,cc1,rp,i.host,p1548_stable,target,
+    say("p1548-charger: policy_rev=2 at=%llu valid=%u cc_valid=%u bc=%02x cc0=%02x cc1=%02x rp_ma=%u cc_path=%u preview_guard=%u host=%u stable=%u target_input_ma=%u input_ma=%u charge_ma=%u state=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d uv=%d soc=%d limit_writes=0\n",
+        (unsigned long long)at,i.valid,cc_valid,i.bc,cc0,cc1,rp,cc_path,preview_guard,i.host,p1548_stable,target,
         i.valid?p142_input_ma(i.c09):0,i.valid?(i.c02&63)*50u:0,i.dtls01&15,why,result,
         p1548_acks,p1548_verified,p1548_errors,i.temp,battery_ok?b->current_ua/1000:0,i.uv,i.soc);
 }
@@ -1124,11 +1140,12 @@ static int p1548_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__
     uint64_t now=mach_absolute_time(),ns=0;
     if(at && now>=at)absolutetime_to_nanoseconds(now-at,&ns);
     unsigned age=at && now>=at && ns/1000000u<0xffffffffu?(unsigned)(ns/1000000u):0xffffffffu;
-    char buf[512];
-    snprintf(buf,sizeof(buf),"version=1 enabled=%u seq=%llu at=%llu age_ms=%u valid=%u cc_valid=%u temp_valid=%u bc=%02x cc0=%02x cc1=%02x host=%u state=%u c00=%02x input_ma=%u charge_ma=%u rp_ma=%u target_input_ma=%u stable=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d limit_writes=0 scope=wdt_only_target_preview",
+    char buf[640];
+    snprintf(buf,sizeof(buf),"version=1 policy_rev=2 enabled=%u seq=%llu at=%llu age_ms=%u valid=%u cc_valid=%u temp_valid=%u bc=%02x cc0=%02x cc1=%02x cc_path=%u preview_guard=%u host=%u state=%u c00=%02x input_ma=%u charge_ma=%u rp_ma=%u target_input_ma=%u stable=%u guard=%u result=%u kick_ack=%u verified=%u errors=%u battery=%d current_ma=%d limit_writes=0 scope=wdt_only_target_preview",
         __atomic_load_n(&p1548_charger_enabled,__ATOMIC_ACQUIRE),(unsigned long long)seq,(unsigned long long)at,age,
         (unsigned)((raw>>24)&1),(unsigned)((raw>>25)&1),(unsigned)((raw>>26)&1),(unsigned)(raw&255),
-        (unsigned)((raw>>8)&255),(unsigned)((raw>>16)&255),(unsigned)((raw>>27)&1),(unsigned)((raw>>28)&15),
+        (unsigned)((raw>>8)&255),(unsigned)((raw>>16)&255),(unsigned)((raw>>40)&255),(unsigned)((raw>>48)&255),
+        (unsigned)((raw>>27)&1),(unsigned)((raw>>28)&15),
         (unsigned)((raw>>32)&255),(unsigned)(lim&65535),(unsigned)((lim>>16)&65535),(unsigned)((lim>>32)&65535),(unsigned)(lim>>48),
         (unsigned)((res>>24)&255),(unsigned)(res&65535),(unsigned)((res>>16)&255),(unsigned)counts,(unsigned)(counts>>32),
         (unsigned)(res>>32),(int32_t)bat,(int32_t)(bat>>32));
@@ -1203,7 +1220,8 @@ battery_thread(void *arg, __unused wait_result_t result)
 	}
 	say("max77705: step 4: the chip, the gauge, the charger\n");
 	/* (a first answer missed is not the end: step 5 goes on asking, and reports once one comes) */
-	if (read8(PMIC, 0x01, &rev) != 0) {
+    bool pmic_rev_ok=read8(PMIC,0x01,&rev)==0;
+	if (!pmic_rev_ok) {
 		say("max77705: no answer at 0x%x (%x)\n", PMIC, bus.last_error);
 	} else {
 		say("max77705: version %u, revision %u\n", rev >> 3, rev & 7);
@@ -1265,8 +1283,10 @@ battery_thread(void *arg, __unused wait_result_t result)
 		fg_ticks = fg_s >= 5 && fg_s <= 600 ? (fg_s + POLL_MS / 2000) / (POLL_MS / 1000) : 0;
 		(void)PE_parse_boot_argn("max77705_wdt", &chg_wdt, sizeof(chg_wdt));
         if(hakios_p1548_requested() && board==&battery_boards[0]){
-            __atomic_store_n(&p1548_charger_enabled,1,__ATOMIC_RELEASE);
-            say("p1548-charger: guarded watchdog interval=20s input_limit=unchanged charge_limit=unchanged\n");
+            if(pmic_rev_ok && rev==3){
+                __atomic_store_n(&p1548_charger_enabled,1,__ATOMIC_RELEASE);
+                say("p1548-charger: policy_rev=2 guarded watchdog interval=20s pmic_rev=3 input_limit=unchanged charge_limit=unchanged\n");
+            }else say("p1548-charger: policy_rev=2 refused unknown or unsupported PMIC revision\n");
         }
 		if (chg_wdt) {
 			say("max77705: wdt: the charger's watchdog kicked every %u s while it is on (max77705_wdt=1)\n",
