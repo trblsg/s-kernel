@@ -34,12 +34,12 @@ static kern_return_t mach_vm_region_recurse(int map,mach_vm_address_t *a,mach_vm
     if(mode==6)*s=0;
     return 0;
 }
-${cut('struct p1556_vm_span {','struct p1545_surface_row {')}
+${cut('struct p1557_vm_leaf {','struct p1545_surface_row {')}
 ${cut('static p1556_vm_span p1556_vm_query','static void p1556_vm_observe')}
 int main(){
     auto r=p1556_vm_query(base,0x8000);
     assert(!r.reason && r.segments==1 && r.covered==0x8000 && r.suffix==0xf8000 && r.prot==3);
-    mode=1;calls=0;r=p1556_vm_query(base,0x8000);assert(!r.reason && r.segments==2 && r.covered==0x8000);
+    mode=1;calls=0;r=p1556_vm_query(base,0x8000);assert(!r.reason && r.segments==2 && r.covered==0x8000);assert(r.leaf[0].begin==0 && r.leaf[0].covered==0x4000 && r.leaf[1].begin==0x4000 && r.leaf[1].covered==0x4000 && r.leaf[1].tag==42);
     mode=2;calls=0;r=p1556_vm_query(base,0x8000);assert(r.reason==8 && r.segments==1 && r.covered==0x4000);
     mode=3;calls=0;r=p1556_vm_query(base,0x8000);assert(r.reason==1 && r.kr==5);
     mode=4;r=p1556_vm_query(base,0x8000);assert(r.reason==2 && r.count==1);

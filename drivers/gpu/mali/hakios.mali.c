@@ -3955,6 +3955,16 @@ static int p1555_vm(__unused struct sysctl_oid *o,__unused void *a,int b,struct 
 #define P1555_VM(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1555_vm##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1555_vm,"A","Producer own-task VM region metadata")
 P1555_VM(0);P1555_VM(1);P1555_VM(2);P1555_VM(3);P1555_VM(4);P1555_VM(5);P1555_VM(6);P1555_VM(7);
 P1555_VM(8);P1555_VM(9);P1555_VM(10);P1555_VM(11);P1555_VM(12);P1555_VM(13);P1555_VM(14);P1555_VM(15);
+extern void hakios_p1557_leaf_page(unsigned page,char *out,size_t size);
+static int p1557_leaf(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>=32)return EINVAL;
+    char out[1280];hakios_p1557_leaf_page((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1557_LEAF(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1557_leaf##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1557_leaf,"A","Per-leaf VM metadata not ownership")
+P1557_LEAF(0);P1557_LEAF(1);P1557_LEAF(2);P1557_LEAF(3);P1557_LEAF(4);P1557_LEAF(5);P1557_LEAF(6);P1557_LEAF(7);
+P1557_LEAF(8);P1557_LEAF(9);P1557_LEAF(10);P1557_LEAF(11);P1557_LEAF(12);P1557_LEAF(13);P1557_LEAF(14);P1557_LEAF(15);
+P1557_LEAF(16);P1557_LEAF(17);P1557_LEAF(18);P1557_LEAF(19);P1557_LEAF(20);P1557_LEAF(21);P1557_LEAF(22);P1557_LEAF(23);
+P1557_LEAF(24);P1557_LEAF(25);P1557_LEAF(26);P1557_LEAF(27);P1557_LEAF(28);P1557_LEAF(29);P1557_LEAF(30);P1557_LEAF(31);
 static uint64_t p1544_hash_until;
 static bool p1544_hash_live(void){
     uint64_t until=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE);

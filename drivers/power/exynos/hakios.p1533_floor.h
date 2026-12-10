@@ -387,7 +387,10 @@ static int p1545_flush_ticket(__unused struct sysctl_oid *o,__unused void *a,__u
     int v=0;
     if(p1545_floor_profile && p1537_is_active() && __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==1 && now<p1533_queue_until){
         unsigned mask=p1533_guard(1,now,true);
-        if(last && (now<last || now-last<p1274_ticks_ms(300)))mask|=8192u;
+        /* P1557: a recent *completed* I/O need not reject a ticket for
+         * an already-due normal flush. ACTIVE admission still requires
+         * 300ms of quiet AFTER the real flush and the full live guards. */
+        if(last && (now<last || (!hakios_p1557_requested() && now-last<p1274_ticks_ms(300))))mask|=8192u;
         if(__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE))mask|=16u;
         if(p1545_witnesses>=2 || p1534_flush_fresh(now))mask|=65536u;
         p1545_pre_checks++;p1545_pre_mask|=mask;

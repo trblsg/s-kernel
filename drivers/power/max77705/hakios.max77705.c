@@ -531,17 +531,17 @@ static int p1554_irq_history(__unused struct sysctl_oid *o,__unused void *a,int 
 }
 #define P1554_IRQ(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1554_irq_history##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1554_irq_history,"A","Immutable observed CCIC event records")
 P1554_IRQ(0);P1554_IRQ(1);P1554_IRQ(2);P1554_IRQ(3);
-static void p1553_irq_observe(void){
-    if(!__atomic_load_n(&p1553_irq_enable,__ATOMIC_ACQUIRE))return;
+static bool p1553_irq_drain(bool force,uint8_t *latch){
+    if(!__atomic_load_n(&p1553_irq_enable,__ATOMIC_ACQUIRE))return false;
     static unsigned divider,logs,critical_logs,identity_attempts,por_events,hardreset_events,initial_por;
     static bool baseline;
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
-    if(!watch && (++divider%4u)!=1u)return;
+    if(!force && !watch && (++divider%4u)!=1u)return false;
     if(!__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE)){
         uint8_t id[2]={0};
-        if(identity_attempts>=3u)return;
+        if(identity_attempts>=3u)return false;
         identity_attempts++;
-        if(locked_read(MUIC,0,id,sizeof(id)) || id[0]!=0x13 || id[1]!=0x32)return;
+        if(locked_read(MUIC,0,id,sizeof(id)) || id[0]!=0x13 || id[1]!=0x32)return false;
         __atomic_store_n(&p1553_irq_identity,1,__ATOMIC_RELEASE);
     }
     uint8_t irq[3]={0},a[3]={0},cc[4]={0};
@@ -572,7 +572,10 @@ static void p1553_irq_observe(void){
     uint64_t raw=(old&0xffffffu)|irq[0]|((uint64_t)irq[1]<<8)|((uint64_t)irq[2]<<16);
     __atomic_store_n(&p1553_irq_word,(gen<<25)|((uint64_t)event_ok<<24)|raw,__ATOMIC_RELEASE);
     __atomic_store_n(&p1553_irq_at,event_ok?mach_absolute_time():0,__ATOMIC_RELEASE);
+    if(latch)memcpy(latch,irq,3);
+    return event_ok;
 }
+static void p1553_irq_observe(void){(void)p1553_irq_drain(false,NULL);}
 static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
@@ -612,6 +615,77 @@ static void p1556_cc_controls(bool bc_ok,uint8_t bc){
     if(b>=0 && p1556_probe_tuple())c=usbsw_read_opcode(0x0f);
     say("p1556-cc-controls: ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=read_opcode_not_permission\n",a,b,c);
 }
+/* P1557: vendor AP command completion (UIC bit7) must be fresh.
+ * All latch consumption is routed through the existing lifecycle owner;
+ * never discard CC/PD/SYSMSG alongside an opcode acknowledgement.
+ * No config writes, resets, masks or role changes. */
+static bool p1557_clean_latch(uint8_t *irq){
+    return !(irq[0]&0x7fu) && !irq[1] && !irq[2] &&
+        !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE);
+}
+static int p1557_cc_read(uint8_t opcode){
+    if(opcode!=0x0b && opcode!=0x0d && opcode!=0x0f)return -1;
+    uint8_t irq[3]={0},answer[2]={0};
+    if(!p1556_probe_tuple() || !p1553_irq_drain(true,irq) || !p1557_clean_latch(irq))return -2;
+    if(!p1556_probe_tuple())return -2;
+    uint8_t w1[2]={OPCODE_WRITE,opcode},w2[2]={OPCODE_WRITE_END,0};
+    lck_mtx_lock(bus_lock);
+    uint32_t e=hakios_hsi2c_message(&bus,MUIC,false,w1,2,true);
+    if(!e)e=hakios_hsi2c_message(&bus,MUIC,false,w2,2,true);
+    lck_mtx_unlock(bus_lock);
+    if(e)return -3;
+    for(unsigned i=0;i<10;i++){
+        delay_for_interval(10,NSEC_PER_MSEC);
+        if(!p1553_irq_drain(true,irq) || !p1557_clean_latch(irq))return -4;
+        if(!p1556_probe_tuple())return -5;
+        if(!(irq[0]&0x80u))continue;
+        if(locked_read(MUIC,OPCODE_READ,answer,2) || answer[0]!=opcode)return -6;
+        return answer[1];
+    }
+    return -7;
+}
+static uint64_t p1557_cc_result;
+static void p1557_cc_controls(bool bc_ok,uint8_t bc){
+    static bool attempted;
+    if(attempted || !bc_ok || bc!=0x82 || !p1556_probe_tuple())return;
+    attempted=true;
+    int a=p1557_cc_read(0x0b),b=-8,c=-8;
+    if(a>=0)b=p1557_cc_read(0x0d);
+    if(b>=0)c=p1557_cc_read(0x0f);
+    __atomic_store_n(&p1557_cc_result,(1ull<<48)|(uint16_t)a|((uint64_t)(uint16_t)b<<16)|((uint64_t)(uint16_t)c<<32),__ATOMIC_RELEASE);
+    say("p1557-cc-controls: ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=fresh_apcmdres_not_permission\n",a,b,c);
+}
+/* Retained result, including a bounded failed attempt, not permission. */
+static int p1557_cc_audit(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t w=__atomic_load_n(&p1557_cc_result,__ATOMIC_ACQUIRE);
+    char out[192];snprintf(out,sizeof(out),"version=1 attempted=%u ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=fresh_apcmdres_not_permission",
+        (unsigned)(w>>48),(int)(int16_t)w,(int)(int16_t)(w>>16),(int)(int16_t)(w>>32));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1557_cc_audit,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1557_cc_audit,"A","Retained read opcode completion");
+ /* One immutable first USB-worker snapshot. Not a bootloader snapshot:
+ * earlier platform initialization may already have touched this IC. */
+static uint64_t p1557_boot_raw,p1557_boot_id;
+static unsigned p1557_boot_ready;
+static void p1557_capture_handoff(void){
+    uint8_t a[3]={0},c[4]={0},id[2]={0},m[4]={0};
+    bool av=!locked_read(MUIC,0x06,a,sizeof(a)),cv=!locked_read(MUIC,0x0a,c,sizeof(c));
+    bool iv=!locked_read(MUIC,0,id,sizeof(id)),mv=!locked_read(MUIC,0x0e,m,sizeof(m));
+    p1557_boot_raw=(uint64_t)a[0]|((uint64_t)a[1]<<8)|((uint64_t)a[2]<<16)|((uint64_t)c[0]<<24)|((uint64_t)c[1]<<32)|((uint64_t)c[2]<<40)|((uint64_t)c[3]<<48);
+    p1557_boot_id=(uint64_t)id[0]|((uint64_t)id[1]<<8)|((uint64_t)m[0]<<16)|((uint64_t)m[1]<<24)|((uint64_t)m[2]<<32)|((uint64_t)m[3]<<40);
+    __atomic_store_n(&p1557_boot_ready,16u|av|((unsigned)cv<<1)|((unsigned)iv<<2)|((unsigned)mv<<3),__ATOMIC_RELEASE);
+}
+static int p1557_cc_handoff(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned ready=__atomic_load_n(&p1557_boot_ready,__ATOMIC_ACQUIRE);
+    uint64_t v=ready?p1557_boot_raw:0,w=ready?p1557_boot_id:0;
+    char out[320];snprintf(out,sizeof(out),"version=1 ready=%u valid=%u st1=%02x sysmsg=%02x bc=%02x cc0=%02x cc1=%02x pd0=%02x pd1=%02x hw=%02x fw=%02x masks=%02x/%02x/%02x/%02x scope=first_usb_worker_not_bootloader",
+        !!(ready&16u),ready&15u,(unsigned)(v&255),(unsigned)((v>>8)&255),(unsigned)((v>>16)&255),(unsigned)((v>>24)&255),(unsigned)((v>>32)&255),(unsigned)((v>>40)&255),(unsigned)((v>>48)&255),
+        (unsigned)(w&255),(unsigned)((w>>8)&255),(unsigned)((w>>16)&255),(unsigned)((w>>24)&255),(unsigned)((w>>32)&255),(unsigned)((w>>40)&255));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1557_cc_handoff,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1557_cc_handoff,"A","First USB worker status before opcode work");
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -622,6 +696,8 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
     const bool track_p1549=hakios_p1549_requested()!=0;
     const bool track_p1552=hakios_p1552_requested()!=0;
     const bool track_p1553=hakios_p1553_requested()!=0;
+    const bool track_p1557=hakios_p1557_requested()!=0;
+    if(track_p1557)p1557_capture_handoff();
 
 	for (;;) {
 		uint8_t bc = 0;
@@ -692,7 +768,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
         /* All CONTROL1 reads/writes for this iteration have completed.
          * Never drain opcode response while another owner is waiting. */
         if(track_p1553){
-            p1556_cc_controls(bc_ok,bc);
+            if(track_p1557)p1557_cc_controls(bc_ok,bc);else p1556_cc_controls(bc_ok,bc);
             p1553_irq_observe();
             p1552_cc_observe(bc_ok,bc,true);
         }

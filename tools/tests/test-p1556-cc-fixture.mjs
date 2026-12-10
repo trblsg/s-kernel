@@ -58,4 +58,4 @@ int main(void){
  return 0;
 }
 `;
-fs.writeFileSync(process.argv[2],pre+cut('static int\nusbsw_read_opcode','static int usbsw_read(void)')+cut('static bool p1556_probe_tuple','static void\nusbsw_thread')+post);
+fs.writeFileSync(process.argv[2],pre+cut('static int\nusbsw_read_opcode','static int usbsw_read(void)')+cut('static bool p1556_probe_tuple','/* P1557: vendor')+post);

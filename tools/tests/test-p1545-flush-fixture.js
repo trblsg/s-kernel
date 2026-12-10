@@ -20,7 +20,8 @@ struct sysctl_req{void *newptr;size_t newlen;};
 static int returned;
 static uint64_t now,p1533_ufs_last,p1533_queue_until,p1545_pre_at,p1545_last_witness,p1534_flush_at;
 static unsigned p1545_floor_profile,p1533_phase,p1545_witnesses,p1533_ufs_refs,p1533_seq,p1545_pre_seq,p1533_cancel,p1545_pre_checks,p1545_pre_mask,p1545_witness_rejects;
-static unsigned guard,wakes;static bool saver=true,awake=true,active=true;
+static unsigned guard,wakes;static bool saver=true,awake=true,active=true,p1557;
+static bool hakios_p1557_requested(void){return p1557;}
 static bool p1537_is_active(void){return active;}
 static int p1277_auto_lock,boost_event;
 typedef void *event_t;
@@ -49,7 +50,8 @@ int main(void){
  now=8000;assert(ticket()==0);assert(done(7,8001,8002)==ECANCELED);
  p1545_witnesses=0;p1534_flush_at=0;p1533_phase=2;assert(ticket()==0);
  p1533_phase=1;active=false;assert(ticket()==0);active=true;saver=false;assert(ticket()==-EPERM);assert(done(7,8001,8002)==EPERM);
- puts("PASS P1545 prequiet ticket, real timestamp, bounded second witness, stale/identity refusals");return 0;
+ saver=true;p1557=true;now=8100;p1533_ufs_last=8050;assert(ticket()==7);p1533_ufs_refs=1;assert(ticket()==0);p1533_ufs_refs=0;guard=16;assert(ticket()==0);guard=0;p1533_ufs_last=8200;assert(ticket()==0);
+ puts("PASS P1545/P1557 prequiet ticket, real timestamp, bounded second witness, stale/identity refusals");return 0;
 }
 `;
 fs.writeFileSync(process.argv[2],pre+f.slice(a,z)+post);

@@ -11,7 +11,7 @@ assert(t.includes('PE_parse_boot_argn("c52"')&&t.includes('!old && !now && !inte
 assert(g.includes('p1552_gl_policy')&&g.includes('hakios_p1552_gl_stride()')&&g.includes('if(req->newptr)return EPERM;'));
 for(const k of ['kern.hakios.p1552_gl_policy','pair[0]==1','if(!stride_ok || !mode_ok)','if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row)','if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, alignment)','image->shared){e->p1552_shared_elided++;return;}','p1552-gl-efficiency:','now-e->p11_poll_us<250000u'])assert(e.includes(k),k);
 assert(f.includes('hakios_p1552_requested()?12000u:8000u')&&f.includes('p1274_ticks_ms(180000)')&&f.includes('p1545_witnesses<2'));
-assert(u.includes('p1552_looks>=8u')&&u.includes('P1552_TIDS 64')&&u.includes('p1552_next_look')&&u.includes('scope=libproc_raw_deltas_not_wakeups')&&u.includes('if(!p1552_sampled){p1552_prev_n=0;'));
+assert(u.includes('p1552_looks>=8u')&&u.includes('P1552_TIDS 64')&&u.includes('p1552_next_look')&&u.includes('scope=libproc_raw_deltas_not_wakeups')&&u.includes('if(!p1552_sampled){')&&u.includes('else {p1552_prev_n=0;p1552_prev_at=0;')&&u.includes('p1557_pair_fresh('));
 assert(r('xnu/p1545-surface-provenance.mjs').includes('p1552_surface_enabled,"c52",0'));
 assert(r('drivers/map').includes('bsd/dev/hakios.p1552_source.h'));
 console.log('PASS P1552 real tuple correction, two coherent source paths, read-only CC observer, GL/floor and bounded idle evidence');

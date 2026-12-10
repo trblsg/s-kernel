@@ -63,6 +63,7 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 static uintptr_t slide;
 static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on;
 static unsigned p1556_wrap_method,p1556_wrap_struct,p1556_wrap_early,p1556_wrap_scalars;
+static uint64_t p1557_hook_at;
 static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
 static unsigned p1553_wrap_attempts,p1554_wrap_published;
 static unsigned p1555_wrap_stage[5];
@@ -98,6 +99,7 @@ static void p1554_wrap_replay(void){
         count++;say("%s",p1554_wrap_bank[i].row);
         for(unsigned j=0;j<6 && p1554_wrap_bank[i].callers[j][0];j++)say("%s",p1554_wrap_bank[i].callers[j]);
     }
+    if(p1557_hook_at)say("p1557-hook-ready: pid=%d profile_at=%llu scope=constructor_profile_not_binding\n",getpid(),(unsigned long long)p1557_hook_at);
     if(p1556_input_on)say("p1556-wrap-hook: method=%u struct=%u early=%u scalar=%u scope=selector6_hook_entries\n",
         __atomic_load_n(&p1556_wrap_method,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_struct,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_early,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_scalars,__ATOMIC_RELAXED));
     if(p1555_input_on)say("p1555-wrap-stages: called=%u abi=%u geometry=%u reply=%u service=%u scope=interpose_coverage\n",
@@ -2305,7 +2307,8 @@ hakios_init(void)
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
         if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
-            p1556_input_on=s9_has_boot_flag(arguments,"c56=1");
+            if(s9_has_boot_flag(arguments,"c57=1"))p1557_hook_at=mach_absolute_time();
+            p1556_input_on=s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1");
             p1555_input_on=s9_has_boot_flag(arguments,"c55=1") || p1556_input_on;
             p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;
