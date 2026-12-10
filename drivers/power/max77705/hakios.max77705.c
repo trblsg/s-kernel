@@ -599,7 +599,7 @@ static void p1549_link_observe(bool valid,uint8_t bc){
 /* Same opcode owner, once per boot. Read requests only, not CC control
  * writes. A timeout aborts the remaining audit. No admission uses this. */
 static bool p1556_probe_tuple(void){
-    if(!__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE) ||
+    if(__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE)!=1u ||
        !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))return false;
     uint8_t cc[4]={0},bc=0;
@@ -686,6 +686,76 @@ static int p1557_cc_handoff(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1557_cc_handoff,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1557_cc_handoff,"A","First USB worker status before opcode work");
+/* P1558: the only exception is for diagnostic READ requests on the
+ * exact initial historical event. Never clear the current quarantine.
+ * Any new CC/PD/UIC event or failed drain permanently ends this audit. */
+static unsigned p1558_audit_reason;
+static bool p1558_history_ok(void){
+    if(!__atomic_load_n(&p1554_irq_ready[0],__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE)!=1u)return false;
+    const struct p1554_irq_row *r=&p1554_irq_rows[0];
+    return r->seq==1 && !r->baseline && r->valid && r->latch_ok && r->reason==8 &&
+        r->water==1 && r->irq[0]==0x84 && r->irq[1]==0x51 && !r->irq[2] &&
+        r->a[1]==5 && r->a[2]==0x82 && r->cc[0]==0 && r->cc[1]==8 &&
+        r->cc[2]==0 && r->cc[3]==7;
+}
+static bool p1558_probe_tuple(void){
+    unsigned request=__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE);
+    if(request==1u)return p1556_probe_tuple();
+    if(request!=2u || !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+       !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE) || !p1558_history_ok())return false;
+    uint8_t a[3]={0},cc[4]={0};
+    return !locked_read(MUIC,0x06,a,sizeof(a)) && a[0]==0x2f && a[1]==5 && a[2]==0x82 &&
+        !locked_read(MUIC,0x0a,cc,sizeof(cc)) && cc[0]==0 && cc[1]==8 && cc[2]==0 && cc[3]==7;
+}
+static bool p1558_clean_latch(const uint8_t *irq){
+    return !(irq[0]&0x7fu) && !irq[1] && !irq[2];
+}
+static int p1558_cc_read(uint8_t opcode){
+    if(opcode!=0x0b && opcode!=0x0d && opcode!=0x0f)return -1;
+    uint8_t irq[3]={0},answer[2]={0};
+    if(!p1558_probe_tuple() || !p1553_irq_drain(true,irq) ||
+       !p1558_clean_latch(irq) || !p1558_probe_tuple())return -2;
+    uint8_t w1[2]={OPCODE_WRITE,opcode},w2[2]={OPCODE_WRITE_END,0};
+    lck_mtx_lock(bus_lock);
+    uint32_t e=hakios_hsi2c_message(&bus,MUIC,false,w1,2,true);
+    if(!e)e=hakios_hsi2c_message(&bus,MUIC,false,w2,2,true);
+    lck_mtx_unlock(bus_lock);
+    if(e)return -3;
+    for(unsigned i=0;i<10;i++){
+        delay_for_interval(10,NSEC_PER_MSEC);
+        if(!p1553_irq_drain(true,irq) || !p1558_clean_latch(irq))return -4;
+        if(!p1558_probe_tuple())return -5;
+        if(!(irq[0]&0x80u))continue;
+        if(locked_read(MUIC,OPCODE_READ,answer,2) || answer[0]!=opcode)return -6;
+        return answer[1];
+    }
+    return -7;
+}
+static void p1558_cc_controls(bool bc_ok,uint8_t bc){
+    static bool attempted;
+    if(attempted)return;
+    unsigned request=__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE);
+    unsigned why=(!bc_ok || bc!=0x82?1u:0u)|(!request?2u:0u)|
+        (request==2u && !p1558_history_ok()?4u:0u);
+    if(!why && !p1558_probe_tuple())why|=8u;
+    __atomic_store_n(&p1558_audit_reason,why,__ATOMIC_RELEASE);
+    if(why)return;
+    attempted=true;
+    int a=p1558_cc_read(0x0b),b=-8,c=-8;
+    if(a>=0)b=p1558_cc_read(0x0d);
+    if(b>=0)c=p1558_cc_read(0x0f);
+    __atomic_store_n(&p1557_cc_result,(1ull<<48)|(uint16_t)a|((uint64_t)(uint16_t)b<<16)|((uint64_t)(uint16_t)c<<32),__ATOMIC_RELEASE);
+    say("p1558-cc-controls: request=%u ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=diagnostic_not_permission\n",request,a,b,c);
+}
+static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];snprintf(out,sizeof(out),"version=1 reason=%u request=%u irq_block=%u observations=%u scope=diagnostic_not_permission",
+        __atomic_load_n(&p1558_audit_reason,__ATOMIC_ACQUIRE),__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE),__atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -697,6 +767,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
     const bool track_p1552=hakios_p1552_requested()!=0;
     const bool track_p1553=hakios_p1553_requested()!=0;
     const bool track_p1557=hakios_p1557_requested()!=0;
+    const bool track_p1558=hakios_p1558_requested()!=0;
     if(track_p1557)p1557_capture_handoff();
 
 	for (;;) {
@@ -768,7 +839,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
         /* All CONTROL1 reads/writes for this iteration have completed.
          * Never drain opcode response while another owner is waiting. */
         if(track_p1553){
-            if(track_p1557)p1557_cc_controls(bc_ok,bc);else p1556_cc_controls(bc_ok,bc);
+            if(track_p1558)p1558_cc_controls(bc_ok,bc);else if(track_p1557)p1557_cc_controls(bc_ok,bc);else p1556_cc_controls(bc_ok,bc);
             p1553_irq_observe();
             p1552_cc_observe(bc_ok,bc,true);
         }
@@ -1539,6 +1610,7 @@ battery_thread(void *arg, __unused wait_result_t result)
     p1552_input_profile=p1551_profile && hakios_p1552_requested();
     p1553_input_profile=p1552_input_profile && hakios_p1553_requested();
     p1556_input_profile=p1553_input_profile && hakios_p1556_requested();
+    p1558_input_profile=p1556_input_profile && hakios_p1558_requested();
     if(p1553_input_profile)__atomic_store_n(&p1553_irq_enable,1,__ATOMIC_RELEASE);
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {

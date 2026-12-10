@@ -61,7 +61,9 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
-static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on;
+static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on,p1558_input_on;
+static unsigned p1558_method_all,p1558_struct_all;
+static uint64_t p1558_dispatch_count[32],p1558_dispatch_ticks[32];
 static unsigned p1556_wrap_method,p1556_wrap_struct,p1556_wrap_early,p1556_wrap_scalars;
 static uint64_t p1557_hook_at;
 static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
@@ -102,6 +104,7 @@ static void p1554_wrap_replay(void){
     if(p1557_hook_at)say("p1557-hook-ready: pid=%d profile_at=%llu scope=constructor_profile_not_binding\n",getpid(),(unsigned long long)p1557_hook_at);
     if(p1556_input_on)say("p1556-wrap-hook: method=%u struct=%u early=%u scalar=%u scope=selector6_hook_entries\n",
         __atomic_load_n(&p1556_wrap_method,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_struct,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_early,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_scalars,__ATOMIC_RELAXED));
+    if(p1558_input_on)say("p1558-wrap-entry: method_all=%u struct_all=%u scope=public_hooks_all_selectors_not_binding\n",__atomic_load_n(&p1558_method_all,__ATOMIC_RELAXED),__atomic_load_n(&p1558_struct_all,__ATOMIC_RELAXED));
     if(p1555_input_on)say("p1555-wrap-stages: called=%u abi=%u geometry=%u reply=%u service=%u scope=interpose_coverage\n",
         __atomic_load_n(&p1555_wrap_stage[0],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[1],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[2],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[3],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[4],__ATOMIC_RELAXED));
     say("p1554-wrap-coverage: retained=%u candidates=%u published=%u scope=process_lifetime_bounded_replay\n",count,__atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED),__atomic_load_n(&p1554_wrap_published,__ATOMIC_RELAXED));
@@ -194,6 +197,7 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
 }
 static kern_return_t p1553_call_method(io_connect_t conn,uint32_t selector,const uint64_t *input,uint32_t input_count,
     const void *in,size_t in_size,uint64_t *output,uint32_t *output_count,void *out,size_t *out_size){
+    if(p1558_input_on)__atomic_fetch_add(&p1558_method_all,1,__ATOMIC_RELAXED);
     if(selector==6){__atomic_fetch_add(&p1556_wrap_method,1,__ATOMIC_RELAXED);if(!p1553_input_on)__atomic_fetch_add(&p1556_wrap_early,1,__ATOMIC_RELAXED);if(input_count)__atomic_fetch_add(&p1556_wrap_scalars,1,__ATOMIC_RELAXED);}
     bool track=p1553_input_on && selector==6 && input_count==0 && !p1553_wrap_reporting;
     if(track)p1553_wrap_depth++;
@@ -202,6 +206,7 @@ static kern_return_t p1553_call_method(io_connect_t conn,uint32_t selector,const
     return kr;
 }
 static kern_return_t p1553_call_struct(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,void *out,size_t *out_size){
+    if(p1558_input_on)__atomic_fetch_add(&p1558_struct_all,1,__ATOMIC_RELAXED);
     if(selector==6){__atomic_fetch_add(&p1556_wrap_struct,1,__ATOMIC_RELAXED);if(!p1553_input_on)__atomic_fetch_add(&p1556_wrap_early,1,__ATOMIC_RELAXED);}
     bool track=p1553_input_on && selector==6 && !p1553_wrap_reporting;
     if(track)p1553_wrap_depth++;
@@ -1478,7 +1483,9 @@ sensor_send(IOHIDServiceClientRef service, struct service *made, IOHIDEventRef e
         if(timed)began=mach_absolute_time();
     }
 	IOHIDVirtualServiceClientDispatchEvent(service, event);
-    if(timed){p1553_hid_ticks+=mach_absolute_time()-began;p1553_hid_samples++;}
+    if(timed){uint64_t dt=mach_absolute_time()-began;p1553_hid_ticks+=dt;p1553_hid_samples++;
+        if(p1558_input_on){p1558_dispatch_ticks[type]+=dt;p1558_dispatch_count[type]++;}
+    }
 	if (made != NULL) {
         if(p1553_input_on){
             /* Retain new event before lock, release old after swap.
@@ -1922,6 +1929,9 @@ sensors_thread(void *arg)
                 uint64_t sent=0;for(unsigned k=0;k<32;k++)sent+=p1553_hid_sent[k];
                 say("p1553-sensors: reads=%llu records=%llu multi=%llu max_batch=%u hid_sent=%llu timed_calls=%llu dispatch_ticks=%llu scope=cumulative_no_rate_change\n",
                     (unsigned long long)reads,(unsigned long long)records,(unsigned long long)multi,max_batch,(unsigned long long)sent,(unsigned long long)p1553_hid_samples,(unsigned long long)p1553_hid_ticks);
+                if(p1558_input_on){const unsigned types[]={HID_EVENT_ACCELEROMETER,20,21,HID_EVENT_ALS,HID_EVENT_PROXIMITY};
+                    for(unsigned z=0;z<sizeof(types)/sizeof(types[0]);z++){unsigned t=types[z];
+                        say("p1558-hid: type=%u sent=%llu timed=%llu dispatch_ticks=%llu scope=dispatch_only_not_consumer_cpu\n",t,(unsigned long long)p1553_hid_sent[t],(unsigned long long)p1558_dispatch_count[t],(unsigned long long)p1558_dispatch_ticks[t]);}}
                 say("p1553-sensor-types: accel=%llu/%llu gyro=%llu/%llu mag=%llu/%llu light=%llu/%llu prox=%llu/%llu scope=records_then_events\n",
                     (unsigned long long)count[HAKIOS_SENSOR_ACCEL],(unsigned long long)p1553_hid_sent[HID_EVENT_ACCELEROMETER],
                     (unsigned long long)count[HAKIOS_SENSOR_GYRO],(unsigned long long)p1553_hid_sent[20],
@@ -2307,8 +2317,9 @@ hakios_init(void)
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
         if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
-            if(s9_has_boot_flag(arguments,"c57=1"))p1557_hook_at=mach_absolute_time();
-            p1556_input_on=s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1");
+            p1558_input_on=s9_has_boot_flag(arguments,"c58=1");
+            if(s9_has_boot_flag(arguments,"c57=1") || p1558_input_on)p1557_hook_at=mach_absolute_time();
+            p1556_input_on=s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1");
             p1555_input_on=s9_has_boot_flag(arguments,"c55=1") || p1556_input_on;
             p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;

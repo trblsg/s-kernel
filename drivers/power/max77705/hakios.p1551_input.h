@@ -5,7 +5,7 @@
  * CC71/08 remain WDT-only evidence, never permission to increase current.
  * One bounded input-only lease. No change to charge, float, mode, USB
  * descriptor, WDTEN or PD/AFC. Polling is NOT an atomic detach interlock. */
-static bool p1556_input_profile;
+static bool p1556_input_profile,p1558_input_profile;
 static unsigned p1556_renewals,p1556_detail,p1556_sessions;
 static bool p1551_used,p1551_active,p1551_raised,p1551_rollback_attempted,p1551_rollback_verified,p1551_fault;
 static unsigned p1551_guard,p1551_stable,p1551_ma;
@@ -159,6 +159,14 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
            p1548_inherited_limit(&x.i) && !p1553_lifecycle.blocked &&
            !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))
             __atomic_store_n(&p1556_probe_allowed,1,__ATOMIC_RELEASE);
+        /* Separate request for a read-only audit on the historical P1557
+         * tuple. Worker independently checks exact immutable IRQ history.
+         * This value is never consumed by current admission. */
+        else if(p1558_input_profile && (why&4u) && !(why&~(4u|256u)) &&
+            detail==5u && x.cc_valid && x.cc0==0 && x.cc1==8 && x.i.bc==0x82 &&
+            p1548_inherited_limit(&x.i) && p1552_wired_ok(&x.i,c12_ok,c12) &&
+            !p1553_lifecycle.blocked && __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))
+            __atomic_store_n(&p1556_probe_allowed,2,__ATOMIC_RELEASE);
     }
     if(p1552_input_profile && (why&~256u) && !p1556_input_profile)__atomic_store_n(&p1552_watch_cc,0,__ATOMIC_RELEASE);
     p1551_ma=x.i.valid?p142_input_ma(x.i.c09):0;

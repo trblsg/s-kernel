@@ -57,6 +57,7 @@
 #include <unistd.h>
 
 #include "gnss_chip.h"
+#include "p1558_status.h"
 
 /* ---- libxpc: the SDK carries no headers for it, the library is in libSystem ---------------------------- */
 
@@ -1389,8 +1390,19 @@ static double p1535_status_at;
 static bool p1535_status_idle;
 static unsigned long p1535_status_writes,p1535_status_skips;
 static bool p1535_idle_status(void){return !running && !have_last && [state isEqualToString:@"off"] && !last_error;}
+static bool p1558_status_on;
+static NSDictionary *p1558_last_semantic;
+static unsigned long p1558_status_same,p1558_status_saved,p1558_status_failed;
 static void
-write_status(void)
+p1558_status_profile(void)
+{
+    char args[4096]={0};size_t n=sizeof(args)-1;
+    if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
+    args[n]=0;
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && !strncmp(p,"c58=1",5) && (!p[5] || p[5]==' ')){p1558_status_on=true;break;}
+}
+static void
+write_status_impl(bool forced)
 {
 	@autoreleasepool {
 		NSMutableDictionary *d = [NSMutableDictionary dictionary];
@@ -1441,6 +1453,21 @@ write_status(void)
 		diag_status(d);
 		bool idle=p1535_idle_status();
 		if(idle)d[@"idleHeartbeatSeconds"]=@10;
+        NSDictionary *semantic=nil;
+        if(p1558_status_on){
+            /* Ignore only elapsed UI timers; all state, error, fix,
+             * satellite, receiver and diagnostic values remain exact.
+             * A position fix (even stale) retains the 1s publication. */
+            NSMutableDictionary *m=[d mutableCopy];
+            [m removeObjectForKey:@"receiverOnSeconds"];
+            [m removeObjectForKey:@"searchSeconds"];
+            semantic=m;
+            bool same=p1558_last_semantic && [semantic isEqualToDictionary:p1558_last_semantic];
+            if(same)p1558_status_same++;
+            if(p1558_status_skip(true,forced,idle,type>=2,same,mono_s(),p1535_status_at)){
+                p1558_status_saved++;return;
+            }
+        }
 		d[@"updated"] = [NSDate date];
 		NSData *data = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0
 		                                                        options:0 error:nil];
@@ -1453,11 +1480,15 @@ write_status(void)
 			close(fd);
 			if (ok && rename(STATUS_DIR "/.status.plist.new", STATUS_FILE) == 0) {
 				p1535_status_at=mono_s();p1535_status_idle=idle;p1535_status_writes++;
+                if(p1558_status_on)p1558_last_semantic=[semantic copy];
 				notify_post("com.hakios.gnssd.status");
+                return;
 			}
 		}
+        if(p1558_status_on){p1558_status_failed++;p1558_last_semantic=nil;}
 	}
 }
+static void write_status(void){write_status_impl(true);}
 
 static void
 status_start(void)
@@ -1465,6 +1496,7 @@ status_start(void)
 	static dispatch_source_t tick;
 	int token;
 
+	p1558_status_profile();
 	mkdir(STATUS_DIR, 0755);
 	chown(STATUS_DIR, 501, 501);
 	chmod(STATUS_DIR, 0755);
@@ -1474,10 +1506,12 @@ status_start(void)
 		static unsigned n;
 
 		bool idle=p1535_idle_status();double now=mono_s();
-		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=10.0)write_status();
+		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=10.0)write_status_impl(false);
 		else p1535_status_skips++;
 		if (running && ++n % 10 == 0) session_stats();
-		static unsigned ticks;if(++ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
+		static unsigned ticks;++ticks;
+        if(ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
+        if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});
 	dispatch_resume(tick);
 	notify_register_dispatch("com.hakios.gnssd.start", &token, q, ^(int t) {

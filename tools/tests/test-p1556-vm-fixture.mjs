@@ -25,7 +25,7 @@ static int get_task_map(int task){assert(task==5);return 7;}
 static kern_return_t mach_vm_region_recurse(int map,mach_vm_address_t *a,mach_vm_size_t *s,uint32_t *d,vm_region_recurse_info_t raw,mach_msg_type_number_t *count){
     assert(map==7 && *a>=base && *s==0 && *d==8 && *count==VM_REGION_SUBMAP_SHORT_INFO_COUNT_64);
     ++calls;auto *info=reinterpret_cast<vm_region_submap_short_info_data_64_t*>(raw);
-    info->protection=3;info->max_protection=7;info->user_tag=42;
+    info->protection=3;info->max_protection=7;info->user_tag=42;info->object_id=mode==7?calls:mode==8?0:42;
     *d=1;*s=mode==0?0x100000:0x4000;
     if(mode==2 && calls==2)*a+=0x4000;
     if(mode==3)return 5;
@@ -40,6 +40,9 @@ int main(){
     auto r=p1556_vm_query(base,0x8000);
     assert(!r.reason && r.segments==1 && r.covered==0x8000 && r.suffix==0xf8000 && r.prot==3);
     mode=1;calls=0;r=p1556_vm_query(base,0x8000);assert(!r.reason && r.segments==2 && r.covered==0x8000);assert(r.leaf[0].begin==0 && r.leaf[0].covered==0x4000 && r.leaf[1].begin==0x4000 && r.leaf[1].covered==0x4000 && r.leaf[1].tag==42);
+    assert(r.object_relation==1);
+    mode=7;calls=0;r=p1556_vm_query(base,0x8000);assert(r.object_relation==2 && r.segments==2);
+    mode=8;calls=0;r=p1556_vm_query(base,0x8000);assert(r.object_relation==0 && r.segments==2);
     mode=2;calls=0;r=p1556_vm_query(base,0x8000);assert(r.reason==8 && r.segments==1 && r.covered==0x4000);
     mode=3;calls=0;r=p1556_vm_query(base,0x8000);assert(r.reason==1 && r.kr==5);
     mode=4;r=p1556_vm_query(base,0x8000);assert(r.reason==2 && r.count==1);

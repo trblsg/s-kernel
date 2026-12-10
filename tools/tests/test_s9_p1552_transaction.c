@@ -90,7 +90,7 @@ static void reset(uint8_t bc,uint8_t cc0,uint8_t cc1,uint8_t limit){
     hw=(struct p1549_snapshot){.i={.valid=true,.temp_valid=true,.host=true,.bc=bc,.st1=0x2f,.ok=0xdf,
         .dtls00=0xe0,.dtls01=0x33,.dtls02=0,.c00=0x15,.c02=0x49,.c04=0x13,.c06=0x0c,.c09=limit,
         .temp=3496,.soc=9896,.uv=4228750},.cc0=cc0,.cc1=cc1,.cc_valid=true,.epoch=1};
-    p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;p1556_input_profile=false;p1556_renewals=p1556_detail=p1556_sessions=p1556_probe_allowed=0;
+    p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;p1556_input_profile=p1558_input_profile=false;p1556_renewals=p1556_detail=p1556_sessions=p1556_probe_allowed=0;
     p1553_lifecycle=(struct p1553_lifecycle){0};p1553_irq_identity=1;p1553_irq_block=0;pdmsg=0;sysmsg=5;
     clock_ns=100000000000ull;usb_identity=3;cnfg12=0x60;pd1=0;fail_raise=fail_down=bus_fail=false;
     raise_writes=down_writes=0;p1552_watch_cc=0;p1552_cc_word=p1552_cc_at=0;
@@ -145,6 +145,10 @@ int main(void){
     pdmsg=0x19;clock_ns+=250000000ull;observer(1);p1551_monitor(&battery,true);
     assert(!p1551_active && p1551_rollback_verified && p1553_lifecycle.blocked);
     puts("PASS P1553 observed lifecycle, fresh IRQ generation and no rearm");
+    reset(0x82,0,8,0x13);p1553_input_profile=p1556_input_profile=p1558_input_profile=true;p1553_irq_block=1;admit();
+    assert(!raise_writes && !p1551_used && p1553_irq_block && p1556_detail==5u && p1556_probe_allowed==2u);
+    pdmsg=0x19;admit();assert(!raise_writes && !p1556_probe_allowed && p1553_irq_block);
+    puts("PASS P1558 diagnostic permission separate from raise quarantine");
     reset(0x82,0,8,0x13);p1553_input_profile=p1556_input_profile=true;admit();
     assert(!raise_writes && !p1551_used && p1552_watch_cc && (p1556_detail&1u) && p1556_probe_allowed);
     assert(!(p1556_detail&2u) && !(p1556_detail&4u));
