@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const c=r('drivers/power/max77705/hakios.max77705.c'),i=r('userland/src/inject.c'),x=r('xnu/p1545-surface-provenance.mjs'),f=r('drivers/power/exynos/hakios.p1533_floor.h'),g=r('drivers/gpu/mali/hakios.mali.c'),t=r('drivers/power/hakios.thermal_provider.c'),u=r('userland/src/cputop.c');
+for(const k of ['p1554_irq_save(ok,event_ok,baseline,irq,a,cc)','p1554_irq_ready[slot],1,__ATOMIC_RELEASE','p1554_irq_history','p1554_irq_reason(event_ok,baseline','scope=latch_not_live_fault'])assert(c.includes(k),k);
+assert.equal((c.match(/locked_read\(MUIC,0x02,irq/g)||[]).length,1);
+assert(!c.includes('p1554_irq_block,0'));
+for(const k of ['p1554_period(us,RATE_BOOT,RATE_OFF)','p1554_rate_due','p1554_queued[type]=ms;p1554_accepted[type]++','p1554-demand:','p1554_wrap_replay','kern.hakios.p1554_producer_publish','p1554_wrap_published'])assert(i.includes(k),k);
+for(const k of ['r.task==task && r.pid==pid && r.live && r.path==2 && !r.caller_valid','r.page==m.page && r.head==m.head && r.tail==m.tail','!strcmp(r.name,"backboardd")','m.nframes>3u','p1554_caller_msg)==184','p1554_surface_enabled,"c54",0','scope=producer_report_not_seal','r.page=PAGE_SIZE'])assert(x.includes(k),k);
+assert(g.includes('req->newlen!=184')&&g.includes('hakios_p1554_caller_publish(msg,sizeof(msg))')&&g.includes('CTLFLAG_WR|CTLFLAG_LOCKED|CTLFLAG_KERN')&&g.includes('P1554_EXT(7)')&&g.includes('P1554_CALLER(31)'));
+for(const k of ['p1533_reason==32u','p1554_demand_retries<2u','!__atomic_load_n(&p1533_overlap','p1554_retry_demand((unsigned)v,state)','p1554_retry_demand(1,s)','p1554_demand_retries++','p1273_rate_matches(mhz,1053000u)'])assert(f.includes(k),k);
+assert(u.includes("if(p[2]=='4')p1552_next_look=12"));
+assert(t.includes('!producer && demand && j==1')&&t.includes('p1554_profile'));
+assert(r('drivers/gpu/mali/hakios.mali.cpp').includes('if (s->client != NULL)'));
+console.log('PASS P1554 demand, retained IRQ and producer metadata, bounded demand retry');

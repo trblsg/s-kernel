@@ -32,4 +32,17 @@ static inline bool p1553_lifecycle_note(struct p1553_lifecycle *s,bool valid,uin
 static inline bool p1553_irq_changes(bool valid,uint8_t uic,uint8_t cc,uint8_t pd){
     return !valid || (uic&0x7fu) || cc || pd;
 }
+/* Exact P1553 block predicates, expose reason separately from raw IRQ.
+ * Initial latch is not proof of live fault; do not waive the block. */
+static inline unsigned p1554_irq_reason(bool valid,bool baseline,uint8_t uic,uint8_t cc,uint8_t pd,uint8_t sysmsg,uint8_t pdmsg){
+    return (!valid?1u:0u)|((uic&0x40u) && sysmsg!=0 && (baseline || sysmsg!=5)?2u:0u)|
+        ((pd&0x80u) && pdmsg!=0?4u:0u)|(cc&0xb0u?8u:0u);
+}
+/* Samsung max77705_vconnsc_irq interprets ConnStat as WATER/DRY.
+ * This class is only an observed state, never permission to clear fault. */
+static inline unsigned p1554_water_class(bool valid,uint8_t irq_cc,uint8_t cc1){
+    if(!valid)return 3u;
+    if(!(irq_cc&0x10u))return 0u;
+    return (cc1&2u)?2u:1u;
+}
 #endif

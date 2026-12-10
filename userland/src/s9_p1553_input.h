@@ -28,4 +28,21 @@ static inline bool p1553_wrap_result(const struct p1553_wrap_request *r,const ui
 static inline bool p1553_region_contains(uint64_t base,uint64_t size,uint64_t address,uint64_t length){
     return base<=address && address-base<=size && length<=size-(address-base);
 }
+/* Confirmed interval only. No client-count inference from unknown. */
+static inline uint32_t p1554_period(int64_t interval,uint32_t boot,uint32_t off){
+    if(interval<0)return boot;
+    if(!interval)return off;
+    return interval<5000?5u:interval>1000000?1000u:(uint32_t)(interval/1000);
+}
+static inline bool p1554_rate_due(uint32_t desired,uint32_t queued,unsigned failures,bool device){
+    return device && desired!=queued && failures<3u;
+}
+/* Metadata-only producer message: no addresses, pointers or permission.
+ * Keep fixed ABI identical to pinned XNU overlay; accepted only for
+ * a live surface belonging to the caller's task. */
+struct p1554_caller_msg {
+    uint32_t version,sid,bytes,page,head,tail,flags,prot,maxprot,nframes;
+    uint64_t offsets[3];
+    char module[3][40];
+};
 #endif

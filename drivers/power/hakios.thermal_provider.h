@@ -40,6 +40,7 @@ unsigned hakios_p1550_requested(void);
 unsigned hakios_p1551_requested(void);
 unsigned hakios_p1552_requested(void);
 unsigned hakios_p1553_requested(void);
+unsigned hakios_p1554_requested(void);
 unsigned hakios_p1552_enabled(void);
 unsigned hakios_p1552_gl_stride(void);
 unsigned hakios_p1550_enabled(void);

@@ -17,10 +17,18 @@ static TUNABLE(uint32_t,p1550_surface_enabled,"c50",0);
 static TUNABLE(uint32_t,p1551_surface_enabled,"c51",0);
 static TUNABLE(uint32_t,p1552_surface_enabled,"c52",0);
 static TUNABLE(uint32_t,p1553_surface_enabled,"c53",0);
-static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1;}
+static TUNABLE(uint32_t,p1554_surface_enabled,"c54",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1 || p1554_surface_enabled==1;}
+struct p1554_caller_msg {
+    uint32_t version,sid,bytes,page,head,tail,flags,prot,maxprot,nframes;
+    uint64_t offsets[3];char module[3][40];
+};
+static_assert(sizeof(p1554_caller_msg)==184,"P1554 caller ABI");
 struct p1545_surface_row {
     uint32_t id,pid,format,w,h,stride,seed,locks,device,refs,ports,consumer_pid,live,path,lookup,port_lookup;
     uint64_t gen,task,consumer_task,alloc,desc,map;
+    uint32_t page,head,tail,caller_valid;
+    p1554_caller_msg caller;
     char name[32];
 };
 static p1545_surface_row p1545_surface_rows[32];
@@ -41,8 +49,9 @@ static void p1545_surface_birth(MiniIOSurface *s,const char *creator){
     r.name[sizeof(r.name)-1]=0;
     r.format=s->info.pixelFormat;r.w=s->info.width;r.h=s->info.height;r.stride=s->info.bytesPerRow;r.alloc=s->info.allocSize;
     r.desc=s->client->getLength();r.map=s->clientMap?s->clientMap->getLength():0;
-    if(p1553_surface_enabled==1){
+    if(p1553_surface_enabled==1 || p1554_surface_enabled==1){
         uint64_t head=s->clientAddress%PAGE_SIZE,tail=(PAGE_SIZE-(head+r.alloc)%PAGE_SIZE)%PAGE_SIZE;
+        r.page=PAGE_SIZE;r.head=(uint32_t)head;r.tail=(uint32_t)tail;
         IOLog("p1553-wrap-kernel: sid=%u gen=%llu pid=%u bytes=%llu page=%u head=%llu tail=%llu scope=extent_not_ownership\\n",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,(unsigned)PAGE_SIZE,(unsigned long long)head,(unsigned long long)tail);
     }
 }
@@ -57,6 +66,66 @@ static void p1545_surface_ref(MiniIOSurface *s){
     p1545_surface_row *r=p1545_surface_find(s);if(!r)return;
     r->refs++;uint64_t tid=0,task=0;uint32_t pid=0;hakios_p1273_identity(&tid,&task,&pid);
     if(task && task!=r->task){r->consumer_task=task;r->consumer_pid=pid;}
+}
+/* Producer reports are untrusted observations. Match exact own-task
+ * live wrapped row and extent. One publication only, no GPU authority. */
+extern "C" bool hakios_p1554_caller_publish(const void *buf,size_t size){
+    if(p1554_surface_enabled!=1 || size!=sizeof(p1554_caller_msg) || !gSurfaceLock)return false;
+    p1554_caller_msg m={};memcpy(&m,buf,size);
+    if(m.version!=1 || !m.sid || !m.page || m.head>=m.page || m.tail>=m.page ||
+       m.flags>7u || m.prot>7u || m.maxprot>7u || m.nframes>3u ||
+       ((m.flags&2u) && (!(m.flags&1u) || m.head || m.tail)))return false;
+    for(unsigned k=0;k<m.nframes;k++){
+        bool end=false;
+        for(unsigned j=0;j<sizeof(m.module[k]);j++){
+            unsigned char ch=m.module[k][j];
+            if(!ch){end=true;break;}
+            if(!((ch>='A' && ch<='Z') || (ch>='a' && ch<='z') || (ch>='0' && ch<='9') || ch=='_' || ch=='.' || ch=='-' || ch=='+'))return false;
+        }
+        if(!end || !m.module[k][0] || m.offsets[k]>0xffffffffull)return false;
+    }
+    uint64_t tid=0,task=0;uint32_t pid=0;hakios_p1273_identity(&tid,&task,&pid);
+    bool accepted=false;
+    IOLockLock(gSurfaceLock);
+    for(unsigned i=0;i<p1545_surface_count;i++){
+        p1545_surface_row &r=p1545_surface_rows[i];
+        if(task && r.task==task && r.pid==pid && r.live && r.path==2 && !r.caller_valid &&
+           r.id==m.sid && r.alloc==m.bytes && r.page==m.page && r.head==m.head && r.tail==m.tail &&
+           !strcmp(r.name,"backboardd")){
+            r.caller=m;r.caller_valid=1;accepted=true;break;
+        }
+    }
+    IOLockUnlock(gSurfaceLock);
+    return accepted;
+}
+extern "C" void hakios_p1554_caller_page(unsigned page,char *out,size_t size){
+    p1545_surface_row row={};unsigned count=0;
+    if(!gSurfaceLock || page>=32){snprintf(out,size,"version=1 page=%u count=0 sid=0 gen=0 pid=0 valid=0 flags=0 prot=0 max=0 frames=0 scope=producer_report_not_seal rows=-",page);return;}
+    IOLockLock(gSurfaceLock);
+    count=p1545_surface_count;if(page<count)row=p1545_surface_rows[page];
+    IOLockUnlock(gSurfaceLock);
+    const p1554_caller_msg &m=row.caller;
+    size_t at=(size_t)snprintf(out,size,"version=1 page=%u count=%u sid=%u gen=%llu pid=%u valid=%u flags=%u prot=%u max=%u frames=%u scope=producer_report_not_seal rows=",page,count,row.id,(unsigned long long)row.gen,row.pid,row.caller_valid,m.flags,m.prot,m.maxprot,m.nframes);
+    for(unsigned i=0;row.caller_valid && i<m.nframes && at<size;i++){
+        int n=snprintf(out+at,size-at,"%s%s:%llx",i?",":"",m.module[i],(unsigned long long)m.offsets[i]);
+        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+    }
+    if(!m.nframes && at+1<size){out[at++]='-';out[at]=0;}
+}
+extern "C" void hakios_p1554_extent_page(unsigned page,char *out,size_t size){
+    p1545_surface_row rows[4]={};unsigned count=0,dropped=0;
+    if(!gSurfaceLock || page>=8){snprintf(out,size,"version=1 page=%u count=0 dropped=0 scope=extent_not_ownership rows=-",page);return;}
+    IOLockLock(gSurfaceLock);
+    count=p1545_surface_count;dropped=p1545_surface_dropped;
+    for(unsigned i=0;i<4 && page*4+i<count;i++)rows[i]=p1545_surface_rows[page*4+i];
+    IOLockUnlock(gSurfaceLock);
+    size_t at=(size_t)snprintf(out,size,"version=1 page=%u count=%u dropped=%u scope=extent_not_ownership rows=",page,count,dropped);
+    for(unsigned i=0;i<4 && rows[i].id && at<size;i++){
+        const p1545_surface_row &r=rows[i];
+        int n=snprintf(out+at,size-at,"%s%u:%llu:%u:%llu:%u:%u:%u:%u",i?",":"",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,r.page,r.head,r.tail,r.live);
+        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+    }
+    if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
 }
 extern "C" void hakios_p1545_surface_page(unsigned page,char *out,size_t size){
     p1545_surface_row rows[2]={};unsigned count=0,dropped=0;

@@ -61,9 +61,9 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
-static bool p1553_input_on;
+static bool p1553_input_on,p1554_input_on;
 static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
-static unsigned p1553_wrap_attempts;
+static unsigned p1553_wrap_attempts,p1554_wrap_published;
 
 static void
 say(const char *format, ...)
@@ -87,6 +87,17 @@ say(const char *format, ...)
  * never grant import, probe pixels, alter VM, or publish raw addresses. */
 static __thread bool p1553_wrap_reporting;
 static __thread unsigned p1553_wrap_depth;
+/* First 16 immutable observations; publish only after writer finishes.
+ * Replay on existing sensor report, not a new timer or filesystem write. */
+static struct {unsigned ready;char row[224];char callers[6][144];} p1554_wrap_bank[16];
+static void p1554_wrap_replay(void){
+    unsigned count=0;
+    for(unsigned i=0;i<16;i++)if(__atomic_load_n(&p1554_wrap_bank[i].ready,__ATOMIC_ACQUIRE)){
+        count++;say("%s",p1554_wrap_bank[i].row);
+        for(unsigned j=0;j<6 && p1554_wrap_bank[i].callers[j][0];j++)say("%s",p1554_wrap_bank[i].callers[j]);
+    }
+    say("p1554-wrap-coverage: retained=%u candidates=%u published=%u scope=process_lifetime_bounded_replay\n",count,__atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED),__atomic_load_n(&p1554_wrap_published,__ATOMIC_RELAXED));
+}
 static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,
     const void *out,const size_t *out_size,kern_return_t kr){
     if(!p1553_input_on || p1553_wrap_reporting || selector!=6 || kr!=KERN_SUCCESS ||
@@ -108,6 +119,10 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
     if(service)IOObjectRelease(service);
     if(!root){
         say("p1553-wrap: candidate=%u service_verified=0 scope=no_ownership_claim\n",budget+1);
+        if(p1554_input_on){
+            snprintf(p1554_wrap_bank[budget].row,sizeof(p1554_wrap_bank[budget].row),"p1554-wrap: pid=%d candidate=%u service_verified=0 scope=no_ownership_claim\n",getpid(),budget+1);
+            __atomic_store_n(&p1554_wrap_bank[budget].ready,1,__ATOMIC_RELEASE);
+        }
         p1553_wrap_reporting=false;return;
     }
     vm_address_t addr=(vm_address_t)req.address;
@@ -127,6 +142,11 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
     say("p1553-wrap: sid=%u bytes=%u page=%llu head=%llu tail=%llu vmkr=%d contained=%u whole=%u prot=%x max=%x shared=%u scope=region_not_seal\n",
         result[0],req.size,(unsigned long long)page,(unsigned long long)head,(unsigned long long)tail,
         vmkr,contains,whole,contains?info.protection:0,contains?info.max_protection:0,contains?info.shared:0);
+    if(p1554_input_on)snprintf(p1554_wrap_bank[budget].row,sizeof(p1554_wrap_bank[budget].row),
+        "p1554-wrap: pid=%d sid=%u bytes=%u page=%llu head=%llu tail=%llu vmkr=%d contained=%u whole=%u prot=%x max=%x shared=%u scope=region_not_seal\n",
+        getpid(),result[0],req.size,(unsigned long long)page,(unsigned long long)head,(unsigned long long)tail,vmkr,contains,whole,contains?info.protection:0,contains?info.max_protection:0,contains?info.shared:0);
+    struct p1554_caller_msg msg={.version=1,.sid=result[0],.bytes=req.size,.page=(uint32_t)page,.head=(uint32_t)head,.tail=(uint32_t)tail,
+        .flags=(contains?1u:0u)|(whole?2u:0u)|(contains && info.shared?4u:0u),.prot=contains?(uint32_t)info.protection:0,.maxprot=contains?(uint32_t)info.max_protection:0};
     void *frames[12];int n=backtrace(frames,12);unsigned shown=0;
     for(int i=0;i<n && shown<6;i++){
         Dl_info d={0};
@@ -136,8 +156,26 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
         if(!strcmp(name,"libhakios.dylib"))continue;
         char label[64];snprintf(label,sizeof(label),"%s",name);
         for(unsigned j=0;label[j];j++)if((unsigned char)label[j]<=32 || label[j]=='=')label[j]='_';
+        if(p1554_input_on && msg.nframes<3u){
+            uint64_t offset=(uintptr_t)frames[i]-(uintptr_t)d.dli_fbase;
+            if(offset<=0xffffffffull){
+                unsigned k=msg.nframes++;msg.offsets[k]=offset;
+                snprintf(msg.module[k],sizeof(msg.module[k]),"%.39s",label);
+                for(unsigned j=0;msg.module[k][j];j++){
+                    unsigned char ch=msg.module[k][j];if(!((ch>='A' && ch<='Z') || (ch>='a' && ch<='z') || (ch>='0' && ch<='9') || ch=='_' || ch=='.' || ch=='-' || ch=='+'))msg.module[k][j]='_';
+                }
+            }
+        }
+        if(p1554_input_on)snprintf(p1554_wrap_bank[budget].callers[shown],sizeof(p1554_wrap_bank[budget].callers[shown]),
+            "p1554-wrap-caller: pid=%d sid=%u depth=%u module=%.40s offset=%llx\n",getpid(),result[0],shown,label,(unsigned long long)((uintptr_t)frames[i]-(uintptr_t)d.dli_fbase));
         say("p1553-wrap-caller: sid=%u depth=%u module=%s offset=%llx scope=producer_callsite\n",
             result[0],shown++,label,(unsigned long long)((uintptr_t)frames[i]-(uintptr_t)d.dli_fbase));
+    }
+    if(p1554_input_on){
+        int rc=sysctlbyname("kern.hakios.p1554_producer_publish",NULL,NULL,&msg,sizeof(msg));
+        if(rc!=0)__atomic_store_n(&p1554_wrap_bank[budget].ready,1,__ATOMIC_RELEASE);
+        else __atomic_add_fetch(&p1554_wrap_published,1,__ATOMIC_RELAXED);
+        say("p1554-publish: sid=%u accepted=%u scope=metadata_only\n",result[0],rc==0);
     }
     p1553_wrap_reporting=false;
 }
@@ -1039,8 +1077,8 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 		int64_t us = -1;
 
 		CFNumberGetValue(value, kCFNumberSInt64Type, &us);
-		if (us >= 0 && us != ((struct service *)refcon)->interval_us) {
-			((struct service *)refcon)->interval_us = us;
+		if (us >= 0 && us != __atomic_load_n(&((struct service *)refcon)->interval_us,__ATOMIC_ACQUIRE)) {
+			__atomic_store_n(&((struct service *)refcon)->interval_us,us,__ATOMIC_RELEASE);
 			sensor_rates_changed();
 		}
 	}
@@ -1636,6 +1674,9 @@ period_for(int64_t interval_us)
 	return interval_us < 5000 ? 5 : interval_us > 1000000 ? 1000 : (uint32_t)(interval_us / 1000);
 }
 
+static uint32_t p1554_queued[4]={RATE_BOOT,RATE_BOOT,RATE_BOOT,RATE_BOOT};
+static uint32_t p1554_pending[4]={RATE_BOOT,RATE_BOOT,RATE_BOOT,RATE_BOOT};
+static unsigned p1554_failures[4],p1554_accepted[4];
 static void
 sensor_rates_changed(void)
 {
@@ -1650,13 +1691,26 @@ sensor_rates_changed(void)
 	pthread_mutex_unlock(&orientation_lock);
 	pthread_mutex_lock(&rates_lock);
 	for (uint32_t type = HAKIOS_SENSOR_ACCEL; type <= HAKIOS_SENSOR_MAG; type++) {
-		int64_t us = made[type] ? made[type]->interval_us : -1;
-		uint32_t ms = period_for(us);
+		int64_t us = made[type] ? __atomic_load_n(&made[type]->interval_us,__ATOMIC_ACQUIRE) : -1;
+		uint32_t ms = p1554_input_on?p1554_period(us,RATE_BOOT,RATE_OFF):period_for(us);
 		struct hakios_sensor_rate r;
 
 		if (type == HAKIOS_SENSOR_ACCEL && following && (ms == RATE_OFF || (ms != RATE_BOOT && ms > ORIENTATION_MS))) {
 			ms = ORIENTATION_MS;
 		}
+        if(p1554_input_on){
+            /* Unknown is not zero demand. Never invent a client interval.
+             * Queue only a confirmed request and only mark accepted after
+             * the existing kernel write succeeds. Retry at later reports
+             * at most three times per desired value, never spin. */
+            if(p1554_pending[type]!=ms){p1554_pending[type]=ms;p1554_failures[type]=0;}
+            if(!p1554_rate_due(ms,p1554_queued[type],p1554_failures[type],sensors_device>=0))continue;
+            r.type=type;r.period_ms=ms;
+            if(write(sensors_device,&r,sizeof(r))==(ssize_t)sizeof(r)){
+                p1554_queued[type]=ms;p1554_accepted[type]++;
+            }else p1554_failures[type]++;
+            continue;
+        }
 		if (ms == asked[type]) {
 			continue;
 		}
@@ -1681,12 +1735,23 @@ sensor_rates_changed(void)
 }
 
 /* whether a sensor's sample is to become an event: its service wants one, and the last went out its interval ago */
+static void p1554_demand_report(void){
+    sensor_rates_changed();
+    pthread_mutex_lock(&rates_lock);
+    struct service *made[4]={NULL,sensor.accel_made,sensor.gyro_made,sensor.compass_made};
+    for(unsigned k=1;k<=3;k++){
+        int64_t us=made[k]?__atomic_load_n(&made[k]->interval_us,__ATOMIC_ACQUIRE):-1;
+        say("p1554-demand: type=%u interval_us=%lld desired=%u queued=%u accepted=%u failures=%u scope=callback_not_subscriber_count\n",
+            k,(long long)us,p1554_pending[k],p1554_queued[k],p1554_accepted[k],p1554_failures[k]);
+    }
+    pthread_mutex_unlock(&rates_lock);
+}
 static bool
 sensor_due(struct service *made, uint64_t now_us)
 {
 	int64_t us;
 
-	if (made == NULL || (us = made->interval_us) < 0) {
+	if (made == NULL || (us = __atomic_load_n(&made->interval_us,__ATOMIC_ACQUIRE)) < 0) {
 		return true;
 	}
 	if (us == 0) {
@@ -1826,6 +1891,7 @@ sensors_thread(void *arg)
                     (unsigned long long)count[HAKIOS_SENSOR_MAG],(unsigned long long)p1553_hid_sent[21],
                     (unsigned long long)count[HAKIOS_SENSOR_LIGHT],(unsigned long long)p1553_hid_sent[HID_EVENT_ALS],
                     (unsigned long long)count[HAKIOS_SENSOR_PROXIMITY],(unsigned long long)p1553_hid_sent[HID_EVENT_PROXIMITY]);
+                if(p1554_input_on){p1554_demand_report();p1554_wrap_replay();}
                 last_report=now;reports++;
             }
         }
@@ -2203,8 +2269,10 @@ hakios_init(void)
 	if (strcmp(name, "backboardd") == 0) {
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
-        if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0)
-            p1553_input_on=s9_has_boot_flag(arguments,"c53=1");
+        if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
+            p1554_input_on=s9_has_boot_flag(arguments,"c54=1");
+            p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;
+        }
         size=sizeof(arguments)-1;
         if(p1553_input_on)say("p1553-input: sensor batch=8 producer observation=16 no rate change\n");
 

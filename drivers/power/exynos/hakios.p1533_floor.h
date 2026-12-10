@@ -12,6 +12,7 @@ static uint64_t p1545_last_check,p1545_max_gap,p1545_max_flush_age,p1545_last_io
 static unsigned p1545_noentry_mhz,p1545_pre_seq,p1545_pre_checks,p1545_pre_mask,p1545_witness_rejects;
 static uint64_t p1545_pre_at;
 
+static unsigned p1554_demand_retries;
 static unsigned p1542_floor_delay_ms; /* governor-owned; only autonomous tickets */
 static uint32_t p1533_samples,p1533_stock_mhz,p1533_low_mhz,p1533_restore_mhz,p1533_restore_khz;
 static uint64_t p1533_queue_until,p1533_begin,p1533_until,p1533_restore_until,p1533_sample_at,p1533_low_ticks;
@@ -69,6 +70,24 @@ static bool p1534_retry_ok(unsigned mode,unsigned state){
         __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 &&
         !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && !p1534_io_error &&
         p1534_restore_at && hakios_p124_ufs_safe();
+}
+/* Demand-only abort, separate from crossing I/O witness. Stock must
+ * already be restored and all fault/overlap/transport guards clear.
+ * At most two re-admissions in original window, no new pulse budget. */
+static bool p1554_retry_demand(unsigned mode,unsigned state){
+    return hakios_p1554_requested() && p1545_floor_profile && p1537_is_active() &&
+        mode==1 && state==5 && p1533_mode==1 && p1533_reason==32u &&
+        p1554_demand_retries<2u && p1534_attempts[1]<p1537_attempt_limit(1) &&
+        p1533_begin && p1533_stock_mhz && p1533_restore_mhz &&
+        p1533_restore_khz==1053000u && p1273_rate_matches(p1533_restore_mhz,1053000u) &&
+        p1534_restore_at && clusters[0].cur==1053000u &&
+        !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_overlap,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && !p1534_io_error && hakios_p124_ufs_safe();
 }
 static void p1534_rate_observe(uint64_t now,uint32_t khz){
     unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
@@ -251,7 +270,7 @@ static int p1533_request(int v,bool automatic){
     bool adaptive=p1537_is_active() && v==1;
     bool prior_ok=adaptive && state==4 && p1533_mode==1 && p1533_pass949 && !p1533_reason && !p1533_dvfs_error && !p1533_transition;
     if((p1537_is_active() && (v!=1 || mach_absolute_time()>=p1537_until || __atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=(p1538_adaptive_long?p1274_ticks_ms(p1543_floor_extended?28000:22000):p1274_ticks_ms(12500)))) ||
-       p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=p1537_attempt_limit((unsigned)v) || ((p1533_used&(1u<<v)) && !prior_ok && !p1534_retry_ok((unsigned)v,state) && !(automatic && p1545_retry_noentry((unsigned)v,state))) || (v==2 && !p1533_pass949)){
+       p1533_busy() || __atomic_load_n(&p1535_probe_inflight,__ATOMIC_ACQUIRE) || p1534_attempts[v]>=p1537_attempt_limit((unsigned)v) || ((p1533_used&(1u<<v)) && !prior_ok && !p1534_retry_ok((unsigned)v,state) && !(automatic && (p1545_retry_noentry((unsigned)v,state) || p1554_retry_demand((unsigned)v,state)))) || (v==2 && !p1533_pass949)){
         lck_mtx_unlock(&p1277_auto_lock);return EPERM;
     }
     bool worker=v==1 && p1530_work_state==2 && p1530_work_cmd==5 && p1536_stage==0 && p1536_worker() && !p1533_used;
@@ -265,6 +284,14 @@ static int p1533_request(int v,bool automatic){
         }
         p1545_noentry_mhz=mhz;
         say("p1545-noentry-retry: seq=%u stock_mhz=%u scope=never_entered\n",p1533_seq,mhz);
+    }
+    if(automatic && p1554_retry_demand((unsigned)v,state)){
+        uint32_t mhz=measure_mhz(&clusters[0]);
+        if(!p1273_rate_matches(mhz,1053000u) || p1533_guard(1,mach_absolute_time(),true)){
+            lck_mtx_unlock(&p1277_auto_lock);return EBUSY;
+        }
+        p1554_demand_retries++;
+        say("p1554-floor: previous_seq=%u demand_retry=%u stock_mhz=%u scope=bounded_clean_restore\n",p1533_seq,p1554_demand_retries,mhz);
     }
     p1536_long=!worker && v==1 && p1536_qualified && !adaptive;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;
@@ -729,7 +756,7 @@ static void p1541_auto_tick(uint64_t now){
     else if(p1534_attempts[1]>=p1537_attempt_limit(1))close=3;
     else if(__atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(p1543_floor_extended?28000:22000))close=4;
     else if(p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000))close=5;
-    else if(s==5 && !p1545_no_entry(1,s) && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
+    else if(s==5 && !p1545_no_entry(1,s) && !p1554_retry_demand(1,s) && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
         !p1533_stock_mhz || !p1533_restore_mhz || p1533_restore_khz<1053000u ||
         !p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) || !p1534_restore_at ||
         !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) ||
@@ -742,7 +769,7 @@ static void p1541_auto_tick(uint64_t now){
         lck_mtx_unlock(&p1277_auto_lock);return;
     }
     unsigned live=p1533_guard(1,now,true);
-    if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s))live|=256u;
+    if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s) && !p1554_retry_demand(1,s))live|=256u;
     bool due=now>=p1541_auto_next && !live;
     if(now>=p1541_auto_next && !due)p1542_auto_note(live,now);
     if(due)p1541_auto_next=now+p1274_ticks_ms(8000);

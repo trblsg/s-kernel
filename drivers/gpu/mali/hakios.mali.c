@@ -3923,6 +3923,30 @@ static int p1545_provenance(__unused struct sysctl_oid *o,__unused void *a,int b
 #define P1545_PROV(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1545_provenance##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1545_provenance,"A","Bounded wrapped surface lifecycle")
 P1545_PROV(0);P1545_PROV(1);P1545_PROV(2);P1545_PROV(3);P1545_PROV(4);P1545_PROV(5);P1545_PROV(6);P1545_PROV(7);
 P1545_PROV(8);P1545_PROV(9);P1545_PROV(10);P1545_PROV(11);P1545_PROV(12);P1545_PROV(13);P1545_PROV(14);P1545_PROV(15);
+extern void hakios_p1554_extent_page(unsigned page,char *out,size_t size);
+static int p1554_extent(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>7)return EINVAL;
+    char out[640];hakios_p1554_extent_page((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1554_EXT(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1554_extent##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1554_extent,"A","Retained wrapped surface page extent")
+P1554_EXT(0);P1554_EXT(1);P1554_EXT(2);P1554_EXT(3);P1554_EXT(4);P1554_EXT(5);P1554_EXT(6);P1554_EXT(7);
+extern bool hakios_p1554_caller_publish(const void *buf,size_t size);
+extern void hakios_p1554_caller_page(unsigned page,char *out,size_t size);
+static int p1554_producer_publish(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(!req->newptr || req->newlen!=184 || !hakios_p1554_requested())return EPERM;
+    uint8_t msg[184];int e=SYSCTL_IN(req,msg,sizeof(msg));if(e)return e;
+    return hakios_p1554_caller_publish(msg,sizeof(msg))?0:EPERM;
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1554_producer_publish,CTLTYPE_OPAQUE|CTLFLAG_WR|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1554_producer_publish,"S,p1554_caller_msg","Own-task bounded producer metadata only");
+static int p1554_caller(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>31)return EINVAL;
+    char out[512];hakios_p1554_caller_page((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1554_CALLER(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1554_caller##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1554_caller,"A","Bounded producer caller metadata")
+P1554_CALLER(0);P1554_CALLER(1);P1554_CALLER(2);P1554_CALLER(3);P1554_CALLER(4);P1554_CALLER(5);P1554_CALLER(6);P1554_CALLER(7);
+P1554_CALLER(8);P1554_CALLER(9);P1554_CALLER(10);P1554_CALLER(11);P1554_CALLER(12);P1554_CALLER(13);P1554_CALLER(14);P1554_CALLER(15);
+P1554_CALLER(16);P1554_CALLER(17);P1554_CALLER(18);P1554_CALLER(19);P1554_CALLER(20);P1554_CALLER(21);P1554_CALLER(22);P1554_CALLER(23);
+P1554_CALLER(24);P1554_CALLER(25);P1554_CALLER(26);P1554_CALLER(27);P1554_CALLER(28);P1554_CALLER(29);P1554_CALLER(30);P1554_CALLER(31);
 static uint64_t p1544_hash_until;
 static bool p1544_hash_live(void){
     uint64_t until=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE);

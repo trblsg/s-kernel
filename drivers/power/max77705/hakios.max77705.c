@@ -89,6 +89,7 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 #include <sys/hakios.input.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
+SYSCTL_DECL(_kern_hakios);
 #include "hakios.p127142_charge.h"
 #include "hakios.p1548_charge.h"
 #include "hakios.thermal_provider.h"
@@ -486,6 +487,46 @@ static uint64_t p1552_cc_word,p1552_cc_at;
  * is the only latch reader; battery worker consumes cached generations. */
 static unsigned p1553_irq_enable,p1553_irq_identity,p1553_irq_block;
 static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
+/* First twelve observations plus dedicated first block/POR/hardreset/read
+ * error slots. Single USB worker publishes immutable rows. No I2C in sysctl. */
+struct p1554_irq_row {uint64_t at;unsigned seq,reason,baseline,valid,latch_ok,water;uint8_t irq[3],a[3],cc[4];};
+static struct p1554_irq_row p1554_irq_rows[16];
+static unsigned p1554_irq_ready[16],p1554_irq_count;
+static void p1554_irq_save(bool latch_ok,bool event_ok,bool baseline,const uint8_t irq[3],const uint8_t a[3],const uint8_t cc[4]){
+    struct p1554_irq_row r={0};
+    r.seq=__atomic_add_fetch(&p1554_irq_count,1,__ATOMIC_RELAXED);
+    r.at=mach_absolute_time();r.baseline=baseline;r.valid=event_ok;r.latch_ok=latch_ok;
+    r.reason=p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]);
+    r.water=p1554_water_class(event_ok,irq[1],cc[1]);
+    memcpy(r.irq,irq,3);memcpy(r.a,a,3);memcpy(r.cc,cc,4);
+    bool por=event_ok && (irq[0]&0x40u) && a[1]==5 && baseline;
+    bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
+    unsigned slots[5]={r.seq<=12u?r.seq-1u:16u,latch_ok && r.reason?12u:16u,por?13u:16u,hard?14u:16u,!event_ok?15u:16u};
+    for(unsigned i=0;i<5;i++){
+        unsigned slot=slots[i];
+        if(slot<16u && !__atomic_load_n(&p1554_irq_ready[slot],__ATOMIC_RELAXED)){
+            p1554_irq_rows[slot]=r;
+            __atomic_store_n(&p1554_irq_ready[slot],1,__ATOMIC_RELEASE);
+        }
+    }
+}
+static int p1554_irq_history(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>3)return EINVAL;
+    char out[640];size_t at=(size_t)snprintf(out,sizeof(out),"version=1 page=%d observed=%u scope=latch_not_live_fault rows=",b,__atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE));
+    bool any=false;
+    for(unsigned i=(unsigned)b*4;i<(unsigned)b*4+4;i++)if(__atomic_load_n(&p1554_irq_ready[i],__ATOMIC_ACQUIRE)){
+        const struct p1554_irq_row *r=&p1554_irq_rows[i];
+        int n=snprintf(out+at,sizeof(out)-at,"%s%u:%u:%llu:%u:%u:%u:%u:%u:%02x%02x%02x:%02x%02x%02x:%02x%02x%02x%02x",
+            any?",":"",i,r->seq,(unsigned long long)r->at,r->baseline,r->latch_ok,r->valid,r->reason,r->water,
+            r->irq[0],r->irq[1],r->irq[2],r->a[0],r->a[1],r->a[2],r->cc[0],r->cc[1],r->cc[2],r->cc[3]);
+        if(n<0 || (size_t)n>=sizeof(out)-at)return EOVERFLOW;
+        at+=(size_t)n;any=true;
+    }
+    if(!any){out[at++]='-';out[at]=0;}
+    return SYSCTL_OUT(req,out,at+1);
+}
+#define P1554_IRQ(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1554_irq_history##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1554_irq_history,"A","Immutable observed CCIC event records")
+P1554_IRQ(0);P1554_IRQ(1);P1554_IRQ(2);P1554_IRQ(3);
 static void p1553_irq_observe(void){
     if(!__atomic_load_n(&p1553_irq_enable,__ATOMIC_ACQUIRE))return;
     static unsigned divider,logs,critical_logs,identity_attempts,por_events,hardreset_events,initial_por;
@@ -507,8 +548,7 @@ static void p1553_irq_observe(void){
     bool event_ok=ok;
     if(changed && ok){
         event_ok=locked_read(MUIC,0x06,a,sizeof(a))==0 && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
-        if(!event_ok || ((irq[0]&0x40u) && a[1]!=0 && (baseline || a[1]!=5)) || ((irq[2]&0x80u) && cc[2]!=0) ||
-           (irq[1]&0xb0u))__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
+        if(p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]))__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
         bool por=event_ok && (irq[0]&0x40u) && a[1]==5;
         bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
         if(por){if(baseline){if(por_events<65535u)por_events++;}else initial_por=1;}
@@ -519,6 +559,7 @@ static void p1553_irq_observe(void){
             say("p1553-irq: at=%llu uic=%02x cc=%02x pd=%02x sysmsg=%02x pdmsg=%02x cc_status=%02x/%02x valid=%u baseline=%u scope=drained_latch_no_reset\n",(unsigned long long)mach_absolute_time(),irq[0],irq[1],irq[2],a[1],cc[2],cc[0],cc[1],event_ok,baseline);
         }
     }
+    if(hakios_p1554_requested() && (changed || !baseline))p1554_irq_save(ok,event_ok,baseline,irq,a,cc);
     if(event_ok)baseline=true;
     uint64_t old=__atomic_load_n(&p1553_irq_word,__ATOMIC_RELAXED);
     uint64_t gen=old>>25;
@@ -1002,7 +1043,7 @@ static void p142_charger_shadow(const struct hakios_battery_state *b,bool batter
         (unsigned long long)at,in.valid,in.temp_valid,in.bc,in.st1,in.ok,in.dtls00,in.dtls01,in.dtls02,in.c00,in.c02,in.c04,in.c06,in.c09,
         o.actual_input_ma,o.actual_charge_ma,o.source,in.host,in.siop,o.input_ma,o.charge_ma,o.allow_charge,o.reason,o.wdt_expired,in.temp,in.soc,in.uv);
 }
-SYSCTL_DECL(_kern_hakios);
+/* _kern_hakios declared with sysctl header for early IRQ history. */
 static int p127142_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     uint64_t seq=__atomic_load_n(&p142_chg_seq,__ATOMIC_SEQ_CST);
     if(seq&1)return EBUSY;
