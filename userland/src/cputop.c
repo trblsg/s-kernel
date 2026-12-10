@@ -65,7 +65,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5)) && (!p[5] || p[5]==' ')){p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5)) && (!p[5] || p[5]==' ')){p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){

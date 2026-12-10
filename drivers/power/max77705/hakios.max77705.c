@@ -422,9 +422,11 @@ usbsw_write(uint8_t value)
 
 /* CONTROL1 as the firmware says it, or -1 when no answer came in 100 ms */
 static int
-usbsw_read(void)
+usbsw_read_opcode(uint8_t opcode)
 {
-	uint8_t w1[2] = { OPCODE_WRITE, OPCODE_CTRL1_R }, w2[2] = { OPCODE_WRITE_END, 0 }, answer[2] = { 0, 0 };
+	/* Samsung 6a9461f9: CONTROL1 and CCCTRL1/2/3 read opcodes only. */
+	if(opcode!=OPCODE_CTRL1_R && opcode!=0x0b && opcode!=0x0d && opcode!=0x0f)return -1;
+	uint8_t w1[2] = { OPCODE_WRITE, opcode }, w2[2] = { OPCODE_WRITE_END, 0 }, answer[2] = { 0, 0 };
 	uint32_t e;
 
 	lck_mtx_lock(bus_lock);
@@ -435,12 +437,14 @@ usbsw_read(void)
 	lck_mtx_unlock(bus_lock);
 	for (int i = 0; e == 0 && i < 10; i++) {
 		delay_for_interval(10, NSEC_PER_MSEC);
-		if ((e = locked_read(MUIC, OPCODE_READ, answer, 2)) == 0 && answer[0] == OPCODE_CTRL1_R) {
+		if ((e = locked_read(MUIC, OPCODE_READ, answer, 2)) == 0 && answer[0] == opcode) {
 			return answer[1];
 		}
 	}
 	return -1;
 }
+
+static int usbsw_read(void){return usbsw_read_opcode(OPCODE_CTRL1_R);}
 
 static void
 usbsw_say(const char *when)
@@ -480,7 +484,7 @@ usbsw_close(void)
 static uint64_t p1549_link_word,p1549_link_at;
 /* A separate CC/role generation is necessary: changing CC must not
  * invalidate the legacy BC-only maintenance witness. No register writes. */
-static unsigned p1552_watch_cc;
+static unsigned p1552_watch_cc,p1556_probe_allowed;
 static uint64_t p1552_cc_word,p1552_cc_at;
 #include "hakios.p1553_lifecycle.h"
 /* c53 only, after verified PMIC raw revision and UIC HW/FW. USB worker
@@ -589,6 +593,25 @@ static void p1549_link_observe(bool valid,uint8_t bc){
     __atomic_store_n(&p1549_link_word,next,__ATOMIC_RELEASE);
     __atomic_store_n(&p1549_link_at,mach_absolute_time(),__ATOMIC_RELEASE);
 }
+/* Same opcode owner, once per boot. Read requests only, not CC control
+ * writes. A timeout aborts the remaining audit. No admission uses this. */
+static bool p1556_probe_tuple(void){
+    if(!__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE) ||
+       !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))return false;
+    uint8_t cc[4]={0},bc=0;
+    return !read8(MUIC,MUIC_BC_STATUS,&bc) && bc==0x82 &&
+        !locked_read(MUIC,0x0a,cc,sizeof(cc)) && cc[0]==0 && cc[1]==8 && cc[2]==0 && !(cc[3]&0x90u);
+}
+static void p1556_cc_controls(bool bc_ok,uint8_t bc){
+    static bool attempted;
+    if(attempted || !bc_ok || bc!=0x82 || !p1556_probe_tuple())return;
+    attempted=true;
+    int a=usbsw_read_opcode(0x0b),b=-1,c=-1;
+    if(a>=0 && p1556_probe_tuple())b=usbsw_read_opcode(0x0d);
+    if(b>=0 && p1556_probe_tuple())c=usbsw_read_opcode(0x0f);
+    say("p1556-cc-controls: ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=read_opcode_not_permission\n",a,b,c);
+}
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -669,6 +692,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
         /* All CONTROL1 reads/writes for this iteration have completed.
          * Never drain opcode response while another owner is waiting. */
         if(track_p1553){
+            p1556_cc_controls(bc_ok,bc);
             p1553_irq_observe();
             p1552_cc_observe(bc_ok,bc,true);
         }
@@ -1438,6 +1462,7 @@ battery_thread(void *arg, __unused wait_result_t result)
     const bool p1551_profile=hakios_p1551_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE);
     p1552_input_profile=p1551_profile && hakios_p1552_requested();
     p1553_input_profile=p1552_input_profile && hakios_p1553_requested();
+    p1556_input_profile=p1553_input_profile && hakios_p1556_requested();
     if(p1553_input_profile)__atomic_store_n(&p1553_irq_enable,1,__ATOMIC_RELEASE);
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {

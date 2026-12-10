@@ -229,6 +229,11 @@ static void p1533_tick(uint64_t now){
             if(p1537_is_active())p1538_adaptive_quiet=pass?p1538_adaptive_quiet+1:0;
             if(!pass && !p1533_reason)p1533_reason=512;
             say("p1533-floor: terminal seq=%u mode=%u pass=%u reason=%u samples=%u restore_mhz=%u\n",p1533_seq,p1533_mode,(unsigned)pass,p1533_reason,p1533_samples,m);
+            if(hakios_p1556_requested() && __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 && !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE)){
+                say("p1556-floor-io: seq=%u reason=%u pid=%u op=%u part=%u bytes=%llu at=%llu end=%llu restore=%llu error=%d scope=native_reservation_not_application_origin\n",
+                    p1533_seq,p1533_reason,p1534_io_pid,p1534_io_op,p1534_io_part,(unsigned long long)p1534_io_bytes,
+                    (unsigned long long)p1534_io_at,(unsigned long long)p1534_io_end,(unsigned long long)p1534_restore_at,p1534_io_error);
+            }
             __atomic_store_n(&p1533_phase,pass?4u:5u,__ATOMIC_RELEASE);
             return;
         }

@@ -43,7 +43,7 @@ static kern_return_t mach_vm_region_recurse(int map,mach_vm_address_t *address,m
     if(mode==5)*address+=0x8000;
     return KERN_SUCCESS;
 }
-${cut('static void p1555_vm_observe','extern "C" void hakios_p1555_vm_page')}
+${cut('static void p1555_vm_observe','static unsigned p1556_pre_attempts')}
 int main(){
     MiniIOSurface s{&token,5,{0x100000},0x123450000ull};
     p1545_surface_count=1;p1545_surface_dropped=0;

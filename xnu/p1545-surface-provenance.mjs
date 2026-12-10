@@ -20,12 +20,19 @@ static TUNABLE(uint32_t,p1552_surface_enabled,"c52",0);
 static TUNABLE(uint32_t,p1553_surface_enabled,"c53",0);
 static TUNABLE(uint32_t,p1554_surface_enabled,"c54",0);
 static TUNABLE(uint32_t,p1555_surface_enabled,"c55",0);
-static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1;}
+static TUNABLE(uint32_t,p1556_surface_enabled,"c56",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || p1556_surface_enabled==1;}
 struct p1554_caller_msg {
     uint32_t version,sid,bytes,page,head,tail,flags,prot,maxprot,nframes;
     uint64_t offsets[3];char module[3][40];
 };
 static_assert(sizeof(p1554_caller_msg)==184,"P1554 caller ABI");
+/* P1556: bounded snapshot of adjacent leaf regions. No raw addresses
+ * or object IDs retained. It is not an atomic allocator/ownership seal. */
+struct p1556_vm_span {
+    uint64_t covered,first_size,prefix,suffix,offset;
+    uint32_t reason,segments,kr,count,depth,prot,maxprot,tag,share,refs,shadow,external,wired;
+};
 struct p1545_surface_row {
     uint32_t id,pid,format,w,h,stride,seed,locks,device,refs,ports,consumer_pid,live,path,lookup,port_lookup;
     uint64_t gen,task,consumer_task,alloc,desc,map;
@@ -33,6 +40,7 @@ struct p1545_surface_row {
     p1554_caller_msg caller;
     uint64_t vm_size,vm_before,vm_after,vm_offset;
     uint32_t vm_status,vm_prot,vm_max,vm_tag,vm_share,vm_refs,vm_shadow,vm_external,vm_depth,vm_wired,wrap_input;
+    p1556_vm_span pre_vm,post_vm;
     char name[32];
 };
 static p1545_surface_row p1545_surface_rows[32];
@@ -53,7 +61,7 @@ static void p1545_surface_birth(MiniIOSurface *s,const char *creator){
     r.name[sizeof(r.name)-1]=0;
     r.format=s->info.pixelFormat;r.w=s->info.width;r.h=s->info.height;r.stride=s->info.bytesPerRow;r.alloc=s->info.allocSize;
     r.desc=s->client->getLength();r.map=s->clientMap?s->clientMap->getLength():0;
-    if(p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1){
+    if(p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || p1556_surface_enabled==1){
         uint64_t head=s->clientAddress%PAGE_SIZE,tail=(PAGE_SIZE-(head+r.alloc)%PAGE_SIZE)%PAGE_SIZE;
         r.page=PAGE_SIZE;r.head=(uint32_t)head;r.tail=(uint32_t)tail;
         IOLog("p1553-wrap-kernel: sid=%u gen=%llu pid=%u bytes=%llu page=%u head=%llu tail=%llu scope=extent_not_ownership\\n",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,(unsigned)PAGE_SIZE,(unsigned long long)head,(unsigned long long)tail);
@@ -100,6 +108,54 @@ static void p1555_vm_observe(MiniIOSurface *s,size_t input_size){
     }
     IOLockUnlock(gSurfaceLock);
 }
+static unsigned p1556_pre_attempts;
+static p1556_vm_span p1556_vm_query(uint64_t start,uint64_t bytes){
+    p1556_vm_span r={};
+    if(!bytes || start>~0ull-bytes){r.reason=64;return r;}
+    uint64_t cur=start,end=start+bytes;
+    for(unsigned n=0;n<8 && cur<end;n++){
+        mach_vm_address_t addr=cur;mach_vm_size_t size=0;
+        uint32_t depth=8;
+        vm_region_submap_short_info_data_64_t info={};
+        mach_msg_type_number_t count=VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        kern_return_t kr=mach_vm_region_recurse(get_task_map(current_task()),&addr,&size,&depth,
+            (vm_region_recurse_info_t)&info,&count);
+        r.kr=(uint32_t)kr;r.count=count;r.depth=depth;
+        if(kr!=KERN_SUCCESS){r.reason=1;break;}
+        if(count<VM_REGION_SUBMAP_SHORT_INFO_COUNT_64){r.reason=2;break;}
+        if(info.is_submap){r.reason=4;break;}
+        if(addr>cur){r.reason=8;break;}
+        if(!size || cur-addr>=size || addr>~0ull-size){r.reason=16;break;}
+        uint64_t limit=addr+size;
+        if(!r.segments){
+            r.first_size=size;r.prefix=cur-addr;r.offset=info.offset;
+            r.prot=info.protection;r.maxprot=info.max_protection;r.tag=info.user_tag;
+            r.share=info.share_mode;r.refs=info.ref_count;r.shadow=info.shadow_depth;
+            r.external=info.external_pager;r.wired=info.user_wired_count;
+        }
+        r.segments++;cur=limit<end?limit:end;r.covered=cur-start;
+        if(cur==end)r.suffix=limit-end;
+    }
+    if(!r.reason && r.covered!=bytes)r.reason=32;
+    return r;
+}
+static void p1556_vm_observe(MiniIOSurface *s,size_t input_size){
+    if(p1556_surface_enabled!=1 || !s->client || s->clientTask!=current_task() || s->info.allocSize<1048576)return;
+    IOLockLock(gSurfaceLock);bool tracked=p1545_surface_find(s)!=NULL;IOLockUnlock(gSurfaceLock);
+    if(!tracked)return;
+    p1556_vm_span q=p1556_vm_query(s->clientAddress,s->info.allocSize);
+    IOLockLock(gSurfaceLock);
+    if(p1545_surface_row *r=p1545_surface_find(s)){
+        r->post_vm=q;r->wrap_input=(uint32_t)input_size;
+        r->vm_status=q.reason?1u:q.segments==1?2u:3u;
+        if(r->vm_status==2){
+            r->vm_size=q.first_size;r->vm_before=q.prefix;r->vm_after=q.suffix;r->vm_offset=q.offset;
+            r->vm_prot=q.prot;r->vm_max=q.maxprot;r->vm_tag=q.tag;r->vm_share=q.share;r->vm_refs=q.refs;
+            r->vm_shadow=q.shadow;r->vm_external=q.external;r->vm_depth=q.depth;r->vm_wired=q.wired;
+        }
+    }
+    IOLockUnlock(gSurfaceLock);
+}
 extern "C" void hakios_p1555_vm_page(unsigned page,char *out,size_t size){
     p1545_surface_row rows[2]={};unsigned count=0;
     if(!gSurfaceLock || page>=16){snprintf(out,size,"version=1 page=%u count=0 scope=vm_region_not_ownership rows=-",page);return;}
@@ -117,6 +173,17 @@ extern "C" void hakios_p1555_vm_page(unsigned page,char *out,size_t size){
         if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
     }
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
+    if(p1556_surface_enabled==1 && rows[0].id && at<size){
+        int n=snprintf(out+at,size-at," diag=");
+        if(n<0 || (size_t)n>=size-at)return;at+=(size_t)n;
+        for(unsigned i=0;i<2 && rows[i].id && at<size;i++){
+            const p1556_vm_span &a=rows[i].pre_vm,&b=rows[i].post_vm;
+            n=snprintf(out+at,size-at,"%s%u:%u:%u:%u:%u:%u:%llu:%u:%u:%u:%u:%u:%llu",i?",":"",rows[i].id,
+                a.reason,a.kr,a.count,a.depth,a.segments,(unsigned long long)a.covered,
+                b.reason,b.kr,b.count,b.depth,b.segments,(unsigned long long)b.covered);
+            if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+        }
+    }
 }
 static void p1545_surface_ref(MiniIOSurface *s){
     p1545_surface_row *r=p1545_surface_find(s);if(!r)return;
@@ -126,7 +193,7 @@ static void p1545_surface_ref(MiniIOSurface *s){
 /* Producer reports are untrusted observations. Match exact own-task
  * live wrapped row and extent. One publication only, no GPU authority. */
 extern "C" bool hakios_p1554_caller_publish(const void *buf,size_t size){
-    if((p1554_surface_enabled!=1 && p1555_surface_enabled!=1) || size!=sizeof(p1554_caller_msg) || !gSurfaceLock)return false;
+    if((p1554_surface_enabled!=1 && p1555_surface_enabled!=1 && p1556_surface_enabled!=1) || size!=sizeof(p1554_caller_msg) || !gSurfaceLock)return false;
     p1554_caller_msg m={};memcpy(&m,buf,size);
     if(m.version!=1 || !m.sid || !m.page || m.head>=m.page || m.tail>=m.page ||
        m.flags>7u || m.prot>7u || m.maxprot>7u || m.nframes>3u ||
@@ -201,9 +268,11 @@ extern "C" void hakios_p1545_surface_page(unsigned page,char *out,size_t size){
 }
 `);
 edit('IOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;', 'char p1545_creator[32]="?";\n\tif(p1545_prov_on() && s->client && alloc>=1048576)proc_selfname(p1545_creator,sizeof(p1545_creator));\n\tIOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;');
-edit('sh->displayable = 1;','sh->displayable = 1;\n\tp1545_surface_birth(s,p1545_creator);');
+edit('if (wrapped != NULL) {\n\t\ts->clientTask = current_task();','p1556_vm_span pre_vm={};\n\tif (wrapped != NULL) {\n\t\ts->clientTask = current_task();');
+edit('s->clientAddress = wrapped->unsigned64BitValue();','s->clientAddress = wrapped->unsigned64BitValue();\n\t\tif(p1556_surface_enabled==1 && alloc>=1048576){\n\t\t\tif(__atomic_fetch_add(&p1556_pre_attempts,1,__ATOMIC_RELAXED)<32)pre_vm=p1556_vm_query(s->clientAddress,alloc);else pre_vm.reason=128;\n\t\t}');
+edit('sh->displayable = 1;','sh->displayable = 1;\n\tp1545_surface_birth(s,p1545_creator);\n\tif(p1556_surface_enabled==1){if(p1545_surface_row *r=p1545_surface_find(s))r->pre_vm=pre_vm;}');
 edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator', 'IOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,1);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator');
-edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker', 'p1555_vm_observe(s,args->structureInputSize);\n\tIOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,2);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker');
+edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker', 'p1555_vm_observe(s,args->structureInputSize);\n\tp1556_vm_observe(s,args->structureInputSize);\n\tIOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,2);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker');
 edit('ret = returnSurface(ref, false, args);\n\t}\n\tIOLockUnlock(gSurfaceLock);\n\treturn ret;', 'ret = returnSurface(ref, false, args);\n\t\tif(ret==kIOReturnSuccess)p1545_surface_event(ref->surface,3);\n\t}\n\tIOLockUnlock(gSurfaceLock);\n\treturn ret;');
 edit('ret = ref ? returnSurface(ref, known, args) : kIOReturnNoMemory;','ret = ref ? returnSurface(ref, known, args) : kIOReturnNoMemory;\n\tif(ref && ret==kIOReturnSuccess)p1545_surface_event(ref->surface,4);');
 edit('gSurfaceTable[s->sid] = NULL;','if(p1545_surface_row *r=p1545_surface_find(s)){r->seed=s->shared()->seed;r->live=0;}\n\tgSurfaceTable[s->sid] = NULL;');

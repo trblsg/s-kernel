@@ -61,7 +61,8 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
-static bool p1553_input_on,p1554_input_on,p1555_input_on;
+static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on;
+static unsigned p1556_wrap_method,p1556_wrap_struct,p1556_wrap_early,p1556_wrap_scalars;
 static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
 static unsigned p1553_wrap_attempts,p1554_wrap_published;
 static unsigned p1555_wrap_stage[5];
@@ -97,6 +98,8 @@ static void p1554_wrap_replay(void){
         count++;say("%s",p1554_wrap_bank[i].row);
         for(unsigned j=0;j<6 && p1554_wrap_bank[i].callers[j][0];j++)say("%s",p1554_wrap_bank[i].callers[j]);
     }
+    if(p1556_input_on)say("p1556-wrap-hook: method=%u struct=%u early=%u scalar=%u scope=selector6_hook_entries\n",
+        __atomic_load_n(&p1556_wrap_method,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_struct,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_early,__ATOMIC_RELAXED),__atomic_load_n(&p1556_wrap_scalars,__ATOMIC_RELAXED));
     if(p1555_input_on)say("p1555-wrap-stages: called=%u abi=%u geometry=%u reply=%u service=%u scope=interpose_coverage\n",
         __atomic_load_n(&p1555_wrap_stage[0],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[1],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[2],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[3],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[4],__ATOMIC_RELAXED));
     say("p1554-wrap-coverage: retained=%u candidates=%u published=%u scope=process_lifetime_bounded_replay\n",count,__atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED),__atomic_load_n(&p1554_wrap_published,__ATOMIC_RELAXED));
@@ -189,6 +192,7 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
 }
 static kern_return_t p1553_call_method(io_connect_t conn,uint32_t selector,const uint64_t *input,uint32_t input_count,
     const void *in,size_t in_size,uint64_t *output,uint32_t *output_count,void *out,size_t *out_size){
+    if(selector==6){__atomic_fetch_add(&p1556_wrap_method,1,__ATOMIC_RELAXED);if(!p1553_input_on)__atomic_fetch_add(&p1556_wrap_early,1,__ATOMIC_RELAXED);if(input_count)__atomic_fetch_add(&p1556_wrap_scalars,1,__ATOMIC_RELAXED);}
     bool track=p1553_input_on && selector==6 && input_count==0 && !p1553_wrap_reporting;
     if(track)p1553_wrap_depth++;
     kern_return_t kr=IOConnectCallMethod(conn,selector,input,input_count,in,in_size,output,output_count,out,out_size);
@@ -196,6 +200,7 @@ static kern_return_t p1553_call_method(io_connect_t conn,uint32_t selector,const
     return kr;
 }
 static kern_return_t p1553_call_struct(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,void *out,size_t *out_size){
+    if(selector==6){__atomic_fetch_add(&p1556_wrap_struct,1,__ATOMIC_RELAXED);if(!p1553_input_on)__atomic_fetch_add(&p1556_wrap_early,1,__ATOMIC_RELAXED);}
     bool track=p1553_input_on && selector==6 && !p1553_wrap_reporting;
     if(track)p1553_wrap_depth++;
     kern_return_t kr=IOConnectCallStructMethod(conn,selector,in,in_size,out,out_size);
@@ -2300,7 +2305,8 @@ hakios_init(void)
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
         if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
-            p1555_input_on=s9_has_boot_flag(arguments,"c55=1");
+            p1556_input_on=s9_has_boot_flag(arguments,"c56=1");
+            p1555_input_on=s9_has_boot_flag(arguments,"c55=1") || p1556_input_on;
             p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;
         }

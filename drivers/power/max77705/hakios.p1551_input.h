@@ -5,6 +5,8 @@
  * CC71/08 remain WDT-only evidence, never permission to increase current.
  * One bounded input-only lease. No change to charge, float, mode, USB
  * descriptor, WDTEN or PD/AFC. Polling is NOT an atomic detach interlock. */
+static bool p1556_input_profile;
+static unsigned p1556_renewals,p1556_detail,p1556_sessions;
 static bool p1551_used,p1551_active,p1551_raised,p1551_rollback_attempted,p1551_rollback_verified,p1551_fault;
 static unsigned p1551_guard,p1551_stable,p1551_ma;
 static uint64_t p1551_candidate_epoch,p1551_candidate_usb,p1551_lease_usb,p1551_deadline_at,p1551_pub,p1551_last_monitor,p1551_battery_at,p1551_pub_at,p1551_seq;
@@ -89,7 +91,17 @@ static void p1551_monitor(const struct hakios_battery_state *b,bool battery_ok){
     uint64_t now=mach_absolute_time(),gap=0;
     if(p1551_last_monitor && now>=p1551_last_monitor)absolutetime_to_nanoseconds(now-p1551_last_monitor,&gap);
     if(!p1551_last_monitor || now<p1551_last_monitor || gap>750000000ull)why|=8192u;
-    if(now>=p1551_deadline_at)why|=1024u;
+    /* A clean, still-owned session may renew without another hardware
+     * write. Do not extend past the legacy five-hour safety budget. */
+    if(p1556_input_profile && (!p1549_st.attached || x.i.seconds<p1549_st.session_start ||
+       x.i.seconds-p1549_st.session_start>=18000u || p1549_st.charging_s>=18000u))why|=128u;
+    if(now>=p1551_deadline_at){
+        if(p1556_input_profile && !why){
+            uint64_t duration=0;nanoseconds_to_absolutetime(600000000000ull,&duration);
+            p1551_deadline_at=now+duration;
+            __atomic_fetch_add(&p1556_renewals,1,__ATOMIC_RELAXED);
+        }else why|=1024u;
+    }
     if(why)p1551_rollback(why);else{p1551_last_monitor=now;p1551_publish();}
 }
 static bool p1552_start_limit(const struct p142_charge_in *i){
@@ -97,11 +109,34 @@ static bool p1552_start_limit(const struct p142_charge_in *i){
     return ma==500u || (p1552_input_profile && ma==475u);
 }
 static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
-    if(p1551_used || p1551_fault)return;
     struct p1549_snapshot x=p1551_last_snapshot;
+    if(p1556_input_profile)__atomic_store_n(&p1556_probe_allowed,0,__ATOMIC_RELEASE);
+    /* A verified downward close can release the one-attempt budget only
+     * after two legacy physical-absence samples, a detached clean/dry CC,
+     * USB unconfigured and no boot-latched fault. Never re-raise on a
+     * persistent source, ambiguous rollback or CCIC fault. */
+    if(p1556_input_profile && p1551_used && !p1551_active && !p1551_fault &&
+       p1551_rollback_verified && !p1549_st.terminal && !p1549_st.io_fault &&
+       !p1549_st.attached && p1549_st.absent>=2 && p1549_absent(&x.i) &&
+       x.cc_valid && x.cc0==0 && !(x.cc1&0x36u) &&
+       !(hakios_p1551_usb_identity()&1u) && !p1553_lifecycle.blocked &&
+       !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE)){
+        p1551_used=p1551_raised=p1551_rollback_attempted=p1551_rollback_verified=false;
+        p1551_stable=0;p1551_candidate_epoch=0;p1551_guard=2u;
+        p1551_ma=p142_input_ma(x.i.c09);
+        __atomic_fetch_add(&p1556_sessions,1,__ATOMIC_RELAXED);
+        p1551_publish();
+    }
+    if(p1551_used || p1551_fault)return;
     uint8_t c12=0;bool c12_ok=read8(CHARGER,0xc3,&c12)==0;
     if(p1552_input_profile){
         bool watch=!p1552_source_guard(&x.i,x.cc_valid,x.cc0,x.cc1,x.epoch) && p1552_wired_ok(&x.i,c12_ok,c12) && p1552_start_limit(&x.i);
+        /* Observe independently of CC entitlement on an exact healthy
+         * physical CDP path. Raw generation is never a current grant. */
+        if(p1556_input_profile && x.i.bc==0x82 && x.i.host && x.epoch &&
+           x.i.temp_valid && x.i.temp>=1000 && x.i.temp<=3900 &&
+           !p1549_st.terminal && !p1549_st.io_fault && !p1549_st.expired &&
+           p1552_wired_ok(&x.i,c12_ok,c12) && p1552_start_limit(&x.i))watch=true;
         __atomic_store_n(&p1552_watch_cc,watch,__ATOMIC_RELEASE);
     }
     unsigned why=p1551_check(&x,c12,c12_ok);
@@ -111,7 +146,21 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     uint64_t usb=hakios_p1551_usb_identity();
     if(!(usb&1u))why|=2u;
     if(!p1552_start_limit(&x.i))why|=16u;
-    if(p1552_input_profile && (why&~256u))__atomic_store_n(&p1552_watch_cc,0,__ATOMIC_RELEASE);
+    if(p1556_input_profile){
+        unsigned detail=(p1552_source_path(&x.i,x.cc_valid,x.cc0,x.cc1)?0u:1u) |
+            (!cc_epoch?2u:0u) | (!irq_epoch?4u:0u) | (!(usb&1u)?8u:0u) |
+            (!p1549_last_kick || x.i.seconds<p1549_last_kick || x.i.seconds-p1549_last_kick>30u?16u:0u) |
+            (p1553_lifecycle.blocked?32u:0u) | (!p1552_wired_ok(&x.i,c12_ok,c12)?64u:0u);
+        __atomic_store_n(&p1556_detail,detail,__ATOMIC_RELEASE);
+        /* Only the exact inherited CDP tuple may request the diagnostic
+         * read opcodes; never while a high-current transaction can start. */
+        if((why&4u) && !(why&(1u|2u|8u|16u|32u|64u|128u)) &&
+           x.cc_valid && x.cc0==0 && x.cc1==8 && x.i.bc==0x82 &&
+           p1548_inherited_limit(&x.i) && !p1553_lifecycle.blocked &&
+           !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))
+            __atomic_store_n(&p1556_probe_allowed,1,__ATOMIC_RELEASE);
+    }
+    if(p1552_input_profile && (why&~256u) && !p1556_input_profile)__atomic_store_n(&p1552_watch_cc,0,__ATOMIC_RELEASE);
     p1551_ma=x.i.valid?p142_input_ma(x.i.c09):0;
     if(why){p1551_stable=0;p1551_candidate_epoch=0;}
     else if(x.epoch!=p1551_candidate_epoch || usb!=p1551_candidate_usb || cc_epoch!=p1552_candidate_cc_epoch || irq_epoch!=p1553_candidate_irq_epoch || x.cc0!=p1551_candidate_c0 || x.cc1!=p1551_candidate_c1){
@@ -179,4 +228,11 @@ static int p1551_input_stats(__unused struct sysctl_oid *o,__unused void *a,__un
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1551_input_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1551_input_stats,"A","Qualified CDP bounded input-only lease");
+static int p1556_input_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];snprintf(out,sizeof(out),"version=1 detail=%u renewals=%u sessions=%u watching=%u scope=qualified_session_not_current",
+        __atomic_load_n(&p1556_detail,__ATOMIC_ACQUIRE),__atomic_load_n(&p1556_renewals,__ATOMIC_RELAXED),__atomic_load_n(&p1556_sessions,__ATOMIC_RELAXED),__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1556_input_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1556_input_stats,"A","Source diagnostics and clean-session renewals");
 #endif

@@ -25,7 +25,7 @@ struct hakios_battery_state {unsigned unused;};
 struct p1549_snapshot {struct p142_charge_in i;uint8_t cc0,cc1;bool cc_valid;uint64_t epoch;};
 static struct p1549_snapshot hw,p1551_last_snapshot;
 static struct p1549_state p1549_st;
-static unsigned p1549_enabled=1,p1552_watch_cc,raise_writes,down_writes;
+static unsigned p1549_enabled=1,p1552_watch_cc,p1556_probe_allowed,raise_writes,down_writes;
 static uint64_t p1552_cc_word,p1552_cc_at,p1549_last_kick,clock_ns,usb_identity;
 static uint8_t cnfg12,pd1,pdmsg,sysmsg;
 static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
@@ -90,7 +90,7 @@ static void reset(uint8_t bc,uint8_t cc0,uint8_t cc1,uint8_t limit){
     hw=(struct p1549_snapshot){.i={.valid=true,.temp_valid=true,.host=true,.bc=bc,.st1=0x2f,.ok=0xdf,
         .dtls00=0xe0,.dtls01=0x33,.dtls02=0,.c00=0x15,.c02=0x49,.c04=0x13,.c06=0x0c,.c09=limit,
         .temp=3496,.soc=9896,.uv=4228750},.cc0=cc0,.cc1=cc1,.cc_valid=true,.epoch=1};
-    p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;
+    p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;p1556_input_profile=false;p1556_renewals=p1556_detail=p1556_sessions=p1556_probe_allowed=0;
     p1553_lifecycle=(struct p1553_lifecycle){0};p1553_irq_identity=1;p1553_irq_block=0;pdmsg=0;sysmsg=5;
     clock_ns=100000000000ull;usb_identity=3;cnfg12=0x60;pd1=0;fail_raise=fail_down=bus_fail=false;
     raise_writes=down_writes=0;p1552_watch_cc=0;p1552_cc_word=p1552_cc_at=0;
@@ -145,5 +145,40 @@ int main(void){
     pdmsg=0x19;clock_ns+=250000000ull;observer(1);p1551_monitor(&battery,true);
     assert(!p1551_active && p1551_rollback_verified && p1553_lifecycle.blocked);
     puts("PASS P1553 observed lifecycle, fresh IRQ generation and no rearm");
+    reset(0x82,0,8,0x13);p1553_input_profile=p1556_input_profile=true;admit();
+    assert(!raise_writes && !p1551_used && p1552_watch_cc && (p1556_detail&1u) && p1556_probe_allowed);
+    assert(!(p1556_detail&2u) && !(p1556_detail&4u));
+    hw.cc0=0x71;pdmsg=0x19;admit();
+    assert(!raise_writes && p1553_lifecycle.blocked && (p1556_detail&32u) && !p1556_probe_allowed);
+    reset(0x82,0x51,0,0x13);p1553_input_profile=p1556_input_profile=true;
+    p1549_st.attached=true;p1549_st.session_start=100;admit();assert(p1551_active && raise_writes==1);
+    clock_ns=p1551_deadline_at;p1551_last_monitor=clock_ns-250000000ull;
+    p1551_battery_at=clock_ns;p1549_last_kick=clock_ns/1000000000ull;observer(1);
+    p1551_monitor(&battery,true);
+    assert(p1551_active && p1556_renewals==1 && raise_writes==1 && down_writes==0 && p1551_deadline_at>clock_ns);
+    clock_ns=(p1549_st.session_start+18000ull)*1000000000ull;
+    p1551_last_monitor=clock_ns-250000000ull;p1551_battery_at=clock_ns;p1549_last_kick=clock_ns/1000000000ull;observer(1);
+    p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && hw.i.c09==0x12 && p1556_renewals==1);
+    reset(0x82,0x51,0,0x13);p1553_input_profile=p1556_input_profile=true;
+    p1549_st.attached=true;p1549_st.session_start=100;admit();assert(p1551_active);
+    clock_ns=p1551_deadline_at;p1551_last_monitor=clock_ns-250000000ull;
+    p1551_battery_at=clock_ns;p1549_last_kick=clock_ns/1000000000ull;observer(2);
+    p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && !p1556_renewals);
+    /* A closed healthy lease is not re-admitted on the same cable.
+     * Two confirmed absence samples and a dry detached CC can release
+     * the budget for a new session. A boot fault cannot. */
+    admit();assert(raise_writes==1 && p1551_used);
+    hw.i.bc=0;hw.i.st1=0;hw.i.ok=0;hw.i.dtls00=0;hw.cc0=0;hw.cc1=8;
+    usb_identity=4;p1549_st.attached=false;p1549_st.absent=2;
+    p1551_last_snapshot=p1549_read(&battery,true);p1553_irq_block=1;
+    p1551_try(&battery,true);assert(p1551_used && p1556_sessions==0);
+    p1553_irq_block=0;p1551_try(&battery,true);assert(!p1551_used && p1556_sessions==1 && raise_writes==1);
+    hw.i.bc=0x82;hw.i.st1=0x2f;hw.i.ok=0xdf;hw.i.dtls00=0xe0;
+    hw.cc0=0x51;hw.cc1=0;usb_identity=5;hw.epoch=2;p1549_st.attached=true;p1549_st.absent=0;
+    p1549_st.session_start=clock_ns/1000000000ull;admit();
+    assert(p1551_active && raise_writes==2);
+    puts("PASS P1556 independent observation, verified renewal, session cap, detach and fault containment");
     return 0;
 }

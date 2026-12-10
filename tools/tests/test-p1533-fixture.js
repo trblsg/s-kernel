@@ -22,6 +22,7 @@ static unsigned guard,physical=1053;
 static struct {unsigned cur;} clusters[1];
 static bool storage_ok=true,demand_profile;
 static bool hakios_p1554_requested(void){return demand_profile;}
+static bool hakios_p1556_requested(void){return false;}
 static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){(void)mode;(void)now;(void)start;return guard;}
 static uint64_t p1274_ticks_ms(uint64_t n){return n;}
 static uint64_t mach_absolute_time(void){return time_now;}
