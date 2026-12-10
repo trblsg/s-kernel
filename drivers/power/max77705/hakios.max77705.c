@@ -496,7 +496,7 @@ static void p1554_irq_save(bool latch_ok,bool event_ok,bool baseline,const uint8
     struct p1554_irq_row r={0};
     r.seq=__atomic_add_fetch(&p1554_irq_count,1,__ATOMIC_RELAXED);
     r.at=mach_absolute_time();r.baseline=baseline;r.valid=event_ok;r.latch_ok=latch_ok;
-    r.reason=p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]);
+    r.reason=hakios_p1555_requested()?p1555_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2],cc[0],cc[1]):p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]);
     r.water=p1554_water_class(event_ok,irq[1],cc[1]);
     memcpy(r.irq,irq,3);memcpy(r.a,a,3);memcpy(r.cc,cc,4);
     bool por=event_ok && (irq[0]&0x40u) && a[1]==5 && baseline;
@@ -548,7 +548,8 @@ static void p1553_irq_observe(void){
     bool event_ok=ok;
     if(changed && ok){
         event_ok=locked_read(MUIC,0x06,a,sizeof(a))==0 && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
-        if(p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]))__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
+        unsigned reason=hakios_p1555_requested()?p1555_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2],cc[0],cc[1]):p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]);
+        if(reason)__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
         bool por=event_ok && (irq[0]&0x40u) && a[1]==5;
         bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
         if(por){if(baseline){if(por_events<65535u)por_events++;}else initial_por=1;}

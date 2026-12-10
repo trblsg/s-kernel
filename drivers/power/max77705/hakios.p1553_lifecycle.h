@@ -45,4 +45,16 @@ static inline unsigned p1554_water_class(bool valid,uint8_t irq_cc,uint8_t cc1){
     if(!(irq_cc&0x10u))return 0u;
     return (cc1&2u)?2u:1u;
 }
+/* Vendor VCONNSC reports WATER/DRY via ConnStat. An initial DRY
+ * notification alone need not permanently poison a coherent source.
+ * Do not waive any concurrent live fault, VSAFE0V, or other IRQ.
+ * Hard reset in sink is quarantine, not a source-side VBUS toggle. */
+static inline unsigned p1555_irq_reason(bool valid,bool baseline,uint8_t uic,uint8_t cc,uint8_t pd,uint8_t sysmsg,uint8_t pdmsg,uint8_t cc0,uint8_t cc1){
+    unsigned reason=p1554_irq_reason(valid,baseline,uic,cc,pd,sysmsg,pdmsg);
+    unsigned pin=cc0>>6,rp=(cc0>>4)&3u;
+    bool coherent=(cc0&7u)==1u && (pin==1u || pin==2u) && rp && !(cc1&0x3eu);
+    if(valid && !baseline && reason==8u && (cc&0xb0u)==0x10u && coherent &&
+       p1554_water_class(valid,cc,cc1)==1u)return 0;
+    return reason;
+}
 #endif

@@ -61,9 +61,10 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
-static bool p1553_input_on,p1554_input_on;
+static bool p1553_input_on,p1554_input_on,p1555_input_on;
 static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
 static unsigned p1553_wrap_attempts,p1554_wrap_published;
+static unsigned p1555_wrap_stage[5];
 
 static void
 say(const char *format, ...)
@@ -96,18 +97,24 @@ static void p1554_wrap_replay(void){
         count++;say("%s",p1554_wrap_bank[i].row);
         for(unsigned j=0;j<6 && p1554_wrap_bank[i].callers[j][0];j++)say("%s",p1554_wrap_bank[i].callers[j]);
     }
+    if(p1555_input_on)say("p1555-wrap-stages: called=%u abi=%u geometry=%u reply=%u service=%u scope=interpose_coverage\n",
+        __atomic_load_n(&p1555_wrap_stage[0],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[1],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[2],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[3],__ATOMIC_RELAXED),__atomic_load_n(&p1555_wrap_stage[4],__ATOMIC_RELAXED));
     say("p1554-wrap-coverage: retained=%u candidates=%u published=%u scope=process_lifetime_bounded_replay\n",count,__atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED),__atomic_load_n(&p1554_wrap_published,__ATOMIC_RELAXED));
 }
 static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,
     const void *out,const size_t *out_size,kern_return_t kr){
+    if(p1555_input_on)__atomic_fetch_add(&p1555_wrap_stage[0],1,__ATOMIC_RELAXED);
     if(!p1553_input_on || p1553_wrap_reporting || selector!=6 || kr!=KERN_SUCCESS ||
-       !in || in_size!=sizeof(struct p1553_wrap_request) || !out || !out_size || *out_size<0x68 ||
+       !in || (p1555_input_on?in_size<sizeof(struct p1553_wrap_request):in_size!=sizeof(struct p1553_wrap_request)) || !out || !out_size || *out_size<0x68 ||
        __atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED)>=16u)return;
+    if(p1555_input_on)__atomic_fetch_add(&p1555_wrap_stage[1],1,__ATOMIC_RELAXED);
     struct p1553_wrap_request req;uint32_t result[7];
     memcpy(&req,in,sizeof(req));
     if(!p1553_wrap_candidate(&req))return;
+    if(p1555_input_on)__atomic_fetch_add(&p1555_wrap_stage[2],1,__ATOMIC_RELAXED);
     memcpy(result,(const uint8_t*)out+0x18,sizeof(result));
     if(!p1553_wrap_result(&req,result))return;
+    if(p1555_input_on)__atomic_fetch_add(&p1555_wrap_stage[3],1,__ATOMIC_RELAXED);
     unsigned budget=__atomic_fetch_add(&p1553_wrap_attempts,1,__ATOMIC_RELAXED);
     if(budget>=16u)return;
     p1553_wrap_reporting=true;
@@ -125,6 +132,7 @@ static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *i
         }
         p1553_wrap_reporting=false;return;
     }
+    if(p1555_input_on)__atomic_fetch_add(&p1555_wrap_stage[4],1,__ATOMIC_RELAXED);
     vm_address_t addr=(vm_address_t)req.address;
     vm_size_t region_size=0;
     vm_region_basic_info_data_64_t info={0};
@@ -1009,6 +1017,8 @@ struct service {
 	uint32_t last_type;
 	volatile int64_t interval_us;   /* a sensor's: the event server's "ReportInterval" (us); -1 until it sets one */
 	uint64_t sent_us;               /* a sensor's: when its last event went out */
+    bool p1555_compass;
+    unsigned p1555_notifies,p1555_interval_reads,p1555_interval_sets,p1555_copies;
 };
 
 static void sensor_rates_changed(void);
@@ -1021,6 +1031,12 @@ static CFTypeRef
 service_copy_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key)
 {
 	static CFMutableSetRef asked;
+    struct service *made=refcon;
+    if(p1555_input_on && made->p1555_compass && key && CFEqual(key,CFSTR("ReportInterval"))){
+        __atomic_fetch_add(&made->p1555_interval_reads,1,__ATOMIC_RELAXED);
+        int64_t us=__atomic_load_n(&made->interval_us,__ATOMIC_ACQUIRE);
+        if(us>=0)return CFNumberCreate(NULL,kCFNumberSInt64Type,&us);
+    }
 	CFTypeRef value = CFDictionaryGetValue(((struct service *)refcon)->properties, key);
 
 	if (touch_fault && ((struct service *)refcon)->judged == false && CFEqual(key, CFSTR("PrimaryUsagePage")) &&
@@ -1076,7 +1092,9 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("ReportInterval")) && CFGetTypeID(value) == CFNumberGetTypeID()) {
 		int64_t us = -1;
 
-		CFNumberGetValue(value, kCFNumberSInt64Type, &us);
+        if(p1555_input_on && ((struct service*)refcon)->p1555_compass)__atomic_fetch_add(&((struct service*)refcon)->p1555_interval_sets,1,__ATOMIC_RELAXED);
+		bool exact=CFNumberGetValue(value, kCFNumberSInt64Type, &us);
+        if(p1555_input_on && !exact)us=-1;
 		if (us >= 0 && us != __atomic_load_n(&((struct service *)refcon)->interval_us,__ATOMIC_ACQUIRE)) {
 			__atomic_store_n(&((struct service *)refcon)->interval_us,us,__ATOMIC_RELEASE);
 			sensor_rates_changed();
@@ -1112,6 +1130,8 @@ static void
 service_notification(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
     __unused uint32_t type, __unused CFDictionaryRef property)
 {
+    struct service *made=refcon;
+    if(p1555_input_on && made && made->p1555_compass)__atomic_fetch_add(&made->p1555_notifies,1,__ATOMIC_RELAXED);
 }
 
 static IOHIDEventRef service_copy_event(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type,
@@ -1141,6 +1161,7 @@ make_service_with(IOHIDEventSystemClientRef client, const char *product, int pag
 	IOHIDServiceClientRef service = NULL;
 
 	made->interval_us = -1;
+    made->p1555_compass=p1555_input_on && !strcmp(product,"HakiOS magnetometer");
 	CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
 	CFMutableDictionaryRef pair = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -1429,6 +1450,7 @@ service_copy_event(__unused void *target, void *refcon, __unused IOHIDServiceCli
 {
 	struct service *made = refcon;
 	IOHIDEventRef event = NULL;
+    if(p1555_input_on && made && made->p1555_compass)__atomic_fetch_add(&made->p1555_copies,1,__ATOMIC_RELAXED);
 
 	pthread_mutex_lock(&orientation_lock);
 	if (made != NULL && made->last != NULL && made->last_type == type) {
@@ -1454,12 +1476,13 @@ sensor_send(IOHIDServiceClientRef service, struct service *made, IOHIDEventRef e
         if(p1553_input_on){
             /* Retain new event before lock, release old after swap.
              * copyEvent retains under the same lock; no lifetime gap. */
-            IOHIDEventRef next=(IOHIDEventRef)CFRetain(event),old;
+            IOHIDEventRef next=p1555_input_on?event:(IOHIDEventRef)CFRetain(event),old;
             pthread_mutex_lock(&orientation_lock);
             old=made->last;made->last=next;made->last_type=type;
             pthread_mutex_unlock(&orientation_lock);
             if(old)CFRelease(old);
-            CFRelease(event);return;
+            if(!p1555_input_on)CFRelease(event);
+            return;
         }
 		pthread_mutex_lock(&orientation_lock);
 		if (made->last != NULL) {
@@ -1743,6 +1766,13 @@ static void p1554_demand_report(void){
         int64_t us=made[k]?__atomic_load_n(&made[k]->interval_us,__ATOMIC_ACQUIRE):-1;
         say("p1554-demand: type=%u interval_us=%lld desired=%u queued=%u accepted=%u failures=%u scope=callback_not_subscriber_count\n",
             k,(long long)us,p1554_pending[k],p1554_queued[k],p1554_accepted[k],p1554_failures[k]);
+    }
+    if(p1555_input_on && sensor.compass_made){
+        struct service *m=sensor.compass_made;
+        say("p1555-mag-client: opened=%u notifications=%u interval_reads=%u interval_sets=%u copy_events=%u scope=callbacks_not_subscriber_count\n",
+            m->opened,__atomic_load_n(&m->p1555_notifies,__ATOMIC_RELAXED),
+            __atomic_load_n(&m->p1555_interval_reads,__ATOMIC_RELAXED),__atomic_load_n(&m->p1555_interval_sets,__ATOMIC_RELAXED),
+            __atomic_load_n(&m->p1555_copies,__ATOMIC_RELAXED));
     }
     pthread_mutex_unlock(&rates_lock);
 }
@@ -2270,7 +2300,8 @@ hakios_init(void)
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
         if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
-            p1554_input_on=s9_has_boot_flag(arguments,"c54=1");
+            p1555_input_on=s9_has_boot_flag(arguments,"c55=1");
+            p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;
         }
         size=sizeof(arguments)-1;

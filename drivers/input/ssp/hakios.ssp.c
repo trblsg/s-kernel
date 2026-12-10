@@ -109,6 +109,7 @@ static inline void hakios_p126_diag_add(unsigned index,uint64_t count){(void)ind
 #include <sys/hakios.exynos_soc.h>
 #include "hakios.bcm_shub.h"
 #include "hakios.thermal_provider.h"
+#include "hakios.p1555_mag.h"
 #include "hakios.p1547_policy.h"
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
@@ -1734,6 +1735,9 @@ static uint32_t p12_shub_request,p12_shub_fault,p12_shub_active,p12_shub_changes
 static uint32_t p12_shub_saved[2],p12_shub_restore_attempts[2];
 static uint64_t p143_mag_until;
 static uint32_t p143_mag_request,p143_mag_owns,p143_reader_backboard;
+static uint64_t p1555_mag_quiet_until;
+static unsigned p1555_mag_used,p1555_mag_admitted,p1555_mag_restored,p1555_mag_block;
+static bool p1555_mag_auto;
 static uint32_t p143_rate_pid[SSP_SENSORS],p143_rate_count[SSP_SENSORS];
 static uint32_t p13_shub_reason[2],p13_shub_requested[2],p13_shub_applied[2];
 static uint64_t p13_shub_at;
@@ -2465,10 +2469,41 @@ static void p12_shub_step(void){
     bool quiet=deny==0 && !q_readers && !gnss_readers;
     bool boot[2]={!rates_made || rate_ms[SSP_GYRO]==HAKIOS_SENSOR_RATE_BOOT,!rates_made || rate_ms[SSP_MAG]==HAKIOS_SENSOR_RATE_BOOT};
     uint32_t requested[2]={rates_made?rate_ms[SSP_GYRO]:HAKIOS_SENSOR_RATE_BOOT,rates_made?rate_ms[SSP_MAG]:HAKIOS_SENSOR_RATE_BOOT};
+    /* Reuse the worker-owned OFF-only pilot, once per c55 boot. The
+     * boot-rate callback does not prove there are no compass clients.
+     * No artificial screen transition; require 5s continuous eligible
+     * OFF observation, restore via existing path on any lost guard.
+     * Existing q_readers and rate/GNSS/console gates remain mandatory. */
+    static int auto_profile=-1;
+    if(auto_profile<0)auto_profile=hakios_p1555_requested()?1:0;
+    if(auto_profile){
+        uint64_t now=mach_absolute_time();
+        int thermal=hakios_thermal_max_mc();
+        unsigned reason=p1555_mag_reason(deny,q_readers==1 && p143_reader_backboard,boot[1],
+            __atomic_load_n(&p127_shub_rate[SSP_MAG],__ATOMIC_RELAXED),(ssp.enabled&(1ull<<SSP_MAG))!=0,
+            __atomic_load_n(&p12_shub_request,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&p12_shub_active,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&p143_mag_owns,__ATOMIC_ACQUIRE),hakios_p152_ready(),thermal);
+        __atomic_store_n(&p1555_mag_block,reason,__ATOMIC_RELAXED);
+        if(!__atomic_load_n(&p1555_mag_used,__ATOMIC_RELAXED)){
+            if(reason)p1555_mag_quiet_until=0;
+            else if(!p1555_mag_quiet_until)clock_interval_to_deadline(5,NSEC_PER_SEC,&p1555_mag_quiet_until);
+            else if(now>=p1555_mag_quiet_until){
+                uint64_t until=0;clock_interval_to_deadline(30,NSEC_PER_SEC,&until);
+                p1555_mag_auto=true;
+                __atomic_store_n(&p1555_mag_used,1,__ATOMIC_RELEASE);
+                __atomic_store_n(&p143_mag_until,until,__ATOMIC_RELEASE);
+                __atomic_store_n(&p143_mag_request,1,__ATOMIC_RELEASE);
+                say("p1555-mag: automatic OFF-only ticket rate=200 duration_s=30 scope=bounded_pilot_not_no_clients\n");
+            }
+        }
+    }
     bool mag_req=__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE)!=0;
     bool mag_quiet=mag_req && !(deny&~(1u|8u)) && q_readers==1 && p143_reader_backboard && boot[1] &&
         !__atomic_load_n(&p12_shub_request,__ATOMIC_ACQUIRE) &&
         mach_absolute_time()<__atomic_load_n(&p143_mag_until,__ATOMIC_ACQUIRE);
+    if(p1555_mag_auto){int thermal=hakios_thermal_max_mc();if(!hakios_p152_ready() || thermal<=0 || thermal>=65000)mag_quiet=false;}
     if(mag_req && !mag_quiet)__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);
     lck_mtx_unlock(&shub_lock);
     const uint8_t ids[2]={SSP_GYRO,SSP_MAG};
@@ -2486,17 +2521,23 @@ static void p12_shub_step(void){
             if(ssp_cmd(SSP_CHANGE_DELAY,SSP_AP2HUB_WRITE,0,b,sizeof(b))){
                 __atomic_store_n(&p127_shub_rate[id],p12_shub_saved[i],__ATOMIC_RELAXED);p12_shub_saved[i]=0;p12_shub_restore_attempts[i]=0;
                 __atomic_fetch_and(&p12_shub_active,~(1u<<i),__ATOMIC_RELEASE);__atomic_fetch_add(&p12_shub_restores,1u,__ATOMIC_RELAXED);
-                if(i==1)__atomic_store_n(&p143_mag_owns,0,__ATOMIC_RELEASE);
+                if(i==1){
+                    __atomic_store_n(&p143_mag_owns,0,__ATOMIC_RELEASE);
+                    if(p1555_mag_auto){__atomic_store_n(&p1555_mag_restored,1,__ATOMIC_RELEASE);p1555_mag_auto=false;say("p1555-mag: stock restored scope=worker_ack\n");}
+                }
             }else{p12_shub_restore_attempts[i]++;__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);quiet=false;mag_quiet=false;}
         }else if(eligible && (ssp.enabled&(1ull<<id)) && old && old<200){
             uint8_t b[10]={id};shub_put32(b+1,200);
             p12_shub_saved[i]=old; /* retain original even if ACK is uncertain */
             if(i==1 && mag_quiet)__atomic_store_n(&p143_mag_owns,1,__ATOMIC_RELEASE);
             __atomic_fetch_or(&p12_shub_active,1u<<i,__ATOMIC_RELEASE);
-            if(ssp_cmd(SSP_CHANGE_DELAY,SSP_AP2HUB_WRITE,0,b,sizeof(b))){__atomic_store_n(&p127_shub_rate[id],200,__ATOMIC_RELAXED);__atomic_fetch_add(&p12_shub_changes,1u,__ATOMIC_RELAXED);}
+            if(ssp_cmd(SSP_CHANGE_DELAY,SSP_AP2HUB_WRITE,0,b,sizeof(b))){__atomic_store_n(&p127_shub_rate[id],200,__ATOMIC_RELAXED);__atomic_fetch_add(&p12_shub_changes,1u,__ATOMIC_RELAXED);
+                if(i==1 && p1555_mag_auto)__atomic_store_n(&p1555_mag_admitted,1,__ATOMIC_RELEASE);
+            }
             else{__atomic_store_n(&p12_shub_fault,1,__ATOMIC_RELEASE);__atomic_store_n(&p12_shub_request,0,__ATOMIC_RELEASE);__atomic_store_n(&p143_mag_request,0,__ATOMIC_RELEASE);quiet=false;mag_quiet=false;}
         }
     }
+    if(p1555_mag_auto && !__atomic_load_n(&p143_mag_request,__ATOMIC_ACQUIRE) && !p12_shub_saved[1])p1555_mag_auto=false;
     __atomic_store_n(&p13_shub_at,mach_absolute_time(),__ATOMIC_RELEASE);
 }
 /* Single bounded boot-rate MAG experiment; no claim that the shared
@@ -2523,6 +2564,16 @@ static int p127143_shub_mag_ctl(__unused struct sysctl_oid *o,__unused void *a,_
     lck_mtx_unlock(&shub_lock);return ok?0:EBUSY;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p127143_shub_mag,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p127143_shub_mag_ctl,"I","60s OFF-only boot magnetometer pilot, sole backboardd callback reader");
+static int p1555_mag_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 used=%u admitted=%u restored=%u block=%u owned=%u fault=%u applied=%u scope=one_off_only_pilot",
+        __atomic_load_n(&p1555_mag_used,__ATOMIC_ACQUIRE),__atomic_load_n(&p1555_mag_admitted,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p1555_mag_restored,__ATOMIC_ACQUIRE),__atomic_load_n(&p1555_mag_block,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p143_mag_owns,__ATOMIC_ACQUIRE),__atomic_load_n(&p12_shub_fault,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&p127_shub_rate[SSP_MAG],__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1555_mag_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1555_mag_stats,"A","Single OFF-only MAG pilot");
 static int p127143_shub_rates(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     char out[580];unsigned n=0;
     const unsigned ids[]={SSP_ACCEL,SSP_GYRO,SSP_MAG,SSP_PRESSURE,SSP_PROXIMITY,SSP_LIGHT};

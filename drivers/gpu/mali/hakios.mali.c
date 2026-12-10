@@ -3947,6 +3947,14 @@ P1554_CALLER(0);P1554_CALLER(1);P1554_CALLER(2);P1554_CALLER(3);P1554_CALLER(4);
 P1554_CALLER(8);P1554_CALLER(9);P1554_CALLER(10);P1554_CALLER(11);P1554_CALLER(12);P1554_CALLER(13);P1554_CALLER(14);P1554_CALLER(15);
 P1554_CALLER(16);P1554_CALLER(17);P1554_CALLER(18);P1554_CALLER(19);P1554_CALLER(20);P1554_CALLER(21);P1554_CALLER(22);P1554_CALLER(23);
 P1554_CALLER(24);P1554_CALLER(25);P1554_CALLER(26);P1554_CALLER(27);P1554_CALLER(28);P1554_CALLER(29);P1554_CALLER(30);P1554_CALLER(31);
+extern void hakios_p1555_vm_page(unsigned page,char *out,size_t size);
+static int p1555_vm(__unused struct sysctl_oid *o,__unused void *a,int b,struct sysctl_req *req){
+    if(req->newptr || b<0 || b>15)return EINVAL;
+    char out[640];hakios_p1555_vm_page((unsigned)b,out,sizeof(out));return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+#define P1555_VM(n) SYSCTL_PROC(_kern_hakios,OID_AUTO,p1555_vm##n,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,n,p1555_vm,"A","Producer own-task VM region metadata")
+P1555_VM(0);P1555_VM(1);P1555_VM(2);P1555_VM(3);P1555_VM(4);P1555_VM(5);P1555_VM(6);P1555_VM(7);
+P1555_VM(8);P1555_VM(9);P1555_VM(10);P1555_VM(11);P1555_VM(12);P1555_VM(13);P1555_VM(14);P1555_VM(15);
 static uint64_t p1544_hash_until;
 static bool p1544_hash_live(void){
     uint64_t until=__atomic_load_n(&p1544_hash_until,__ATOMIC_ACQUIRE);

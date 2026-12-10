@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const c=r('drivers/power/max77705/hakios.max77705.c'),s=r('drivers/input/ssp/hakios.ssp.c'),i=r('userland/src/inject.c'),x=r('xnu/p1545-surface-provenance.mjs'),g=r('drivers/gpu/mali/hakios.mali.c'),t=r('drivers/power/hakios.thermal_provider.c');
+assert(c.includes('p1555_irq_reason(event_ok,baseline') && c.includes('if(reason)__atomic_store_n(&p1553_irq_block,1'));
+for(const k of ['p1555_mag_reason(deny','p1555_mag_used,1','clock_interval_to_deadline(5,NSEC_PER_SEC','clock_interval_to_deadline(30,NSEC_PER_SEC','p1555_mag_restored,1','p1555_mag_admitted,1','scope=one_off_only_pilot','hakios_display_requested_on()!=0?4u:0u','if(active&2u)pending&=~(1ull<<SSP_MAG)'])assert(s.includes(k),k);
+for(const k of ['p1555_wrap_stage','in_size<sizeof(struct p1553_wrap_request)','p1555-mag-client:','p1555_interval_reads','p1555_compass','p1555_input_on?event:(IOHIDEventRef)CFRetain(event)'])assert(i.includes(k),k);
+for(const k of ['p1555_surface_enabled,"c55",0','s->clientTask!=current_task()','VM_REGION_SUBMAP_SHORT_INFO_COUNT_64','vm_map_region_recurse_64(get_task_map(current_task())','addr<=start && start-addr<=size && bytes<=size-(start-addr)','if(!tracked)return','p1555_vm_observe(s,args->structureInputSize)','scope=vm_region_not_ownership'])assert(x.includes(k),k);
+assert(g.includes('P1555_VM(15)'));assert(t.includes('!demand && efficient && k==1')&&t.includes('p1555_profile'));
+assert(r('drivers/gpu/mali/hakios.mali.cpp').includes('if (s->client != NULL)'));
+console.log('PASS P1555 source qualification, one OFF pilot and retained kernel VM');
