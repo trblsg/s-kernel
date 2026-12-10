@@ -17,7 +17,8 @@
 #define CHG_CNFG_06 0xbd
 struct sysctl_oid {int unused;};
 struct sysctl_req {void *newptr;};
-static int mock_out(struct sysctl_req *r,const void *data,size_t size){(void)r;(void)data;(void)size;return 0;}
+static char mock_sysctl_out[512];
+static int mock_out(struct sysctl_req *r,const void *data,size_t size){(void)r;assert(size<=sizeof(mock_sysctl_out));memcpy(mock_sysctl_out,data,size);return 0;}
 #define SYSCTL_OUT(req,data,size) mock_out(req,data,size)
 #define SYSCTL_PROC(parent,id,name,type,a,b,fn,fmt,desc) static int (*const name##_mock)(struct sysctl_oid *,void *,int,struct sysctl_req *) __unused=fn
 #define say(...) ((void)printf(__VA_ARGS__))
@@ -154,6 +155,12 @@ int main(void){
     assert(!raise_writes && !p1551_used && p1556_probe_allowed==3u && (p1551_guard&64u));
     hottest=70000;admit();assert(!raise_writes && !p1556_probe_allowed && (p1559_audit_battery_reason&64u));
     hottest=68000;p1553_irq_block=1;admit();assert(!raise_writes && !p1556_probe_allowed && (p1559_audit_battery_reason&512u));
+    struct sysctl_req read_req={0},write_req={.newptr=&battery};
+    assert(p1559_cc_battery(NULL,NULL,0,&read_req)==0);
+    assert(strstr(mock_sysctl_out,"reason=512 request=0 scope=read_only_battery_gate"));
+    assert(p1559_cc_battery(NULL,NULL,0,&write_req)==EPERM);
+    assert(!raise_writes && !p1556_probe_allowed);
+    puts("PASS P1559 actual battery sysctl declaration, readback and write denial");
     puts("PASS P1559 independent early read request never grants current");
     reset(0x82,0,8,0x13);p1553_input_profile=p1556_input_profile=true;admit();
     assert(!raise_writes && !p1551_used && p1552_watch_cc && (p1556_detail&1u) && p1556_probe_allowed);

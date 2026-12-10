@@ -10,4 +10,15 @@ assert(x.includes('p1553_surface_enabled,"c53",0')&&x.includes('scope=extent_not
 assert(u.includes('unique?28:6')&&u.includes('unique?15:5')&&u.includes('p1553-idle-id:'));
 assert(t.includes('PE_parse_boot_argn("c53"')&&t.includes('!complete && producer && h==1')&&t.includes('p1553_profile'));
 assert(r('drivers/gpu/mali/hakios.mali.cpp').includes('if (s->client != NULL)'));
+// Check declaration order in the actual translation unit, not a reordered fixture.
+const inputInclude='#include "hakios.p1551_input.h"';
+assert.equal(c.split(inputInclude).length,2);
+const tu=c.replace(inputInclude,()=>m);
+const decl='static unsigned p1559_audit_battery_reason;';
+assert.equal(tu.split(decl).length,2);
+assert(tu.indexOf(decl)<tu.indexOf('&p1559_audit_battery_reason'));
+assert(m.indexOf(decl)<m.indexOf('static int p1559_cc_battery('));
+assert(m.includes('SYSCTL_PROC(_kern_hakios,OID_AUTO,p1559_cc_battery,'));
+assert(!c.includes('static int p1559_cc_battery('));
+console.log('PASS P1559 actual include order and battery sysctl ownership');
 console.log('PASS P1553 owned event drain, conditional source lease, batched sensors and bounded producer evidence');

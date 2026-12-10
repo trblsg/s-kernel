@@ -770,13 +770,7 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
-static int p1559_cc_battery(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
-    if(req->newptr)return EPERM;
-    char out[160];snprintf(out,sizeof(out),"version=1 reason=%u request=%u scope=read_only_battery_gate",
-        __atomic_load_n(&p1559_audit_battery_reason,__ATOMIC_ACQUIRE),__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE));
-    return SYSCTL_OUT(req,out,strlen(out)+1);
-}
-SYSCTL_PROC(_kern_hakios,OID_AUTO,p1559_cc_battery,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1559_cc_battery,"A","Read-only independent battery audit gate");
+/* p1559_cc_battery is defined with its owning state in hakios.p1551_input.h. */
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
