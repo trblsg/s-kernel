@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const c=r('drivers/power/max77705/hakios.max77705.c'),m=r('drivers/power/max77705/hakios.p1551_input.h'),q=r('drivers/power/max77705/hakios.p1552_source.h'),i=r('userland/src/inject.c'),x=r('xnu/p1545-surface-provenance.mjs'),u=r('userland/src/cputop.c'),t=r('drivers/power/hakios.thermal_provider.c');
+for(const k of ['locked_read(MUIC,0x02,irq,sizeof(irq))','id[0]!=0x13 || id[1]!=0x32','identity_attempts>=3u','p1553_irq_changes','if(track_p1553){','p1553_irq_observe();','p1552_cc_observe(bc_ok,bc,true)','p1553_irq_enable,1'])assert(c.includes(k),k);
+assert.equal((c.match(/locked_read\(MUIC,0x02,irq/g)||[]).length,1);
+for(const k of ['p1553_irq_generation()!=p1553_lease_irq_epoch','p1553_irq_generation()!=irq_epoch','p1553_candidate_irq_epoch','p1553_lease_irq_epoch=irq_epoch'])assert(m.includes(k),k);
+assert(q.includes('p1553_lifecycle_note')&&q.includes('scope=raw_status_and_owned_latch'));
+for(const k of ['capacity=p1553_input_on?P1553_BATCH:1u','p1553_records','for(unsigned i=0;i<batch;i++)','old=made->last;made->last=next','if(old)CFRelease(old);','p1553-sensors:','IOObjectConformsTo(service,"IOSurfaceRoot")','p1553_wrap_result','vm_region_64','mach_port_deallocate','__DATA,__interpose','scope=region_not_seal','scope=producer_callsite'])assert(i.includes(k),k);
+assert(x.includes('p1553_surface_enabled,"c53",0')&&x.includes('scope=extent_not_ownership'));
+assert(u.includes('unique?28:6')&&u.includes('unique?15:5')&&u.includes('p1553-idle-id:'));
+assert(t.includes('PE_parse_boot_argn("c53"')&&t.includes('!complete && producer && h==1')&&t.includes('p1553_profile'));
+assert(r('drivers/gpu/mali/hakios.mali.cpp').includes('if (s->client != NULL)'));
+console.log('PASS P1553 owned event drain, conditional source lease, batched sensors and bounded producer evidence');

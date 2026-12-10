@@ -60,24 +60,28 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
+static bool p1553_thread_ids,p1553_prev_unique;
 static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;(p=strstr(p,"c52=1"))!=NULL;p++)if((p==args || p[-1]==' ') && (!p[5] || p[5]==' '))return true;
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5)) && (!p[5] || p[5]==' ')){p1553_thread_ids=p[2]=='3';return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
     if(p1552_looks>=8u)return;
     p1552_looks++;
     uint64_t ids[P1552_TIDS]={0};
-    int bytes=proc_pidinfo(pid,6,0,ids,sizeof(ids));
+    bool unique=p1553_thread_ids;
+    int bytes=proc_pidinfo(pid,unique?28:6,0,ids,sizeof(ids));
+    if(unique && bytes<=0){unique=false;bytes=proc_pidinfo(pid,6,0,ids,sizeof(ids));}
+    if(unique!=p1553_prev_unique){p1552_prev_n=0;p1552_prev_at=0;}
     unsigned count=bytes>0 && bytes<=(int)sizeof(ids) && bytes%(int)sizeof(ids[0])==0?(unsigned)bytes/sizeof(ids[0]):0;
     unsigned read=0,missing=0,matched=0;
     struct {uint64_t tid,du,ds;char name[65];int32_t run;} top[3]={{0}};
     for(unsigned i=0;i<count;i++){
         struct p1552_threadinfo t={0};
-        if(!ids[i] || proc_pidinfo(pid,5,ids[i],&t,sizeof(t))!=(int)sizeof(t)){missing++;continue;}
+        if(!ids[i] || proc_pidinfo(pid,unique?15:5,ids[i],&t,sizeof(t))!=(int)sizeof(t)){missing++;continue;}
         p1552_cur[read++]=(struct p1552_thread_row){ids[i],t.user,t.system};
         if(pid!=p1552_prev_pid || at<=p1552_prev_at)continue;
         for(unsigned j=0;j<p1552_prev_n;j++){
@@ -102,6 +106,8 @@ static void p1552_threads(int pid,uint64_t at){
         (unsigned long long)at,pid,p1552_looks,count,read,matched,missing,bytes>=(int)sizeof(ids),(unsigned long long)span);
     for(unsigned k=0;k<3 && top[k].tid;k++)printf("p1552-idle-thread: at=%llu pid=%d tid=%llu user_raw=%llu sys_raw=%llu run=%d name=%s\n",
         (unsigned long long)at,pid,(unsigned long long)top[k].tid,(unsigned long long)top[k].du,(unsigned long long)top[k].ds,top[k].run,top[k].name[0]?top[k].name:"?");
+    if(p1553_thread_ids)printf("p1553-idle-id: at=%llu pid=%d unique=%u scope=libproc_id_kind\n",(unsigned long long)at,pid,unique);
+    p1553_prev_unique=unique;
     memcpy(p1552_prev,p1552_cur,read*sizeof(p1552_cur[0]));p1552_prev_n=read;p1552_prev_at=at;p1552_prev_pid=pid;
 }
 

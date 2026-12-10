@@ -285,14 +285,16 @@ void hakios_p1546_mark_ready(void){
 /* The charger worker can run before the first TMU publication. Parse the
  * same paired boot contract rather than depending on thermal enable order. */
 unsigned hakios_p1548_requested(void){
-    unsigned c=0,d=0,e=0,f=0,g=0,other=0,p=0,r=0,b=0,v=0;
+    unsigned c=0,d=0,e=0,f=0,g=0,h=0,other=0,p=0,r=0,b=0,v=0;
     bool old=PE_parse_boot_argn("c48",&c,sizeof(c)),now=PE_parse_boot_argn("c49",&d,sizeof(d));
     bool integrated=PE_parse_boot_argn("c50",&e,sizeof(e));
     bool source=PE_parse_boot_argn("c51",&f,sizeof(f));
     bool complete=PE_parse_boot_argn("c52",&g,sizeof(g));
-    return ((!complete && (( !source && (((old!=now) && !integrated && ((old && c==1) || (now && d==1))) ||
+    bool producer=PE_parse_boot_argn("c53",&h,sizeof(h));
+    return ((!producer && ((!complete && (( !source && (((old!=now) && !integrated && ((old && c==1) || (now && d==1))) ||
         (!old && !now && integrated && e==1))) || (!old && !now && !integrated && source && f==1))) ||
-        (!old && !now && !integrated && !source && complete && g==1)) &&
+        (!old && !now && !integrated && !source && complete && g==1))) ||
+        (!old && !now && !integrated && !source && !complete && producer && h==1)) &&
        !PE_parse_boot_argn("c46",&other,sizeof(other)) &&
        !PE_parse_boot_argn("c47",&other,sizeof(other)) &&
        !PE_parse_boot_argn("w43",&other,sizeof(other)) &&
@@ -304,21 +306,24 @@ unsigned hakios_p1548_requested(void){
        PE_parse_boot_argn("p122",&b,sizeof(b)) && b==1;
 }
 unsigned hakios_p1549_requested(void){
-    unsigned c=0,d=0,e=0,f=0;
+    unsigned c=0,d=0,e=0,f=0,g=0;
     return hakios_p1548_requested() && ((PE_parse_boot_argn("c49",&c,sizeof(c)) && c==1) ||
-        (PE_parse_boot_argn("c50",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c51",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c52",&f,sizeof(f)) && f==1));
+        (PE_parse_boot_argn("c50",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c51",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c52",&f,sizeof(f)) && f==1) || (PE_parse_boot_argn("c53",&g,sizeof(g)) && g==1));
 }
 static unsigned p1550_enabled,p1552_enabled;
 unsigned hakios_p1552_enabled(void){return __atomic_load_n(&p1552_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p1550_enabled(void){return __atomic_load_n(&p1550_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p1550_requested(void){
-    unsigned c=0,d=0,e=0;return hakios_p1549_requested() && ((PE_parse_boot_argn("c50",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c51",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c52",&e,sizeof(e)) && e==1));
+    unsigned c=0,d=0,e=0,f=0;return hakios_p1549_requested() && ((PE_parse_boot_argn("c50",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c51",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c52",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c53",&f,sizeof(f)) && f==1));
 }
 unsigned hakios_p1551_requested(void){
-    unsigned c=0,d=0;return hakios_p1550_requested() && ((PE_parse_boot_argn("c51",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c52",&d,sizeof(d)) && d==1));
+    unsigned c=0,d=0,e=0;return hakios_p1550_requested() && ((PE_parse_boot_argn("c51",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c52",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c53",&e,sizeof(e)) && e==1));
 }
 unsigned hakios_p1552_requested(void){
-    unsigned c=0;return hakios_p1551_requested() && PE_parse_boot_argn("c52",&c,sizeof(c)) && c==1;
+    unsigned c=0,d=0;return hakios_p1551_requested() && ((PE_parse_boot_argn("c52",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c53",&d,sizeof(d)) && d==1));
+}
+unsigned hakios_p1553_requested(void){
+    unsigned c=0;return hakios_p1552_requested() && PE_parse_boot_argn("c53",&c,sizeof(c)) && c==1;
 }
 void hakios_p12714_enable(void){
     unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0,next=0;
@@ -331,6 +336,7 @@ void hakios_p12714_enable(void){
     next_present=PE_parse_boot_argn("c50",&integrated,sizeof(integrated)) || next_present;
     unsigned source=0;next_present=PE_parse_boot_argn("c51",&source,sizeof(source)) || next_present;
     unsigned complete=0;next_present=PE_parse_boot_argn("c52",&complete,sizeof(complete)) || next_present;
+    unsigned producer=0;next_present=PE_parse_boot_argn("c53",&producer,sizeof(producer)) || next_present;
     bool next_ok=next_present && hakios_p1548_requested();
     if(((!next_present && (old!=efficiency) && ((old && cool==1) || (efficiency && active==1))) || next_ok) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
@@ -595,6 +601,16 @@ static int p1547_profile(__unused struct sysctl_oid *o,__unused void *a,__unused
     int v=(int)hakios_p1547_enabled();return SYSCTL_OUT(req,&v,sizeof(v));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1547_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1547_profile,"I","Active efficiency profile");
+static int p1553_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=1553;return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1553_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1553_revision,"I","Rev15.2.33 producer and input");
+static int p1553_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    int v=hakios_p1552_enabled() && hakios_p1553_requested();return SYSCTL_OUT(req,&v,sizeof(v));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1553_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1553_profile,"I","Producer and input profile");
 static int p1552_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     int v=1552;return SYSCTL_OUT(req,&v,sizeof(v));

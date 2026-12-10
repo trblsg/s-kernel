@@ -27,7 +27,9 @@ static struct p1549_snapshot hw,p1551_last_snapshot;
 static struct p1549_state p1549_st;
 static unsigned p1549_enabled=1,p1552_watch_cc,raise_writes,down_writes;
 static uint64_t p1552_cc_word,p1552_cc_at,p1549_last_kick,clock_ns,usb_identity;
-static uint8_t cnfg12,pd1;
+static uint8_t cnfg12,pd1,pdmsg,sysmsg;
+static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
+static unsigned p1553_irq_identity,p1553_irq_block;
 static bool fail_raise,fail_down,bus_fail;
 static uint64_t mach_absolute_time(void){return clock_ns;}
 static void absolutetime_to_nanoseconds(uint64_t x,uint64_t *y){*y=x;}
@@ -50,8 +52,8 @@ static unsigned read8(uint8_t addr,uint8_t reg,uint8_t *out){
 }
 static unsigned locked_read(uint8_t addr,uint8_t reg,uint8_t *out,uint32_t len){
     if(bus_fail || addr!=MUIC)return 1;
-    if(reg==0x06 && len==3){out[0]=hw.i.st1;out[1]=0;out[2]=hw.i.bc;return 0;}
-    if(reg==0x0a && (len==2 || len==4)){out[0]=hw.cc0;out[1]=hw.cc1;if(len==4){out[2]=0;out[3]=pd1;}return 0;}
+    if(reg==0x06 && len==3){out[0]=hw.i.st1;out[1]=sysmsg;out[2]=hw.i.bc;return 0;}
+    if(reg==0x0a && (len==2 || len==4)){out[0]=hw.cc0;out[1]=hw.cc1;if(len==4){out[2]=pdmsg;out[3]=pd1;}return 0;}
     if(reg==0x00 && len==2){out[0]=3;out[1]=0x20;return 0;}
     if(reg==0x0e && len==4){out[0]=4;out[1]=0x20;out[2]=0x1c;out[3]=0xff;return 0;}
     return 1;
@@ -82,12 +84,14 @@ static void observer(uint64_t gen){
     p1552_cc_word=p1552_watch_cc?((gen<<33)|(1ull<<32)|hw.i.bc|((uint64_t)hw.cc0<<8)|
         ((uint64_t)hw.cc1<<16)|((uint64_t)(pd1&0x90u)<<24)):0;
     p1552_cc_at=p1552_watch_cc?clock_ns:0;
+    p1553_irq_word=(gen<<25)|(1ull<<24);p1553_irq_at=clock_ns;
 }
 static void reset(uint8_t bc,uint8_t cc0,uint8_t cc1,uint8_t limit){
     hw=(struct p1549_snapshot){.i={.valid=true,.temp_valid=true,.host=true,.bc=bc,.st1=0x2f,.ok=0xdf,
         .dtls00=0xe0,.dtls01=0x33,.dtls02=0,.c00=0x15,.c02=0x49,.c04=0x13,.c06=0x0c,.c09=limit,
         .temp=3496,.soc=9896,.uv=4228750},.cc0=cc0,.cc1=cc1,.cc_valid=true,.epoch=1};
-    p1549_st=(struct p1549_state){0};p1552_input_profile=true;
+    p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;
+    p1553_lifecycle=(struct p1553_lifecycle){0};p1553_irq_identity=1;p1553_irq_block=0;pdmsg=0;sysmsg=5;
     clock_ns=100000000000ull;usb_identity=3;cnfg12=0x60;pd1=0;fail_raise=fail_down=bus_fail=false;
     raise_writes=down_writes=0;p1552_watch_cc=0;p1552_cc_word=p1552_cc_at=0;
     p1551_used=p1551_active=p1551_raised=p1551_rollback_attempted=p1551_rollback_verified=p1551_fault=false;
@@ -125,5 +129,21 @@ int main(void){
     assert(hw.i.c09==0x23); /* unknown/unsafe limit, not claimed restored */
     admit();assert(raise_writes==1 && down_writes==1);
     puts("PASS P1552 actual input headers: blocked real tuple, CDP/Rp write, generation rollback, ambiguous raise and rollback failure");
+    reset(0x82,0,8,0x13);p1553_input_profile=true;admit();
+    assert(!raise_writes && !p1551_used && p1551_guard==260u);
+    hw.cc0=0x71;pdmsg=0x19;admit();
+    assert(!raise_writes && p1553_lifecycle.blocked && p1553_lifecycle.hardreset_edges==1);
+    reset(0x82,0x51,0,0x13);p1553_input_profile=true;admit();
+    assert(p1551_active && raise_writes==1);
+    clock_ns+=250000000ull;observer(1);p1553_irq_word=(2ull<<25)|(1ull<<24);
+    p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && hw.i.c09==0x12);
+    admit();assert(raise_writes==1);
+    reset(0x82,0x51,0,0x13);p1553_input_profile=true;p1553_irq_identity=0;admit();
+    assert(!raise_writes && !p1551_used);
+    reset(0x82,0x51,0,0x13);p1553_input_profile=true;admit();
+    pdmsg=0x19;clock_ns+=250000000ull;observer(1);p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && p1553_lifecycle.blocked);
+    puts("PASS P1553 observed lifecycle, fresh IRQ generation and no rearm");
     return 0;
 }

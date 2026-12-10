@@ -481,10 +481,59 @@ static uint64_t p1549_link_word,p1549_link_at;
  * invalidate the legacy BC-only maintenance witness. No register writes. */
 static unsigned p1552_watch_cc;
 static uint64_t p1552_cc_word,p1552_cc_at;
-static void p1552_cc_observe(bool bc_ok,uint8_t bc){
+#include "hakios.p1553_lifecycle.h"
+/* c53 only, after verified PMIC raw revision and UIC HW/FW. USB worker
+ * is the only latch reader; battery worker consumes cached generations. */
+static unsigned p1553_irq_enable,p1553_irq_identity,p1553_irq_block;
+static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
+static void p1553_irq_observe(void){
+    if(!__atomic_load_n(&p1553_irq_enable,__ATOMIC_ACQUIRE))return;
+    static unsigned divider,logs,critical_logs,identity_attempts,por_events,hardreset_events,initial_por;
+    static bool baseline;
+    bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
+    if(!watch && (++divider%4u)!=1u)return;
+    if(!__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE)){
+        uint8_t id[2]={0};
+        if(identity_attempts>=3u)return;
+        identity_attempts++;
+        if(locked_read(MUIC,0,id,sizeof(id)) || id[0]!=0x13 || id[1]!=0x32)return;
+        __atomic_store_n(&p1553_irq_identity,1,__ATOMIC_RELEASE);
+    }
+    uint8_t irq[3]={0},a[3]={0},cc[4]={0};
+    /* Samsung PASS2/PASS3 reads exactly 02..04; VDM mask ff is not
+     * drained. This is intentionally read-to-clear, not a sysctl. */
+    bool ok=locked_read(MUIC,0x02,irq,sizeof(irq))==0;
+    bool changed=p1553_irq_changes(ok,irq[0],irq[1],irq[2]);
+    bool event_ok=ok;
+    if(changed && ok){
+        event_ok=locked_read(MUIC,0x06,a,sizeof(a))==0 && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+        if(!event_ok || ((irq[0]&0x40u) && a[1]!=0 && (baseline || a[1]!=5)) || ((irq[2]&0x80u) && cc[2]!=0) ||
+           (irq[1]&0xb0u))__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
+        bool por=event_ok && (irq[0]&0x40u) && a[1]==5;
+        bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
+        if(por){if(baseline){if(por_events<65535u)por_events++;}else initial_por=1;}
+        if(hard && hardreset_events<65535u)hardreset_events++;
+        __atomic_store_n(&p1553_irq_events,(uint64_t)por_events|((uint64_t)hardreset_events<<16)|((uint64_t)initial_por<<32),__ATOMIC_RELEASE);
+        if(logs<24u || ((por || hard) && critical_logs<8u)){
+            if(logs<24u)logs++;else critical_logs++;
+            say("p1553-irq: at=%llu uic=%02x cc=%02x pd=%02x sysmsg=%02x pdmsg=%02x cc_status=%02x/%02x valid=%u baseline=%u scope=drained_latch_no_reset\n",(unsigned long long)mach_absolute_time(),irq[0],irq[1],irq[2],a[1],cc[2],cc[0],cc[1],event_ok,baseline);
+        }
+    }
+    if(event_ok)baseline=true;
+    uint64_t old=__atomic_load_n(&p1553_irq_word,__ATOMIC_RELAXED);
+    uint64_t gen=old>>25;
+    if(changed || !gen)gen++;
+    uint64_t raw=(old&0xffffffu)|irq[0]|((uint64_t)irq[1]<<8)|((uint64_t)irq[2]<<16);
+    __atomic_store_n(&p1553_irq_word,(gen<<25)|((uint64_t)event_ok<<24)|raw,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1553_irq_at,event_ok?mach_absolute_time():0,__ATOMIC_RELEASE);
+}
+static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
     bool valid=watch && bc_ok && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+    /* Nonzero PD message invalidates an elevated c53 candidate even
+     * when the original CC and role tuple stays unchanged. */
+    if(lifecycle && cc[2]!=0)valid=false;
     uint64_t value=valid?((1ull<<32)|bc|((uint64_t)cc[0]<<8)|((uint64_t)cc[1]<<16)|((uint64_t)(cc[3]&0x90u)<<24)):0;
     uint64_t old=__atomic_load_n(&p1552_cc_word,__ATOMIC_RELAXED),mask=(1ull<<33)-1u;
     uint64_t next=(old&mask)==value?old:(((old>>33)+1u)<<33)|value;
@@ -507,6 +556,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 	bool vbus = false, known = false;
     const bool track_p1549=hakios_p1549_requested()!=0;
     const bool track_p1552=hakios_p1552_requested()!=0;
+    const bool track_p1553=hakios_p1553_requested()!=0;
 
 	for (;;) {
 		uint8_t bc = 0;
@@ -544,7 +594,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 		}
         bool bc_ok=read8(MUIC,MUIC_BC_STATUS,&bc)==0;
         if(track_p1549)p1549_link_observe(bc_ok,bc);
-        if(track_p1552)p1552_cc_observe(bc_ok,bc);
+        if(track_p1552 && !track_p1553)p1552_cc_observe(bc_ok,bc,track_p1553);
 		if (bc_ok) {
 			bool now = (bc & BC_VBUS) != 0;
 
@@ -574,6 +624,12 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 			}
 			since_in = since_in > again[sizeof(again) / sizeof(again[0]) - 1] ? 0xffffffffu : since_in + 1;
 		}
+        /* All CONTROL1 reads/writes for this iteration have completed.
+         * Never drain opcode response while another owner is waiting. */
+        if(track_p1553){
+            p1553_irq_observe();
+            p1552_cc_observe(bc_ok,bc,true);
+        }
 		delay_for_interval(VBUS_POLL_MS, NSEC_PER_MSEC);
 	}
 }
@@ -1339,6 +1395,8 @@ battery_thread(void *arg, __unused wait_result_t result)
 	}
     const bool p1551_profile=hakios_p1551_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE);
     p1552_input_profile=p1551_profile && hakios_p1552_requested();
+    p1553_input_profile=p1552_input_profile && hakios_p1553_requested();
+    if(p1553_input_profile)__atomic_store_n(&p1553_irq_enable,1,__ATOMIC_RELEASE);
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {
 			chg_wdt_kick();

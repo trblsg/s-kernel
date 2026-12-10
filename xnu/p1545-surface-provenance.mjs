@@ -16,7 +16,8 @@ static TUNABLE(uint32_t,p1545_surface_enabled,"w43",0);
 static TUNABLE(uint32_t,p1550_surface_enabled,"c50",0);
 static TUNABLE(uint32_t,p1551_surface_enabled,"c51",0);
 static TUNABLE(uint32_t,p1552_surface_enabled,"c52",0);
-static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1;}
+static TUNABLE(uint32_t,p1553_surface_enabled,"c53",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1;}
 struct p1545_surface_row {
     uint32_t id,pid,format,w,h,stride,seed,locks,device,refs,ports,consumer_pid,live,path,lookup,port_lookup;
     uint64_t gen,task,consumer_task,alloc,desc,map;
@@ -40,6 +41,10 @@ static void p1545_surface_birth(MiniIOSurface *s,const char *creator){
     r.name[sizeof(r.name)-1]=0;
     r.format=s->info.pixelFormat;r.w=s->info.width;r.h=s->info.height;r.stride=s->info.bytesPerRow;r.alloc=s->info.allocSize;
     r.desc=s->client->getLength();r.map=s->clientMap?s->clientMap->getLength():0;
+    if(p1553_surface_enabled==1){
+        uint64_t head=s->clientAddress%PAGE_SIZE,tail=(PAGE_SIZE-(head+r.alloc)%PAGE_SIZE)%PAGE_SIZE;
+        IOLog("p1553-wrap-kernel: sid=%u gen=%llu pid=%u bytes=%llu page=%u head=%llu tail=%llu scope=extent_not_ownership\\n",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,(unsigned)PAGE_SIZE,(unsigned long long)head,(unsigned long long)tail);
+    }
 }
 static void p1545_surface_event(MiniIOSurface *s,unsigned kind){
     p1545_surface_row *r=p1545_surface_find(s);if(!r)return;

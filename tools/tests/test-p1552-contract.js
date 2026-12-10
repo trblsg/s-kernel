@@ -6,7 +6,7 @@ for(const k of ['locked_read(MUIC,0x06,a,sizeof(a))','locked_read(MUIC,0x0a,c,si
 assert(!/charger_write\(|usbsw_write\(|OPCODE_WRITE|read8\(MUIC,0x0[2-5]/.test(q));
 for(const k of ['p1552_cc_generation(&before)!=cc_epoch','p1552_cc_generation(&after)!=cc_epoch','p1552_cc_generation(&x)!=p1552_lease_cc_epoch','p1552_wired_ok','p1552_start_limit','p1552_watch_cc,0','p1551_rollback_allowed'])assert(m.includes(k),k);
 assert.equal((m.match(/charger_write\(/g)||[]).length,2);
-assert(c.includes('if(track_p1552)p1552_cc_observe(bc_ok,bc)')&&c.includes('p1552_input_profile=p1551_profile && hakios_p1552_requested()'));
+assert(c.includes('if(track_p1552 && !track_p1553)p1552_cc_observe(bc_ok,bc,track_p1553)')&&c.includes('p1552_input_profile=p1551_profile && hakios_p1552_requested()'));
 assert(t.includes('PE_parse_boot_argn("c52"')&&t.includes('!old && !now && !integrated && !source && complete && g==1')&&t.includes('p1552_profile'));
 assert(g.includes('p1552_gl_policy')&&g.includes('hakios_p1552_gl_stride()')&&g.includes('if(req->newptr)return EPERM;'));
 for(const k of ['kern.hakios.p1552_gl_policy','pair[0]==1','if(!stride_ok || !mode_ok)','if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row)','if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, alignment)','image->shared){e->p1552_shared_elided++;return;}','p1552-gl-efficiency:','now-e->p11_poll_us<250000u'])assert(e.includes(k),k);

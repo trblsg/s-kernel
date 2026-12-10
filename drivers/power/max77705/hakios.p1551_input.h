@@ -8,7 +8,7 @@
 static bool p1551_used,p1551_active,p1551_raised,p1551_rollback_attempted,p1551_rollback_verified,p1551_fault;
 static unsigned p1551_guard,p1551_stable,p1551_ma;
 static uint64_t p1551_candidate_epoch,p1551_candidate_usb,p1551_lease_usb,p1551_deadline_at,p1551_pub,p1551_last_monitor,p1551_battery_at,p1551_pub_at,p1551_seq;
-static uint64_t p1552_candidate_cc_epoch,p1552_lease_cc_epoch;
+static uint64_t p1552_candidate_cc_epoch,p1552_lease_cc_epoch,p1553_candidate_irq_epoch,p1553_lease_irq_epoch;
 static uint8_t p1551_candidate_c0,p1551_candidate_c1,p1551_c12,p1551_mode,p1551_charge,p1551_float,p1551_protect;
 static void p1551_publish(void){
     uint64_t v=(uint64_t)p1551_guard|((uint64_t)p1551_ma<<16)|((uint64_t)p1551_stable<<32)|
@@ -31,6 +31,7 @@ static unsigned p1551_check(const struct p1549_snapshot *x,uint8_t c12,bool c12_
         if(!p1552_wired_ok(&x->i,c12_ok,c12))why|=32u;
         if(!p1552_source_sample(x,c12,c12_ok))why|=4u;
         if(!p1552_cc_generation(x))why|=256u;
+        if(p1553_input_profile && !p1553_irq_generation())why|=256u;
     }else if(!c12_ok || (c12&0x60u)!=0x20u)why|=32u;
     int hottest=hakios_thermal_max_mc();
     if(!hakios_p152_ready() || hakios_p152_state()!=0 || hottest<1000 || hottest>=67000)why|=64u;
@@ -81,6 +82,7 @@ static void p1551_monitor(const struct hakios_battery_state *b,bool battery_ok){
     if(!p1551_cc_pair(&x) || p1549_epoch(x.i.bc)!=x.epoch)why|=4u;
     if(hakios_p1551_usb_identity()!=p1551_lease_usb)why|=2u;
     if(p1552_input_profile && p1552_cc_generation(&x)!=p1552_lease_cc_epoch)why|=4u;
+    if(p1553_input_profile && p1553_irq_generation()!=p1553_lease_irq_epoch)why|=4u;
     if(!p1551_lease_matches(&p1549_st,&x.i,x.cc_valid,x.cc0,x.cc1,x.epoch) ||
        x.i.c00!=p1551_mode || x.i.c02!=p1551_charge || x.i.c04!=p1551_float ||
        (x.i.c06&~3u)!=p1551_protect || c12!=p1551_c12)why|=512u;
@@ -104,6 +106,7 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     }
     unsigned why=p1551_check(&x,c12,c12_ok);
     uint64_t cc_epoch=p1552_input_profile?p1552_cc_generation(&x):0;
+    uint64_t irq_epoch=p1553_input_profile?p1553_irq_generation():0;
     if(!p1551_cc_pair(&x))why|=4u;
     uint64_t usb=hakios_p1551_usb_identity();
     if(!(usb&1u))why|=2u;
@@ -111,8 +114,8 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     if(p1552_input_profile && (why&~256u))__atomic_store_n(&p1552_watch_cc,0,__ATOMIC_RELEASE);
     p1551_ma=x.i.valid?p142_input_ma(x.i.c09):0;
     if(why){p1551_stable=0;p1551_candidate_epoch=0;}
-    else if(x.epoch!=p1551_candidate_epoch || usb!=p1551_candidate_usb || cc_epoch!=p1552_candidate_cc_epoch || x.cc0!=p1551_candidate_c0 || x.cc1!=p1551_candidate_c1){
-        p1551_candidate_epoch=x.epoch;p1551_candidate_usb=usb;p1552_candidate_cc_epoch=cc_epoch;p1551_candidate_c0=x.cc0;p1551_candidate_c1=x.cc1;p1551_stable=1;
+    else if(x.epoch!=p1551_candidate_epoch || usb!=p1551_candidate_usb || cc_epoch!=p1552_candidate_cc_epoch || irq_epoch!=p1553_candidate_irq_epoch || x.cc0!=p1551_candidate_c0 || x.cc1!=p1551_candidate_c1){
+        p1551_candidate_epoch=x.epoch;p1551_candidate_usb=usb;p1552_candidate_cc_epoch=cc_epoch;p1553_candidate_irq_epoch=irq_epoch;p1551_candidate_c0=x.cc0;p1551_candidate_c1=x.cc1;p1551_stable=1;
     }else if(p1551_stable<3u)p1551_stable++;
     unsigned guard=why|(p1551_stable<3u?256u:0u);
     if(guard!=p1551_guard || p1551_stable==3u)say("p1551-input: guard=%u stable=%u bc=%02x cc=%02x/%02x cnfg12=%02x input_ma=%u\n",guard,p1551_stable,x.i.bc,x.cc0,x.cc1,c12,p1551_ma);
@@ -125,7 +128,8 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     if(elapsed>500000000ull || !p1549_same(&x,&before) ||
        p1551_check(&before,before12,before12_ok) || !p1551_cc_pair(&before) || before12!=c12 ||
        p1549_epoch(before.i.bc)!=before.epoch || hakios_p1551_usb_identity()!=usb || !p1552_start_limit(&before.i) ||
-       (p1552_input_profile && (!cc_epoch || p1552_cc_generation(&before)!=cc_epoch))){
+       (p1552_input_profile && (!cc_epoch || p1552_cc_generation(&before)!=cc_epoch)) ||
+       (p1553_input_profile && (!irq_epoch || p1553_irq_generation()!=irq_epoch))){
         p1551_stable=0;p1551_candidate_epoch=0;p1551_guard=512u;p1551_publish();return;
     }
     p1551_used=true;p1551_ma=0;p1551_publish();
@@ -141,11 +145,13 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     /* Exact pre/post comparison includes actual CC and all config bytes. */
     if(!p1549_same(&expected,&after) || p1551_check(&after,after12,after12_ok) || !p1551_cc_pair(&after) ||
        after12!=before12 || p1549_epoch(after.i.bc)!=after.epoch || hakios_p1551_usb_identity()!=usb ||
-       (p1552_input_profile && p1552_cc_generation(&after)!=cc_epoch)){
+       (p1552_input_profile && p1552_cc_generation(&after)!=cc_epoch) ||
+       (p1553_input_profile && p1553_irq_generation()!=irq_epoch)){
         p1551_fault=true;p1549_st.io_fault=true;p1551_rollback(4096u);return;
     }
     p1549_st.input_epoch=after.epoch;p1549_st.input_cc0=after.cc0;p1549_st.input_cc1=after.cc1;p1551_lease_usb=usb;
     if(p1552_input_profile){p1549_st.input_bc=after.i.bc;p1549_st.input_path=p1552_source_path(&after.i,after.cc_valid,after.cc0,after.cc1);p1552_lease_cc_epoch=cc_epoch;}
+    p1553_lease_irq_epoch=irq_epoch;
     p1551_c12=after12;p1551_mode=after.i.c00;p1551_charge=after.i.c02;p1551_float=after.i.c04;
     p1551_protect=after.i.c06&~3u;
     uint64_t duration=0;nanoseconds_to_absolutetime(600000000000ull,&duration);

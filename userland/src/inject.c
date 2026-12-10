@@ -29,6 +29,8 @@
 #include <IOKit/IOKitLib.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <execinfo.h>
+#include <mach/vm_region.h>
 #include <errno.h>
 #include <math.h>
 #include <fcntl.h>
@@ -51,6 +53,7 @@
 #include "hakios.gl.h"
 #include "hakios.input.h"
 #include "metalvk/s9_bootarg_flag.h"
+#include "s9_p1553_input.h"
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
@@ -58,6 +61,9 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
+static bool p1553_input_on;
+static uint64_t p1553_hid_sent[32],p1553_hid_samples,p1553_hid_ticks;
+static unsigned p1553_wrap_attempts;
 
 static void
 say(const char *format, ...)
@@ -74,6 +80,86 @@ say(const char *format, ...)
 	}
 	write(2, line, (size_t)n);
 }
+
+/* P1553: observe a successful exact IOSurfaceRoot wrap call in the
+ * producer. dyld interposition is best-effort (direct internal calls
+ * may not pass through it). Original arguments/result are unchanged;
+ * never grant import, probe pixels, alter VM, or publish raw addresses. */
+static __thread bool p1553_wrap_reporting;
+static __thread unsigned p1553_wrap_depth;
+static void p1553_wrap_observe(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,
+    const void *out,const size_t *out_size,kern_return_t kr){
+    if(!p1553_input_on || p1553_wrap_reporting || selector!=6 || kr!=KERN_SUCCESS ||
+       !in || in_size!=sizeof(struct p1553_wrap_request) || !out || !out_size || *out_size<0x68 ||
+       __atomic_load_n(&p1553_wrap_attempts,__ATOMIC_RELAXED)>=16u)return;
+    struct p1553_wrap_request req;uint32_t result[7];
+    memcpy(&req,in,sizeof(req));
+    if(!p1553_wrap_candidate(&req))return;
+    memcpy(result,(const uint8_t*)out+0x18,sizeof(result));
+    if(!p1553_wrap_result(&req,result))return;
+    unsigned budget=__atomic_fetch_add(&p1553_wrap_attempts,1,__ATOMIC_RELAXED);
+    if(budget>=16u)return;
+    p1553_wrap_reporting=true;
+    io_service_t service=0;
+    /* Optional diagnostic APIs: do not add a hard dylib dependency. */
+    kern_return_t (*get_service)(io_connect_t,io_service_t*)=(void*)dlsym(RTLD_DEFAULT,"IOConnectGetService");
+    kern_return_t service_kr=get_service?get_service(conn,&service):KERN_FAILURE;
+    bool root=service_kr==KERN_SUCCESS && service && IOObjectConformsTo(service,"IOSurfaceRoot");
+    if(service)IOObjectRelease(service);
+    if(!root){
+        say("p1553-wrap: candidate=%u service_verified=0 scope=no_ownership_claim\n",budget+1);
+        p1553_wrap_reporting=false;return;
+    }
+    vm_address_t addr=(vm_address_t)req.address;
+    vm_size_t region_size=0;
+    vm_region_basic_info_data_64_t info={0};
+    mach_msg_type_number_t count=VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object=MACH_PORT_NULL;
+    kern_return_t (*region64)(vm_map_t,vm_address_t*,vm_size_t*,vm_region_flavor_t,vm_region_info_t,mach_msg_type_number_t*,mach_port_t*)=
+        (void*)dlsym(RTLD_DEFAULT,"vm_region_64");
+    kern_return_t vmkr=region64?region64(mach_task_self(),&addr,&region_size,VM_REGION_BASIC_INFO_64,
+        (vm_region_info_t)&info,&count,&object):KERN_FAILURE;
+    if(MACH_PORT_VALID(object))mach_port_deallocate(mach_task_self(),object);
+    bool contains=vmkr==KERN_SUCCESS && count>=VM_REGION_BASIC_INFO_COUNT_64 &&
+        p1553_region_contains(addr,region_size,req.address,req.size);
+    uint64_t page=vm_page_size,head=page?req.address%page:0,tail=page?(page-(head+req.size)%page)%page:0;
+    bool whole=contains && page && !head && !tail;
+    say("p1553-wrap: sid=%u bytes=%u page=%llu head=%llu tail=%llu vmkr=%d contained=%u whole=%u prot=%x max=%x shared=%u scope=region_not_seal\n",
+        result[0],req.size,(unsigned long long)page,(unsigned long long)head,(unsigned long long)tail,
+        vmkr,contains,whole,contains?info.protection:0,contains?info.max_protection:0,contains?info.shared:0);
+    void *frames[12];int n=backtrace(frames,12);unsigned shown=0;
+    for(int i=0;i<n && shown<6;i++){
+        Dl_info d={0};
+        if(!dladdr(frames[i],&d) || !d.dli_fname || !d.dli_fbase ||
+           (uintptr_t)frames[i]<(uintptr_t)d.dli_fbase)continue;
+        const char *name=strrchr(d.dli_fname,'/');name=name?name+1:d.dli_fname;
+        if(!strcmp(name,"libhakios.dylib"))continue;
+        char label[64];snprintf(label,sizeof(label),"%s",name);
+        for(unsigned j=0;label[j];j++)if((unsigned char)label[j]<=32 || label[j]=='=')label[j]='_';
+        say("p1553-wrap-caller: sid=%u depth=%u module=%s offset=%llx scope=producer_callsite\n",
+            result[0],shown++,label,(unsigned long long)((uintptr_t)frames[i]-(uintptr_t)d.dli_fbase));
+    }
+    p1553_wrap_reporting=false;
+}
+static kern_return_t p1553_call_method(io_connect_t conn,uint32_t selector,const uint64_t *input,uint32_t input_count,
+    const void *in,size_t in_size,uint64_t *output,uint32_t *output_count,void *out,size_t *out_size){
+    bool track=p1553_input_on && selector==6 && input_count==0 && !p1553_wrap_reporting;
+    if(track)p1553_wrap_depth++;
+    kern_return_t kr=IOConnectCallMethod(conn,selector,input,input_count,in,in_size,output,output_count,out,out_size);
+    if(track && --p1553_wrap_depth==0)p1553_wrap_observe(conn,selector,in,in_size,out,out_size,kr);
+    return kr;
+}
+static kern_return_t p1553_call_struct(io_connect_t conn,uint32_t selector,const void *in,size_t in_size,void *out,size_t *out_size){
+    bool track=p1553_input_on && selector==6 && !p1553_wrap_reporting;
+    if(track)p1553_wrap_depth++;
+    kern_return_t kr=IOConnectCallStructMethod(conn,selector,in,in_size,out,out_size);
+    if(track && --p1553_wrap_depth==0)p1553_wrap_observe(conn,selector,in,in_size,out,out_size,kr);
+    return kr;
+}
+__attribute__((used,section("__DATA,__interpose"))) static const struct {const void *replacement,*original;} p1553_wrap_interpose[]={
+    {(const void*)p1553_call_method,(const void*)IOConnectCallMethod},
+    {(const void*)p1553_call_struct,(const void*)IOConnectCallStructMethod}
+};
 
 /* Replace one entry of a virtual table (unslid address `slot`) that must now hold `expected`. */
 static void *
@@ -1318,8 +1404,25 @@ static void
 sensor_send(IOHIDServiceClientRef service, struct service *made, IOHIDEventRef event, uint32_t type)
 {
 	IOHIDEventSetIntegerValue(event, FIELD_IS_BUILT_IN, 1);
+    bool timed=false;uint64_t began=0;
+    if(p1553_input_on && type<32){
+        p1553_hid_sent[type]++;
+        timed=(p1553_hid_sent[type]&63u)==1u;
+        if(timed)began=mach_absolute_time();
+    }
 	IOHIDVirtualServiceClientDispatchEvent(service, event);
+    if(timed){p1553_hid_ticks+=mach_absolute_time()-began;p1553_hid_samples++;}
 	if (made != NULL) {
+        if(p1553_input_on){
+            /* Retain new event before lock, release old after swap.
+             * copyEvent retains under the same lock; no lifetime gap. */
+            IOHIDEventRef next=(IOHIDEventRef)CFRetain(event),old;
+            pthread_mutex_lock(&orientation_lock);
+            old=made->last;made->last=next;made->last_type=type;
+            pthread_mutex_unlock(&orientation_lock);
+            if(old)CFRelease(old);
+            CFRelease(event);return;
+        }
 		pthread_mutex_lock(&orientation_lock);
 		if (made->last != NULL) {
 			CFRelease(made->last);
@@ -1627,8 +1730,9 @@ static void *
 sensors_thread(void *arg)
 {
 	int device = (int)(intptr_t)arg;
-	struct hakios_sensor_sample s;
-	uint64_t count[8] = { 0 };
+	struct hakios_sensor_sample samples[P1553_BATCH];
+	uint64_t count[8] = { 0 },reads=0,records=0,multi=0,last_report=0;
+    unsigned max_batch=0,reports=0;
 	int near = -1;
 	uint32_t lux_sent = UINT32_MAX;
 	uint64_t lux_at = 0;
@@ -1638,7 +1742,14 @@ sensors_thread(void *arg)
 		usleep(100000);
 	}
 	make_sensor_services();
-	while (read(device, &s, sizeof(s)) == (ssize_t)sizeof(s)) {
+    const unsigned capacity=p1553_input_on?P1553_BATCH:1u;
+    for(;;){
+        ssize_t n=read(device,samples,capacity*sizeof(samples[0]));
+        unsigned batch=p1553_records((long)n,sizeof(samples[0]),capacity);
+        if(!batch)break;
+        reads++;records+=batch;if(batch>1)multi++;if(batch>max_batch)max_batch=batch;
+        for(unsigned i=0;i<batch;i++){
+        struct hakios_sensor_sample s=samples[i];
 		uint64_t now_us = micros(s.time);
 		IOHIDEventRef event;
 
@@ -1701,6 +1812,23 @@ sensors_thread(void *arg)
 		default:
 			break;
 		}
+        }
+        if(p1553_input_on && reports<8u){
+            uint64_t now=micros(mach_absolute_time());
+            if(!last_report)last_report=now;
+            if(now-last_report>=30000000ull){
+                uint64_t sent=0;for(unsigned k=0;k<32;k++)sent+=p1553_hid_sent[k];
+                say("p1553-sensors: reads=%llu records=%llu multi=%llu max_batch=%u hid_sent=%llu timed_calls=%llu dispatch_ticks=%llu scope=cumulative_no_rate_change\n",
+                    (unsigned long long)reads,(unsigned long long)records,(unsigned long long)multi,max_batch,(unsigned long long)sent,(unsigned long long)p1553_hid_samples,(unsigned long long)p1553_hid_ticks);
+                say("p1553-sensor-types: accel=%llu/%llu gyro=%llu/%llu mag=%llu/%llu light=%llu/%llu prox=%llu/%llu scope=records_then_events\n",
+                    (unsigned long long)count[HAKIOS_SENSOR_ACCEL],(unsigned long long)p1553_hid_sent[HID_EVENT_ACCELEROMETER],
+                    (unsigned long long)count[HAKIOS_SENSOR_GYRO],(unsigned long long)p1553_hid_sent[20],
+                    (unsigned long long)count[HAKIOS_SENSOR_MAG],(unsigned long long)p1553_hid_sent[21],
+                    (unsigned long long)count[HAKIOS_SENSOR_LIGHT],(unsigned long long)p1553_hid_sent[HID_EVENT_ALS],
+                    (unsigned long long)count[HAKIOS_SENSOR_PROXIMITY],(unsigned long long)p1553_hid_sent[HID_EVENT_PROXIMITY]);
+                last_report=now;reports++;
+            }
+        }
 	}
 	say("hakios: sensors: %s: %s\n", HAKIOS_SENSORS_DEVICE, strerror(errno));
 	return NULL;
@@ -2075,6 +2203,10 @@ hakios_init(void)
 	if (strcmp(name, "backboardd") == 0) {
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
+        if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0)
+            p1553_input_on=s9_has_boot_flag(arguments,"c53=1");
+        size=sizeof(arguments)-1;
+        if(p1553_input_on)say("p1553-input: sensor batch=8 producer observation=16 no rate change\n");
 
 		/*
 		 * Boot-arg ca_vbl=1: CoreAnimation's frame clock from the display driver's refresh

@@ -4,7 +4,17 @@
  * IRQ latch registers 0x02..05, issue opcodes, reset or change roles.
  * USB worker owns its existing switch, battery worker owns charger writes.
  * A generation is an observed change witness, not cable identity. */
-static bool p1552_input_profile;
+#include "hakios.p1553_lifecycle.h"
+static bool p1552_input_profile,p1553_input_profile;
+static struct p1553_lifecycle p1553_lifecycle;
+static uint64_t p1553_lifecycle_word;
+static uint64_t p1553_irq_generation(void){
+    uint64_t w=__atomic_load_n(&p1553_irq_word,__ATOMIC_ACQUIRE),at=__atomic_load_n(&p1553_irq_at,__ATOMIC_ACQUIRE),now=mach_absolute_time(),ns=0;
+    if(!__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE) ||
+       !(w&(1ull<<24)) || !at || now<at || w!=__atomic_load_n(&p1553_irq_word,__ATOMIC_ACQUIRE))return 0;
+    absolutetime_to_nanoseconds(now-at,&ns);
+    return ns<=750000000ull?w>>25:0;
+}
 static uint64_t p1552_source_word,p1552_version_word,p1552_source_aux;
 static unsigned p1552_identity_attempts,p1552_source_logs;
 static uint64_t p1552_cc_generation(const struct p1549_snapshot *x){
@@ -48,8 +58,24 @@ static bool p1552_source_sample(const struct p1549_snapshot *x,uint8_t c12,bool 
                 id[0],id[1],m[0],m[1],m[2],m[3]);
         }
     }
+    /* P1553: track raw message transitions separately from the BC
+     * maintenance epoch. Never consume IRQs or interpret a sticky POR
+     * as a fresh event. No reset or current grant based on raw status. */
+    bool lifecycle_ok=true;
+    if(p1553_input_profile){
+        bool old_blocked=p1553_lifecycle.blocked;
+        lifecycle_ok=p1553_lifecycle_note(&p1553_lifecycle,same,a[1],c[2]);
+        uint64_t pub=(uint64_t)p1553_lifecycle.sysmsg|((uint64_t)p1553_lifecycle.pdmsg<<8)|
+            ((uint64_t)p1553_lifecycle.seen<<16)|((uint64_t)p1553_lifecycle.blocked<<17)|
+            ((uint64_t)(p1553_lifecycle.changes&65535u)<<18)|
+            ((uint64_t)(p1553_lifecycle.hardreset_edges&255u)<<34)|
+            ((uint64_t)(p1553_lifecycle.por_edges&255u)<<42)|
+            ((uint64_t)(p1553_lifecycle.invalid&255u)<<50);
+        __atomic_store_n(&p1553_lifecycle_word,pub,__ATOMIC_RELEASE);
+        if(!old_blocked && p1553_lifecycle.blocked)say("p1553-lifecycle: blocked sysmsg=%02x pdmsg=%02x changes=%u scope=raw_status_not_irq\n",a[1],c[2],p1553_lifecycle.changes);
+    }
     /* No DFP or explicit PD contract on this 5V non-PD input path. */
-    return same && !(c[3]&0x90u);
+    return same && !(c[3]&0x90u) && lifecycle_ok;
 }
 static int p1552_source_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
@@ -67,4 +93,17 @@ static int p1552_source_stats(__unused struct sysctl_oid *o,__unused void *a,__u
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1552_source_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1552_source_stats,"A","Raw non-destructive CCIC status and version evidence");
+static int p1553_lifecycle_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v=__atomic_load_n(&p1553_lifecycle_word,__ATOMIC_ACQUIRE);
+    uint64_t irq=__atomic_load_n(&p1553_irq_word,__ATOMIC_ACQUIRE),events=__atomic_load_n(&p1553_irq_events,__ATOMIC_ACQUIRE);
+    char out[448];snprintf(out,sizeof(out),"version=1 seen=%u blocked=%u sysmsg=%02x pdmsg=%02x changes=%u hardreset_edges=%u por_edges=%u invalid=%u irq_identity=%u irq_block=%u irq_gen=%llu irq_valid=%u irq_uic_or=%02x irq_cc_or=%02x irq_pd_or=%02x irq_por=%u irq_hardreset=%u initial_por=%u scope=raw_status_and_owned_latch",
+        (unsigned)((v>>16)&1),(unsigned)((v>>17)&1),(unsigned)(v&255),(unsigned)((v>>8)&255),
+        (unsigned)((v>>18)&65535),(unsigned)((v>>34)&255),(unsigned)((v>>42)&255),(unsigned)((v>>50)&255),
+        __atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE),__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE),
+        (unsigned long long)(irq>>25),(unsigned)((irq>>24)&1),(unsigned)(irq&255),(unsigned)((irq>>8)&255),(unsigned)((irq>>16)&255),
+        (unsigned)(events&65535u),(unsigned)((events>>16)&65535u),(unsigned)((events>>32)&1u));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1553_lifecycle_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1553_lifecycle_stats,"A","Observed CCIC message transitions, no reset");
 #endif
