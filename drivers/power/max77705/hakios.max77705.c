@@ -699,10 +699,24 @@ static bool p1558_history_ok(void){
         r->a[1]==5 && r->a[2]==0x82 && r->cc[0]==0 && r->cc[1]==8 &&
         r->cc[2]==0 && r->cc[3]==7;
 }
+static bool p1559_history_ok(void){
+    if(!__atomic_load_n(&p1554_irq_ready[0],__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE)!=1u ||
+       !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))return false;
+    const struct p1554_irq_row *r=&p1554_irq_rows[0];
+    return r->seq==1 && !r->baseline && r->valid && r->latch_ok && !r->reason &&
+        !r->water && r->irq[0]==0x84 && r->irq[1]==0x40 && !r->irq[2] &&
+        r->a[1]==5 && r->a[2]==0x82 && r->cc[0]==0 && r->cc[1]==8 &&
+        r->cc[2]==0 && r->cc[3]==7;
+}
 static bool p1558_probe_tuple(void){
     unsigned request=__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE);
     if(request==1u)return p1556_probe_tuple();
-    if(request!=2u || !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+    if(request==3u){
+        int hottest=hakios_thermal_max_mc();
+        if(!p1559_history_ok() || !hakios_p152_ready() || hakios_p152_state()!=0 || hottest<1000 || hottest>=70000)return false;
+    }else if(request!=2u || !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
        !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE) || !p1558_history_ok())return false;
     uint8_t a[3]={0},cc[4]={0};
     return !locked_read(MUIC,0x06,a,sizeof(a)) && a[0]==0x2f && a[1]==5 && a[2]==0x82 &&
@@ -737,7 +751,7 @@ static void p1558_cc_controls(bool bc_ok,uint8_t bc){
     if(attempted)return;
     unsigned request=__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE);
     unsigned why=(!bc_ok || bc!=0x82?1u:0u)|(!request?2u:0u)|
-        (request==2u && !p1558_history_ok()?4u:0u);
+        ((request==2u && !p1558_history_ok()) || (request==3u && !p1559_history_ok())?4u:0u);
     if(!why && !p1558_probe_tuple())why|=8u;
     __atomic_store_n(&p1558_audit_reason,why,__ATOMIC_RELEASE);
     if(why)return;
@@ -756,6 +770,13 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
+static int p1559_cc_battery(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[160];snprintf(out,sizeof(out),"version=1 reason=%u request=%u scope=read_only_battery_gate",
+        __atomic_load_n(&p1559_audit_battery_reason,__ATOMIC_ACQUIRE),__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1559_cc_battery,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1559_cc_battery,"A","Read-only independent battery audit gate");
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -1611,6 +1632,7 @@ battery_thread(void *arg, __unused wait_result_t result)
     p1553_input_profile=p1552_input_profile && hakios_p1553_requested();
     p1556_input_profile=p1553_input_profile && hakios_p1556_requested();
     p1558_input_profile=p1556_input_profile && hakios_p1558_requested();
+    p1559_input_profile=p1558_input_profile && hakios_p1559_requested();
     if(p1553_input_profile)__atomic_store_n(&p1553_irq_enable,1,__ATOMIC_RELEASE);
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {

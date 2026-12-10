@@ -1,7 +1,14 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
 const f=r('drivers/power/exynos/hakios.p1533_floor.h'),c=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),u=r('drivers/storage/ufs/hakios.ufs.c'),g=r('userland/src/gnssd.m'),a=r('userland/src/gps_app.m');
-for(const k of ['!running && !have_last && [state isEqualToString:@"off"] && !last_error','now-p1535_status_at>=10.0','p1535_status_at=mono_s();p1535_status_idle=idle','idleHeartbeatSeconds','if (running && ++n % 10 == 0) session_stats()'])assert(g.includes(k),k);
+for(const k of ['!running && !have_last && [state isEqualToString:@"off"] && !last_error','now-p1535_status_at>=10.0','p1535_status_at=mono_s();p1535_status_idle=idle','idleHeartbeatSeconds','if (running && !p1559_unavailable && ++n % 10 == 0) session_stats()'])assert(g.includes(k),k);
+const start=g.slice(g.indexOf('static void\nreceiver_on(void)'),g.indexOf('static void\nreceiver_off(void)'));
+const stop=g.slice(g.indexOf('static void\nreceiver_off(void)'),g.indexOf('/* ---- (e) the status'));
+assert(start.indexOf('if (running) return;')<start.indexOf('esw_segments(fw_dir,seg,8)'));
+assert(start.indexOf('esw_segments(fw_dir,seg,8)')<start.indexOf('session_open(who)'));
+assert(start.indexOf('p1559_sessions_avoided++;')<start.indexOf('atomic_store(&chip_want, true)'));
+assert(start.includes('p1559_unavailable=true')&&start.includes('set_state(@"error"'));
+assert(stop.includes('p1559_unavailable=false;have_last=false;')&&stop.indexOf('p1559_unavailable=false')<stop.indexOf('file_off()'));
 assert(a.includes('#define GPS_STALE_SECONDS 5.0')&&a.includes('isEqualToNumber:@10')&&a.includes('staleSeconds=15.0')&&a.includes('isEqualToNumber:@0'));
 for(const k of ['p1535_sample_seq,p1533_seq,__ATOMIC_RELEASE','now-at<=p1274_ticks_ms(600)','p1535_probe_claimed','p1535_probe_inflight','p1534_io_tid==tid && p1534_io_task==task','p1534_io_op==0','p1534_io_bytes==16384','p1535_same_rate_window'])assert(f.includes(k),k);
 assert(c.includes('p1535_rate_epoch,1,__ATOMIC_SEQ_CST'));

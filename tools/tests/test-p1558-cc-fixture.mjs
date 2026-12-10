@@ -27,6 +27,11 @@ struct p1554_irq_row {uint64_t at;unsigned seq,reason,baseline,valid,latch_ok,wa
 static struct p1554_irq_row p1554_irq_rows[16];
 static uint64_t p1557_cc_result;
 static uint8_t status[3]={0x2f,5,0x82};
+static int hottest=68000;
+static unsigned ready=1,thermal_state;
+static int hakios_thermal_max_mc(void){return hottest;}
+static unsigned hakios_p152_ready(void){return ready;}
+static unsigned hakios_p152_state(void){return thermal_state;}
 static void lck_mtx_lock(int x){(void)x;assert(!held);held=1;}
 static void lck_mtx_unlock(int x){(void)x;assert(held);held=0;}
 static uint32_t hakios_hsi2c_message(int *b,int a,bool r,uint8_t *d,int n,bool stop){
@@ -64,6 +69,14 @@ static void initial(void){
  drains=0;mode=0;cc[0]=0;cc[1]=8;cc[2]=0;cc[3]=7;
 }
 int main(void){
+ initial();p1556_probe_allowed=3;p1553_irq_block=0;p1554_irq_rows[0].reason=0;p1554_irq_rows[0].water=0;p1554_irq_rows[0].irq[1]=0x40;
+ assert(p1558_probe_tuple());
+ hottest=70000;assert(!p1558_probe_tuple());hottest=68000;
+ ready=0;assert(!p1558_probe_tuple());ready=1;
+ thermal_state=1;assert(!p1558_probe_tuple());thermal_state=0;
+ p1553_irq_block=1;assert(!p1558_probe_tuple());p1553_irq_block=0;
+ p1554_irq_count=2;assert(!p1558_probe_tuple());p1554_irq_count=1;
+ assert(p1558_probe_tuple());puts("PASS P1559 independent early audit, temperature and history gates");
  initial();assert(p1558_probe_tuple() && !p1556_probe_tuple());
  assert(p1558_cc_read(12)==-1 && writes==0);
  p1554_irq_rows[0].water=2;assert(!p1558_probe_tuple());initial();

@@ -5,7 +5,8 @@
  * CC71/08 remain WDT-only evidence, never permission to increase current.
  * One bounded input-only lease. No change to charge, float, mode, USB
  * descriptor, WDTEN or PD/AFC. Polling is NOT an atomic detach interlock. */
-static bool p1556_input_profile,p1558_input_profile;
+static bool p1556_input_profile,p1558_input_profile,p1559_input_profile;
+static unsigned p1559_audit_battery_reason;
 static unsigned p1556_renewals,p1556_detail,p1556_sessions;
 static bool p1551_used,p1551_active,p1551_raised,p1551_rollback_attempted,p1551_rollback_verified,p1551_fault;
 static unsigned p1551_guard,p1551_stable,p1551_ma;
@@ -152,9 +153,23 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
             (!p1549_last_kick || x.i.seconds<p1549_last_kick || x.i.seconds-p1549_last_kick>30u?16u:0u) |
             (p1553_lifecycle.blocked?32u:0u) | (!p1552_wired_ok(&x.i,c12_ok,c12)?64u:0u);
         __atomic_store_n(&p1556_detail,detail,__ATOMIC_RELEASE);
+        /* P1559: independent read-only audit gate. Preserve every nonthermal
+         * guard, require fresh WDT, ready state0 and valid <70C, not a
+         * relaxation of the 67C current gate. Only the initial no-fault
+         * tuple is considered by the USB owner. */
+        if(p1559_input_profile){
+            int hottest=hakios_thermal_max_mc();
+            unsigned ar=why&~(4u|64u|256u);
+            if(!hakios_p152_ready() || hakios_p152_state()!=0 || hottest<1000 || hottest>=70000)ar|=64u;
+            if(detail&~(1u|2u|4u))ar|=256u;
+            if(!x.cc_valid || x.cc0 || x.cc1!=8 || x.i.bc!=0x82 || !p1548_inherited_limit(&x.i) || !p1552_wired_ok(&x.i,c12_ok,c12))ar|=4u;
+            if(p1553_lifecycle.blocked || __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))ar|=512u;
+            __atomic_store_n(&p1559_audit_battery_reason,ar,__ATOMIC_RELEASE);
+            if(!ar)__atomic_store_n(&p1556_probe_allowed,3,__ATOMIC_RELEASE);
+        }
         /* Only the exact inherited CDP tuple may request the diagnostic
          * read opcodes; never while a high-current transaction can start. */
-        if((why&4u) && !(why&(1u|2u|8u|16u|32u|64u|128u)) &&
+        if(!p1559_input_profile && (why&4u) && !(why&(1u|2u|8u|16u|32u|64u|128u)) &&
            x.cc_valid && x.cc0==0 && x.cc1==8 && x.i.bc==0x82 &&
            p1548_inherited_limit(&x.i) && !p1553_lifecycle.blocked &&
            !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))
@@ -162,7 +177,7 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
         /* Separate request for a read-only audit on the historical P1557
          * tuple. Worker independently checks exact immutable IRQ history.
          * This value is never consumed by current admission. */
-        else if(p1558_input_profile && (why&4u) && !(why&~(4u|256u)) &&
+        else if(!p1559_input_profile && p1558_input_profile && (why&4u) && !(why&~(4u|256u)) &&
             detail==5u && x.cc_valid && x.cc0==0 && x.cc1==8 && x.i.bc==0x82 &&
             p1548_inherited_limit(&x.i) && p1552_wired_ok(&x.i,c12_ok,c12) &&
             !p1553_lifecycle.blocked && __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))

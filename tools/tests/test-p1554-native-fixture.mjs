@@ -15,7 +15,7 @@ const code=`#include <cassert>
 #include <cstring>
 #include <cstdio>
 ${slice(x,'struct p1554_caller_msg {','static p1545_surface_row *p1545_surface_find')}
-static unsigned p1554_surface_enabled=1,p1555_surface_enabled=0,p1556_surface_enabled=0,p1557_surface_enabled=0,p1558_surface_enabled=0;
+static unsigned p1554_surface_enabled=1,p1555_surface_enabled=0,p1556_surface_enabled=0,p1557_surface_enabled=0,p1558_surface_enabled=0,p1559_surface_enabled=0;
 static int lock_token=0;static int *gSurfaceLock=&lock_token;
 static void IOLockLock(int *){} static void IOLockUnlock(int *){}
 static uint64_t owner_task=81;static uint32_t owner_pid=18;

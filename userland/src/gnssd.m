@@ -421,7 +421,9 @@ static bool stamp_now, always_on;         /* -t, -a */
 static double min_interval_s;             /* -i */
 static bool user_on;                      /* the status app's Start .. Pause */
 static bool loc_on;                       /* locationd's START .. STOP (-L gpsd) */
-static bool running;                      /* the receiver is on */
+static bool running;                      /* receiver session demand */
+static bool p1559_gnss_on,p1559_unavailable;
+static unsigned long p1559_fw_checks,p1559_missing,p1559_sessions_avoided;
 static double running_since, first_fix_at;
 static NSString *state = @"off", *last_error;
 static struct gnss_fix last;              /* the last epoch */
@@ -1265,6 +1267,22 @@ receiver_on(void)
 	last_good = 0;
 	have_last = false;
 	diag_reset();
+    /* Check presence before creating a file or waking the chip worker.
+     * Keep the demand session alive so repeated START is idempotent;
+     * STOP/next START rechecks presence. The real bringup still validates
+     * and opens the segments. No fabricated fixes or hardware rate change. */
+    if(p1559_gnss_on && !nmea_path){
+        struct segment seg[8];p1559_fw_checks++;
+        int segments=esw_segments(fw_dir,seg,8);
+        if(segments<=0){
+            p1559_unavailable=true;p1559_missing++;p1559_sessions_avoided++;
+            set_step("ESW files","no gnss-esw-N-ADDR.bin in the firmware directory");
+            set_state(@"error",[NSString stringWithFormat:@"no ESW (gnss-esw-N-ADDR.bin) in %s",fw_dir]);
+            say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=1 scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided);
+            return;
+        }
+        say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=0 segments=%d scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,segments);
+    }
 	{
 		char who[64];
 
@@ -1291,6 +1309,11 @@ receiver_off(void)
 {
 	if (!running) return;
 	running = false;
+    if(p1559_unavailable){
+        p1559_unavailable=false;have_last=false;
+        feed_lost();set_state(@"off",nil);
+        return;
+    }
 	if (nmea_path) file_off();
 	else atomic_store(&chip_want, false);
 	feed_lost();
@@ -1399,7 +1422,10 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && !strncmp(p,"c58=1",5) && (!p[5] || p[5]==' ')){p1558_status_on=true;break;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
+        if(!strncmp(p,"c58=1",5))p1558_status_on=true;
+    }
 }
 static void
 write_status_impl(bool forced)
@@ -1508,9 +1534,10 @@ status_start(void)
 		bool idle=p1535_idle_status();double now=mono_s();
 		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=10.0)write_status_impl(false);
 		else p1535_status_skips++;
-		if (running && ++n % 10 == 0) session_stats();
+		if (running && !p1559_unavailable && ++n % 10 == 0) session_stats();
 		static unsigned ticks;++ticks;
         if(ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
+        if(p1559_gnss_on && ticks%30==0)say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=%u scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,(unsigned)p1559_unavailable);
         if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});
 	dispatch_resume(tick);
