@@ -20,7 +20,8 @@ static unsigned p1536_long;
 static uint64_t time_now;
 static unsigned guard,physical=1053;
 static struct {unsigned cur;} clusters[1];
-static bool storage_ok=true;
+static bool storage_ok=true,demand_profile;
+static bool hakios_p1554_requested(void){return demand_profile;}
 static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){(void)mode;(void)now;(void)start;return guard;}
 static uint64_t p1274_ticks_ms(uint64_t n){return n;}
 static uint64_t mach_absolute_time(void){return time_now;}
@@ -41,6 +42,7 @@ static unsigned task_pid(task_t t){return t->pid;}
 const post=`
 static void step(uint64_t now){time_now=now;p1533_tick(now);}
 static void reset(unsigned mode){
+    demand_profile=false;p1554_demand_retries=0;
     p1533_phase=1;p1533_mode=mode;p1533_seq++;p1533_queue_until=9000;
     p1545_floor_profile=p1544_floor_quiet=p1542_floor_delay_ms=0;
     p1545_witnesses=p1545_noentries=p1545_admit_mask=p1545_admit_last=p1545_checks=p1545_expired=p1545_noentry_mhz=p1545_pre_seq=p1545_pre_checks=p1545_pre_mask=p1545_witness_rejects=0;
@@ -97,6 +99,12 @@ int main(void){
     p1533_reason=160;assert(p1534_retry_ok(1,5));p1537_active=0;assert(!p1534_retry_ok(1,5));p1537_active=1;
     p1533_reason=162;assert(!p1534_retry_ok(1,5));p1533_reason=160;p1533_ufs_refs=1;assert(!p1534_retry_ok(1,5));p1533_ufs_refs=0;
     p1534_attempts[1]=6;assert(!p1534_retry_ok(1,5));
+    reset(1);p1545_floor_profile=1;p1537_active=1;p1537_until=20000;step(1000);
+    clusters[0].cur=949000;physical=949;p1534_rate_observe(1100,949000);
+    guard=32;step(1400);clusters[0].cur=1053000;physical=1053;guard=0;step(1500);
+    assert(p1533_phase==5 && p1533_reason==32 && !p1554_retry_demand(1,5));
+    demand_profile=true;assert(p1554_retry_demand(1,5));p1554_demand_retries=2;assert(!p1554_retry_demand(1,5));
+    p1554_demand_retries=0;p1533_ufs_refs=1;assert(!p1554_retry_demand(1,5));p1533_ufs_refs=0;
     reset(1);p1537_active=1;p1537_until=1000;step(1000);assert(p1533_phase==5 && p1533_reason==64);
     reset(1);p1537_active=1;p1538_adaptive_long=1;p1537_until=20000;p1538_adaptive_quiet=1;step(1000);assert(p1533_until==3500);
     reset(1);p1537_active=1;p1538_adaptive_long=1;p1537_until=20000;p1538_adaptive_quiet=2;step(1000);assert(p1533_until==5000 && p1537_attempt_limit(1)==8);

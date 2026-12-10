@@ -21,7 +21,12 @@ static bool p1545_retry_noentry(unsigned mode,unsigned s){return p1545_no_entry(
 static bool p1273_rate_matches(unsigned mhz,unsigned khz){return mhz==khz/1000;}
 static uint64_t p1534_io_task,p1534_io_tid,p1534_io_bytes,p1534_io_at,p1534_io_end,p1540_restore_enter,p1540_restore_ack,p1534_restore_at,p1537_until,p1537_ack_ticks;
 static unsigned display=1,thermal,guard,requests;
-static bool retry;
+static bool retry,demand_profile,storage_ok=true;
+static unsigned p1533_mode,p1554_demand_retries,p1533_overlap,p1533_ufs_refs;
+static struct {unsigned cur;} clusters[1];
+static bool hakios_p1554_requested(void){return demand_profile;}
+static bool p1537_is_active(void){return p1537_active!=0;}
+static bool hakios_p124_ufs_safe(void){return storage_ok;}
 static int p1277_auto_lock;
 static bool lck_mtx_try_lock(int *m){if(*m)return false;*m=1;return true;}
 static void lck_mtx_unlock(int *m){assert(*m==1);*m=0;}
@@ -34,6 +39,7 @@ static unsigned p1533_guard(unsigned mode,uint64_t now,bool start){(void)now;ass
 `;
 const request=`static int p1533_request(int v,bool automatic){
     assert(v==1&&automatic&&!p1277_auto_lock&&p1541_auto&&p1537_active&&!p1541_auto_stop);
+    if(p1554_retry_demand(1,p1533_phase))p1554_demand_retries++;
     requests++;p1534_attempts[1]++;p1533_seq++;p1533_phase=1;return 0;
 }
 `;
@@ -42,6 +48,8 @@ static void reset(void){
     p1541_auto=p1537_active=1;p1541_auto_stop=p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
     memset(&p1541_abort,0,sizeof(p1541_abort));p1541_auto_next=1000;p1537_until=181000;p1537_ack_ticks=0;
     p1533_phase=p1533_cancel=p1533_io_abort=p1534_io_ready=p1533_seq=p1533_reason=p1534_attempts[1]=0;
+    demand_profile=false;storage_ok=true;p1533_mode=1;p1554_demand_retries=p1533_overlap=p1533_ufs_refs=0;
+    clusters[0].cur=1053000;p1533_begin=1;
     guard=thermal=requests=0;display=1;retry=false;noentry=false;p1545_floor_profile=p1545_noentries=0;p1277_auto_lock=0;
     p1543_floor_extended=0;p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;
     p1533_stock_mhz=p1533_restore_mhz=1053;p1533_restore_khz=1053000;p1534_restore_at=1;
@@ -74,10 +82,22 @@ int main(void){
     reset();p1545_floor_profile=1;noentry=true;p1533_phase=5;p1533_reason=256;p1533_seq=1;p1534_attempts[1]=1;
     p1541_auto_tick(1000);assert(p1541_auto&&p1545_noentries==1&&!requests);
     p1541_auto_tick(9000);assert(requests==1);
+    /* Actual P1554 predicate in the real scheduler, including old-profile denial,
+     * clean restore, quiet wait and the two-ticket limit. */
+    reset();p1533_phase=5;p1533_reason=32;p1545_floor_profile=1;
+    p1541_auto_tick(1000);assert(!p1541_auto&&p1542_auto_close==6&&!requests);
+    reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;
+    p1534_attempts[1]=2;guard=32;p1541_auto_tick(1000);assert(p1541_auto&&!requests);
+    guard=0;p1541_auto_tick(1001);assert(requests==1&&p1554_demand_retries==1);
+    p1533_phase=5;p1533_reason=32;p1541_auto_tick(10000);assert(requests==1&&p1541_auto);
+    p1541_auto_tick(17999);assert(requests==1);p1541_auto_tick(18000);assert(requests==2&&p1554_demand_retries==2);
+    p1533_phase=5;p1533_reason=32;p1541_auto_tick(19000);assert(!p1541_auto&&p1542_auto_close==6&&requests==2);
+    reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;p1533_overlap=1;
+    p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();p1533_phase=6;p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();p1541_auto_tick(164000);assert(!p1541_auto&&!requests);
     reset();display=0;p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     puts("PASS P1541 actual autonomous scheduler, retained abort, deadline and urgent predicate");return 0;
 }
 `;
-fs.writeFileSync(process.argv[2],pre+cut(f,'static unsigned p1541_auto,','static int p1533_request(')+request+cut(f,'static void p1541_auto_tick','static int p1541_floor_auto_stats')+cut(g,'static bool p1541_floor_urgent','static void\ngov_thread')+main);
+fs.writeFileSync(process.argv[2],pre+cut(f,'static bool p1554_retry_demand','static void p1534_rate_observe')+cut(f,'static unsigned p1541_auto,','static int p1533_request(')+request+cut(f,'static void p1541_auto_tick','static int p1541_floor_auto_stats')+cut(g,'static bool p1541_floor_urgent','static void\ngov_thread')+main);
