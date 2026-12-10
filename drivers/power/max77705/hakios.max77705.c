@@ -477,6 +477,20 @@ usbsw_close(void)
 /* Read-only source-change witness for the battery worker. The USB
  * switch's existing logic is unchanged; no charger write on this thread. */
 static uint64_t p1549_link_word,p1549_link_at;
+/* A separate CC/role generation is necessary: changing CC must not
+ * invalidate the legacy BC-only maintenance witness. No register writes. */
+static unsigned p1552_watch_cc;
+static uint64_t p1552_cc_word,p1552_cc_at;
+static void p1552_cc_observe(bool bc_ok,uint8_t bc){
+    uint8_t cc[4]={0};
+    bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
+    bool valid=watch && bc_ok && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+    uint64_t value=valid?((1ull<<32)|bc|((uint64_t)cc[0]<<8)|((uint64_t)cc[1]<<16)|((uint64_t)(cc[3]&0x90u)<<24)):0;
+    uint64_t old=__atomic_load_n(&p1552_cc_word,__ATOMIC_RELAXED),mask=(1ull<<33)-1u;
+    uint64_t next=(old&mask)==value?old:(((old>>33)+1u)<<33)|value;
+    __atomic_store_n(&p1552_cc_word,next,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1552_cc_at,valid?mach_absolute_time():0,__ATOMIC_RELEASE);
+}
 static void p1549_link_observe(bool valid,uint8_t bc){
     uint64_t old=__atomic_load_n(&p1549_link_word,__ATOMIC_RELAXED);
     unsigned value=valid?(256u|bc):0u;
@@ -492,6 +506,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 	uint32_t lows = 0, since_in = 0xffffffffu;
 	bool vbus = false, known = false;
     const bool track_p1549=hakios_p1549_requested()!=0;
+    const bool track_p1552=hakios_p1552_requested()!=0;
 
 	for (;;) {
 		uint8_t bc = 0;
@@ -529,6 +544,7 @@ usbsw_thread(__unused void *arg, __unused wait_result_t result)
 		}
         bool bc_ok=read8(MUIC,MUIC_BC_STATUS,&bc)==0;
         if(track_p1549)p1549_link_observe(bc_ok,bc);
+        if(track_p1552)p1552_cc_observe(bc_ok,bc);
 		if (bc_ok) {
 			bool now = (bc & BC_VBUS) != 0;
 
@@ -1168,6 +1184,7 @@ static int p1548_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1548_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1548_charger_stats,"A","Guarded watchdog and independent source eligibility; no limit writes");
 
 #include "hakios.p1549_manager.h"
+#include "hakios.p1552_source.h"
 #include "hakios.p1551_input.h"
 
 /* max77705_fg_s=S: the gauge's short line (only reads) */
@@ -1321,6 +1338,7 @@ battery_thread(void *arg, __unused wait_result_t result)
 		}
 	}
     const bool p1551_profile=hakios_p1551_requested() && __atomic_load_n(&p1549_enabled,__ATOMIC_ACQUIRE);
+    p1552_input_profile=p1551_profile && hakios_p1552_requested();
 	for (unsigned tick = 0;; tick++) {
 		if (chg_wdt && tick % WDT_KICK_POLLS == 0) {
 			chg_wdt_kick();

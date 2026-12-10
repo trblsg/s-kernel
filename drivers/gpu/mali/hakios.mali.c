@@ -3952,6 +3952,16 @@ static int p12711_hash_policy_sysctl(__unused struct sysctl_oid *o,__unused void
     __atomic_store_n(&p11_hash_policy,(uint32_t)v,__ATOMIC_RELEASE);return 0;
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12711_hash_policy,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12711_hash_policy_sysctl,"I","0 legacy hash4, 1 diagnostic snapshot, 2 direct adaptive hash4");
+/* One read-only syscall for the two existing policy values. They have
+ * independent writers; this pair makes no stronger atomicity claim than
+ * the original two reads, and grants no new mode. */
+static int p1552_gl_policy(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!hakios_p1552_enabled())return ENOTSUP;
+    uint32_t out[3]={1,hakios_p1552_gl_stride(),p1544_hash_live()?1u:__atomic_load_n(&p11_hash_policy,__ATOMIC_ACQUIRE)};
+    return SYSCTL_OUT(req,out,sizeof(out));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1552_gl_policy,CTLTYPE_OPAQUE|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1552_gl_policy,"S,p1552_gl_policy","Paired existing GL policy reads");
 static int p12711_ro_import_sysctl(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     int v=0;int e=sysctl_io_number(req,v,sizeof(v),&v,NULL);
     if(e || !req->newptr)return e;

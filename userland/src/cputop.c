@@ -50,6 +50,61 @@ int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize
 int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
 int proc_name(int pid, void *buffer, uint32_t buffersize);
 
+/* The same libproc ABI already used by poster_cost. No new timer,
+ * task_for_pid, thread suspension, stacks or register reads. Only an
+ * already due cputop sample may collect eight bounded idle observations. */
+#define P1552_TIDS 64
+struct p1552_threadinfo {uint64_t user,system;int32_t cpu_usage,policy,run_state,flags,sleep_time,curpri,priority,maxpriority;char name[64];};
+struct p1552_thread_row {uint64_t tid,user,system;};
+static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
+static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
+static uint64_t p1552_prev_at;
+static int p1552_prev_pid;
+static bool p1552_boot(void){
+    char args[4096]={0};size_t n=sizeof(args)-1;
+    if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
+    args[n]=0;
+    for(const char *p=args;(p=strstr(p,"c52=1"))!=NULL;p++)if((p==args || p[-1]==' ') && (!p[5] || p[5]==' '))return true;
+    return false;
+}
+static void p1552_threads(int pid,uint64_t at){
+    if(p1552_looks>=8u)return;
+    p1552_looks++;
+    uint64_t ids[P1552_TIDS]={0};
+    int bytes=proc_pidinfo(pid,6,0,ids,sizeof(ids));
+    unsigned count=bytes>0 && bytes<=(int)sizeof(ids) && bytes%(int)sizeof(ids[0])==0?(unsigned)bytes/sizeof(ids[0]):0;
+    unsigned read=0,missing=0,matched=0;
+    struct {uint64_t tid,du,ds;char name[65];int32_t run;} top[3]={{0}};
+    for(unsigned i=0;i<count;i++){
+        struct p1552_threadinfo t={0};
+        if(!ids[i] || proc_pidinfo(pid,5,ids[i],&t,sizeof(t))!=(int)sizeof(t)){missing++;continue;}
+        p1552_cur[read++]=(struct p1552_thread_row){ids[i],t.user,t.system};
+        if(pid!=p1552_prev_pid || at<=p1552_prev_at)continue;
+        for(unsigned j=0;j<p1552_prev_n;j++){
+            const struct p1552_thread_row *old=&p1552_prev[j];
+            if(old->tid!=ids[i] || t.user<old->user || t.system<old->system)continue;
+            uint64_t du=t.user-old->user,ds=t.system-old->system;
+            matched++;
+            for(unsigned k=0;k<3;k++)if(du+ds>top[k].du+top[k].ds){
+                for(unsigned l=2;l>k;l--)top[l]=top[l-1];
+                top[k].tid=ids[i];top[k].du=du;top[k].ds=ds;top[k].run=t.run_state;
+                memcpy(top[k].name,t.name,64);top[k].name[64]=0;
+                for(unsigned l=0;l<64 && top[k].name[l];l++){
+                    unsigned char c=(unsigned char)top[k].name[l];if(c<=32 || c>=127 || c=='=')top[k].name[l]='_';
+                }
+                break;
+            }
+            break;
+        }
+    }
+    uint64_t span=p1552_prev_at && pid==p1552_prev_pid && at>p1552_prev_at?at-p1552_prev_at:0;
+    printf("p1552-idle: at=%llu pid=%d look=%u listed=%u read=%u matched=%u missing=%u truncated=%u span_ticks=%llu scope=libproc_raw_deltas_not_wakeups\n",
+        (unsigned long long)at,pid,p1552_looks,count,read,matched,missing,bytes>=(int)sizeof(ids),(unsigned long long)span);
+    for(unsigned k=0;k<3 && top[k].tid;k++)printf("p1552-idle-thread: at=%llu pid=%d tid=%llu user_raw=%llu sys_raw=%llu run=%d name=%s\n",
+        (unsigned long long)at,pid,(unsigned long long)top[k].tid,(unsigned long long)top[k].du,(unsigned long long)top[k].ds,top[k].run,top[k].name[0]?top[k].name:"?");
+    memcpy(p1552_prev,p1552_cur,read*sizeof(p1552_cur[0]));p1552_prev_n=read;p1552_prev_at=at;p1552_prev_pid=pid;
+}
+
 #define MAX_PROCS       2048
 #define SHOWN           10
 
@@ -164,6 +219,7 @@ main(int argc, char **argv)
 	/* The actual S9 image already runs this 5s sampler; thermald may exit
 	 * when thermal_pressure is absent. No additional periodic idle wake. */
 	bool p141=p141_read_int("kern.hakios.p127141_revision")==141;
+    const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
@@ -250,6 +306,7 @@ main(int argc, char **argv)
 			double span = (double)(at - before);
 			printf("cputop: %llu s: %.0f%% in all:", (unsigned long long)((at - start) * timebase.numer / timebase.denom / 1000000000ull),
 			    span > 0 ? 100.0 * (double)all / span : 0);
+            int p1552_backboard=0;
 			for (int i = 0; i < n && shown < SHOWN; i++) {
 				char name[64] = "?";
 				double percent = span > 0 ? 100.0 * (double)shares[i].time / span : 0;
@@ -258,10 +315,19 @@ main(int argc, char **argv)
 					break;
 				}
 				proc_name(shares[i].pid, name, sizeof(name));
+                if(p1552 && !strcmp(name,"backboardd"))p1552_backboard=shares[i].pid;
 				printf(" %s[%d] %.0f%%", name, shares[i].pid, percent);
 				shown++;
 			}
 			printf("\n");
+            bool p1552_sampled=false;
+            if(p1552 && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
+               p141_read_int("kern.hakios.p1552_profile")==1 && p141_read_int("kern.hakios.hi_display_requested")==1){
+                int mc=p141_read_int("kern.hakios.thermal_max_mc");
+                if(mc>=1000 && mc<67000){p1552_threads(p1552_backboard,at);p1552_sampled=true;
+                    p1552_next_look=look+(p1552_looks%2u?1u:12u); }
+            }
+            if(!p1552_sampled){p1552_prev_n=0;p1552_prev_at=0;}
 			printf("cputop-meta: ticks=%llu sample_ticks=%llu processes=%d truncated=%u\n",
 			    (unsigned long long)at,(unsigned long long)(mach_absolute_time()-sample_begin),count,bytes>=(int)sizeof(pids)?1u:0u);
 		}

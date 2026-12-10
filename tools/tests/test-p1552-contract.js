@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const r=p=>fs.readFileSync(path.resolve(__dirname,'../..',p),'utf8').replace(/\r\n/g,'\n');
+const h=r('drivers/power/max77705/hakios.p1549_policy.h'),m=r('drivers/power/max77705/hakios.p1551_input.h'),q=r('drivers/power/max77705/hakios.p1552_source.h'),c=r('drivers/power/max77705/hakios.max77705.c'),t=r('drivers/power/hakios.thermal_provider.c'),e=r('userland/src/eagl.c'),f=r('drivers/power/exynos/hakios.p1533_floor.h'),u=r('userland/src/cputop.c'),g=r('drivers/gpu/mali/hakios.mali.c');
+for(const k of ['(c12&0x60u)==0x60u','!(i->ok&0x20u)','!(i->dtls00&0x18u)','p1552_source_path','i->bc==0x81 && rp>=1500u','s->input_bc==i->bc','p1552_source_guard'])assert(h.includes(k),k);
+for(const k of ['locked_read(MUIC,0x06,a,sizeof(a))','locked_read(MUIC,0x0a,c,sizeof(c))','locked_read(MUIC,0x00,id,sizeof(id))','locked_read(MUIC,0x0e,m,sizeof(m))','!(c[3]&0x90u)','ns<=750000000ull','scope=raw_status_not_permission'])assert(q.includes(k),k);
+assert(!/charger_write\(|usbsw_write\(|OPCODE_WRITE|read8\(MUIC,0x0[2-5]/.test(q));
+for(const k of ['p1552_cc_generation(&before)!=cc_epoch','p1552_cc_generation(&after)!=cc_epoch','p1552_cc_generation(&x)!=p1552_lease_cc_epoch','p1552_wired_ok','p1552_start_limit','p1552_watch_cc,0','p1551_rollback_allowed'])assert(m.includes(k),k);
+assert.equal((m.match(/charger_write\(/g)||[]).length,2);
+assert(c.includes('if(track_p1552)p1552_cc_observe(bc_ok,bc)')&&c.includes('p1552_input_profile=p1551_profile && hakios_p1552_requested()'));
+assert(t.includes('PE_parse_boot_argn("c52"')&&t.includes('!old && !now && !integrated && !source && complete && g==1')&&t.includes('p1552_profile'));
+assert(g.includes('p1552_gl_policy')&&g.includes('hakios_p1552_gl_stride()')&&g.includes('if(req->newptr)return EPERM;'));
+for(const k of ['kern.hakios.p1552_gl_policy','pair[0]==1','if(!stride_ok || !mode_ok)','if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row)','if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, alignment)','image->shared){e->p1552_shared_elided++;return;}','p1552-gl-efficiency:','now-e->p11_poll_us<250000u'])assert(e.includes(k),k);
+assert(f.includes('hakios_p1552_requested()?12000u:8000u')&&f.includes('p1274_ticks_ms(180000)')&&f.includes('p1545_witnesses<2'));
+assert(u.includes('p1552_looks>=8u')&&u.includes('P1552_TIDS 64')&&u.includes('p1552_next_look')&&u.includes('scope=libproc_raw_deltas_not_wakeups')&&u.includes('if(!p1552_sampled){p1552_prev_n=0;'));
+assert(r('xnu/p1545-surface-provenance.mjs').includes('p1552_surface_enabled,"c52",0'));
+assert(r('drivers/map').includes('bsd/dev/hakios.p1552_source.h'));
+console.log('PASS P1552 real tuple correction, two coherent source paths, read-only CC observer, GL/floor and bounded idle evidence');

@@ -295,7 +295,12 @@ static int p1533_request(int v,bool automatic){
     __atomic_store_n(&p1533_dvfs_error,0,__ATOMIC_RELEASE);
     __atomic_store_n(&p1533_io_abort,0,__ATOMIC_RELEASE);
     __atomic_store_n(&p1533_overlap,0,__ATOMIC_RELEASE);
-    p1533_queue_until=mach_absolute_time()+p1274_ticks_ms(8000);
+    /* P1552 only: allow a second naturally due 5s flush to qualify
+     * before spending a ticket on no-entry. This extends QUEUED stock
+     * time only, never the low pulse, ACK budget or 180s window. */
+    unsigned queue_ms=automatic && p1545_floor_profile && hakios_p1552_requested()?12000u:8000u;
+    p1533_queue_until=mach_absolute_time()+p1274_ticks_ms(queue_ms);
+    if(automatic && p1545_floor_profile && queue_ms==12000u)say("p1552-floor: seq=%u queue_ms=%u scope=stock_wait_no_extra_flush\n",p1533_seq,queue_ms);
     __atomic_store_n(&p1533_phase,1,__ATOMIC_RELEASE);
     lck_mtx_unlock(&p1277_auto_lock);
     (void)thread_wakeup_prim((event_t)&boost_event,FALSE,THREAD_AWAKENED);

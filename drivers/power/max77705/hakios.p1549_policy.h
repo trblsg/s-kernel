@@ -13,7 +13,7 @@ struct p1549_state {
     bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached,integrated;
     unsigned absent,session,stable,last_key;
     uint64_t last_seconds,charging_s,last_epoch,off_epoch,session_start,legacy_wdt_epoch,input_epoch;
-    uint8_t input_cc0,input_cc1;
+    uint8_t input_cc0,input_cc1,input_bc,input_path;
 };
 struct p1549_plan {
     unsigned action,guard,source,bc_candidate_ma,source_stable,rp,cc_path;
@@ -66,6 +66,28 @@ static inline unsigned p1551_source_guard(const struct p142_charge_in *i,bool cc
     if((i->c02&63u)>9u || p142_input_ma(i->c09)>900u)why|=16u;
     return why;
 }
+/* Samsung pinned max77705_check_cnfg12_reg: wired expects both
+ * select bits, wireless 0x40. Verify the actual physical path as well. */
+static inline bool p1552_wired_ok(const struct p142_charge_in *i,bool valid,uint8_t c12){
+    return i->valid && valid && (c12&0x60u)==0x60u && p1548_physical_input(i) &&
+        !(i->ok&0x20u) && !(i->dtls00&0x18u) && (i->st1&7u)==7u;
+}
+/* Distinct source permissions: verified CDP with clean sink CC, or
+ * clean 1.5/3A Rp with exact SDP classification. Neither accepts a
+ * contradictory CC tuple, unknown BC, water, VCONN or DCD timeout. */
+static inline unsigned p1552_source_path(const struct p142_charge_in *i,bool cv,uint8_t c0,uint8_t c1){
+    unsigned rp=cv?p1548_rp_ma(c0,c1):0;
+    if(!rp || (c0&8u))return 0;
+    if(i->bc==0x82)return 1;
+    if(i->bc==0x81 && rp>=1500u)return 2;
+    return 0;
+}
+static inline unsigned p1552_source_guard(const struct p142_charge_in *i,bool cv,uint8_t c0,uint8_t c1,uint64_t epoch){
+    unsigned why=p1551_source_guard(i,cv,c0,c1,epoch);
+    if(i->bc==0x81 && p1552_source_path(i,cv,c0,c1)==2 && epoch && i->host)why&=~2u;
+    if(!p1552_source_path(i,cv,c0,c1))why|=4u;
+    return why;
+}
 static inline bool p1551_rollback_allowed(uint8_t mode,uint8_t protect,uint8_t limit){
     return ((mode&15u)==4u || (mode&15u)==5u) && (protect&12u)==12u &&
         p142_input_ma(limit)>475u && p142_input_ma(limit)<=900u;
@@ -73,7 +95,8 @@ static inline bool p1551_rollback_allowed(uint8_t mode,uint8_t protect,uint8_t l
 static inline bool p1551_lease_matches(const struct p1549_state *s,const struct p142_charge_in *i,bool cv,uint8_t c0,uint8_t c1,uint64_t epoch){
     return s->input_epoch && s->input_epoch==epoch && c0==s->input_cc0 && c1==s->input_cc1 &&
         p142_input_ma(i->c09)==900u && !s->terminal && !s->io_fault && !s->expired && !s->hot && !s->cold &&
-        !p1551_source_guard(i,cv,c0,c1,epoch);
+        (s->input_path?(s->input_bc==i->bc && s->input_path==p1552_source_path(i,cv,c0,c1) &&
+         !p1552_source_guard(i,cv,c0,c1,epoch)):!p1551_source_guard(i,cv,c0,c1,epoch));
 }
 static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p142_charge_in *i,
         bool cc_valid,uint8_t cc0,uint8_t cc1,uint64_t epoch,bool due_wdt){

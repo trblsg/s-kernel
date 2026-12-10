@@ -368,6 +368,7 @@ struct eagl {
     struct s9_p1543_wake p1543;
     uint64_t p11_poll_us,p1539_policy_shared,p1539_policy_reads;
     uint64_t p1542_policy_local,p1542_policy_contended,p1542_policy_expired,p1542_policy_ineligible,p1542_policy_failed;
+    uint64_t p1552_policy_pairs,p1552_policy_fallback,p1552_unpack_elided,p1552_shared_elided;
     unsigned p11_mode,p12_epoch;
     unsigned p1522_hash_stride,p1522_hash_serial,p1524_gl_epoch;
     unsigned p1526_diag_serial,p1526_p611_serial;
@@ -415,7 +416,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on;
 static unsigned p1543_context_serial;
 static uint64_t p11_shadow_used;
 static unsigned p11_sampling_retired;
@@ -877,11 +878,21 @@ static void p11_policy_poll(struct eagl *e){
         stride=p1539_policy_stride;mode=p1539_policy_mode;
         e->p11_poll_us=p1539_policy_at;e->p1539_policy_shared++;
     }else{
-        size_t sn=sizeof(stride),n=sizeof(mode);
-        bool stride_ok=sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)==0 &&
-            sn==sizeof(stride) && (stride==1 || stride==16 || stride==256);
-        bool mode_ok=sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)==0 &&
-            n==sizeof(mode) && mode>=0 && mode<=2;
+        bool stride_ok=false,mode_ok=false;
+        if(p1552_render_on){
+            uint32_t pair[3]={0};size_t pn=sizeof(pair);
+            if(sysctlbyname("kern.hakios.p1552_gl_policy",pair,&pn,NULL,0)==0 && pn==sizeof(pair) &&
+               pair[0]==1 && (pair[1]==1 || pair[1]==16 || pair[1]==256) && pair[2]<=2){
+                stride=(int)pair[1];mode=(int)pair[2];stride_ok=mode_ok=true;e->p1552_policy_pairs++;
+            }else e->p1552_policy_fallback++;
+        }
+        if(!stride_ok || !mode_ok){
+            size_t sn=sizeof(stride),n=sizeof(mode);
+            stride_ok=sysctlbyname("kern.hakios.p1522_gl_timing_stride",&stride,&sn,NULL,0)==0 &&
+                sn==sizeof(stride) && (stride==1 || stride==16 || stride==256);
+            mode_ok=sysctlbyname("kern.hakios.p12711_hash_policy",&mode,&n,NULL,0)==0 &&
+                n==sizeof(mode) && mode>=0 && mode<=2;
+        }
         if(!stride_ok || !mode_ok)e->p1542_policy_failed++;
         if(!stride_ok)stride=1;
         if(!mode_ok)mode=0;
@@ -1548,11 +1559,13 @@ static void
 surface_to_texture(struct eagl *e, struct image *image)
 {
     p11_policy_poll(e);
+    /* Existing shared-image early return, before unused metadata queries. */
+    if(p1552_render_on && image->shared){e->p1552_shared_elided++;return;}
 	IOSurfaceRef surface = image->surface;
 	bool planar = IOSurfaceGetPlaneCount(surface) > 0;
 	size_t row = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, image->plane) : IOSurfaceGetBytesPerRow(surface);
 	unsigned pixel = bytes_a_pixel(image->format, image->type);
-	GLint row_length = 0, alignment = 4;
+	GLint row_length = p1552_render_on?-1:0, alignment = p1552_render_on?-1:4;
 	uint8_t *base, *flipped = NULL;
 	bool alpha_first = image->alpha_first && !planar && pixel == 4;
 	uint32_t seed = 0;
@@ -1605,8 +1618,18 @@ surface_to_texture(struct eagl *e, struct image *image)
     else if(image->p11_shadow){p11_shadow_release(image);image->p11_force_refresh=true;}
 	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
-	glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(row / pixel));
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    GLint wanted_row=(GLint)(row/pixel);
+    /* Only omit a write/restore pair when the existing state already
+     * equals the requested valid value. No cross-context state cache. */
+    bool same_row=p1552_render_on && row_length>=0 && wanted_row>0 && row_length==wanted_row;
+    bool same_alignment=p1552_render_on && alignment==1;
+    /* A failed query leaves the sentinel; retain the old fallback and
+     * never count it as observed matching state. */
+    if(row_length<0)row_length=0;
+    if(alignment<0)alignment=4;
+    if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row);
+    if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    e->p1552_unpack_elided+=2u*((unsigned)same_row+(unsigned)same_alignment);
     p9at=p1279_gl_on?now_us():0;
 	glTexImage2D(image->to, 0, (GLint)internal_format(image->internal, image->format), image->width, image->height, 0,
 	    image->format, image->type, base);
@@ -1634,8 +1657,8 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(exact_upload && !exact_ok){image->p11_force_refresh=true;image->p11_hash_pending_upload=false;}
     if(image->p11_shadow_valid || image->p11_hash_pending_upload)image->p11_force_refresh=false;
     image->p11_hash_pending_upload=false;
-	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+    if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
 	if (trace_placing) {
 		size_t set[4] = { 0, 0, 0, 0 }, size = row * (size_t)(image->height - 1) + (size_t)image->width * pixel;
 
@@ -2858,6 +2881,8 @@ frame_end(struct eagl *e, bool finished, enum s9_p4_end_reason end_reason)
                     p->zero_frames,(unsigned long long)p->zero_wall,(unsigned long long)p->zero_hash_bytes,(unsigned long long)p->zero_hash_us,
                     (unsigned long long)p->hash_bytes,(unsigned long long)p->hash_us,p->hash_same,p->hash_dirty,
                     p->cpu_n,(unsigned long long)p->cpu,(unsigned long long)p->paired_wall);
+                if(p1552_render_on)say("p1552-gl-efficiency: pid=%d ctx=%p paired=%llu fallback=%llu unpack_elided=%llu shared_elided=%llu scope=cumulative_no_new_hash_skip\n",
+                    getpid(),(void*)e,(unsigned long long)e->p1552_policy_pairs,(unsigned long long)e->p1552_policy_fallback,(unsigned long long)e->p1552_unpack_elided,(unsigned long long)e->p1552_shared_elided);
                 say("p1539-gl-policy: pid=%d ctx=%p shared=%llu reads=%llu scope=policy_poll_only\n",
                     getpid(),(void*)e,(unsigned long long)e->p1539_policy_shared,(unsigned long long)e->p1539_policy_reads);
                 say("p1542-gl-policy: pid=%d ctx=%p local=%llu contended=%llu expired=%llu ineligible=%llu failed=%llu scope=overlapping_observations\n",getpid(),(void*)e,(unsigned long long)e->p1542_policy_local,(unsigned long long)e->p1542_policy_contended,(unsigned long long)e->p1542_policy_expired,(unsigned long long)e->p1542_policy_ineligible,(unsigned long long)e->p1542_policy_failed);
@@ -6246,9 +6271,11 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1551_render_on=s9_has_boot_flag(arguments,"c51=1");
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1");
+        p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;
+            p1552_render_on=p1552_render_on && p1550_render_on;
         if(p1550_render_on)say("p1550-render: enabled=1 full_digest=1 no_new_sampling=1\n");
         if(p1550_render_on && p1551_render_on)say("p1551-render: exact original hash loop restored; duplicate query avoidance retained\n");
         if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");

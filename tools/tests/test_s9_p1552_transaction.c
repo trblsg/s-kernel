@@ -1,0 +1,129 @@
+/* Execute the actual input/rollback and raw-source headers against a
+ * deterministic register bus. This is a portable transaction fixture,
+ * not native kernel or electrical source-change qualification. */
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../drivers/power/max77705/hakios.p1549_policy.h"
+#ifndef __unused
+#define __unused __attribute__((unused))
+#endif
+#define MUIC 0x25
+#define CHARGER 0x69
+#define CHG_CNFG_00 0xb7
+#define CHG_CNFG_06 0xbd
+struct sysctl_oid {int unused;};
+struct sysctl_req {void *newptr;};
+static int mock_out(struct sysctl_req *r,const void *data,size_t size){(void)r;(void)data;(void)size;return 0;}
+#define SYSCTL_OUT(req,data,size) mock_out(req,data,size)
+#define SYSCTL_PROC(parent,id,name,type,a,b,fn,fmt,desc) static int (*const name##_mock)(struct sysctl_oid *,void *,int,struct sysctl_req *) __unused=fn
+#define say(...) ((void)printf(__VA_ARGS__))
+struct hakios_battery_state {unsigned unused;};
+struct p1549_snapshot {struct p142_charge_in i;uint8_t cc0,cc1;bool cc_valid;uint64_t epoch;};
+static struct p1549_snapshot hw,p1551_last_snapshot;
+static struct p1549_state p1549_st;
+static unsigned p1549_enabled=1,p1552_watch_cc,raise_writes,down_writes;
+static uint64_t p1552_cc_word,p1552_cc_at,p1549_last_kick,clock_ns,usb_identity;
+static uint8_t cnfg12,pd1;
+static bool fail_raise,fail_down,bus_fail;
+static uint64_t mach_absolute_time(void){return clock_ns;}
+static void absolutetime_to_nanoseconds(uint64_t x,uint64_t *y){*y=x;}
+static void nanoseconds_to_absolutetime(uint64_t x,uint64_t *y){*y=x;}
+static int hakios_thermal_max_mc(void){return 61000;}
+static unsigned hakios_p152_ready(void){return 1;}
+static unsigned hakios_p152_state(void){return 0;}
+static unsigned hakios_p1551_requested(void){return 1;}
+static unsigned hakios_p1552_requested(void){return 1;}
+static uint64_t hakios_p1551_usb_identity(void){return usb_identity;}
+static unsigned read8(uint8_t addr,uint8_t reg,uint8_t *out){
+    if(bus_fail || addr!=CHARGER)return 1;
+    switch(reg){
+    case CHG_CNFG_00:*out=hw.i.c00;return 0;
+    case CHG_CNFG_06:*out=hw.i.c06;return 0;
+    case 0xc0:*out=hw.i.c09;return 0;
+    case 0xc3:*out=cnfg12;return 0;
+    default:return 1;
+    }
+}
+static unsigned locked_read(uint8_t addr,uint8_t reg,uint8_t *out,uint32_t len){
+    if(bus_fail || addr!=MUIC)return 1;
+    if(reg==0x06 && len==3){out[0]=hw.i.st1;out[1]=0;out[2]=hw.i.bc;return 0;}
+    if(reg==0x0a && (len==2 || len==4)){out[0]=hw.cc0;out[1]=hw.cc1;if(len==4){out[2]=0;out[3]=pd1;}return 0;}
+    if(reg==0x00 && len==2){out[0]=3;out[1]=0x20;return 0;}
+    if(reg==0x0e && len==4){out[0]=4;out[1]=0x20;out[2]=0x1c;out[3]=0xff;return 0;}
+    return 1;
+}
+static unsigned charger_write(uint8_t reg,uint8_t value){
+    assert(reg==0xc0);
+    if(p142_input_ma(value)>p142_input_ma(hw.i.c09)){raise_writes++;hw.i.c09=value;return fail_raise?1u:0u;}
+    down_writes++;if(fail_down)return 1;hw.i.c09=value;return 0;
+}
+static struct p1549_snapshot p1549_read(const struct hakios_battery_state *b,bool valid){
+    (void)b;struct p1549_snapshot s=hw;s.i.seconds=clock_ns/1000000000ull;
+    s.i.valid=valid && !bus_fail;s.cc_valid=!bus_fail;return s;
+}
+static uint64_t p1549_epoch(uint8_t bc){return bc==hw.i.bc?hw.epoch:0;}
+/* Mock the legacy manager's compare contract: no change in source or
+ * relevant config, even when the post-read follows a successful write. */
+static bool p1549_same(const struct p1549_snapshot *a,const struct p1549_snapshot *b){
+    const struct p142_charge_in *x=&a->i,*y=&b->i;
+    return x->valid && y->valid && a->cc_valid && b->cc_valid && a->epoch==b->epoch &&
+        a->cc0==b->cc0 && a->cc1==b->cc1 && x->host==y->host && x->bc==y->bc && x->st1==y->st1 &&
+        x->ok==y->ok && x->dtls00==y->dtls00 && x->dtls01==y->dtls01 && x->dtls02==y->dtls02 &&
+        x->c00==y->c00 && x->c02==y->c02 && x->c04==y->c04 && (x->c06&~3u)==(y->c06&~3u) && x->c09==y->c09;
+}
+#include "../../drivers/power/max77705/hakios.p1552_source.h"
+#include "../../drivers/power/max77705/hakios.p1551_input.h"
+static struct hakios_battery_state battery;
+static void observer(uint64_t gen){
+    p1552_cc_word=p1552_watch_cc?((gen<<33)|(1ull<<32)|hw.i.bc|((uint64_t)hw.cc0<<8)|
+        ((uint64_t)hw.cc1<<16)|((uint64_t)(pd1&0x90u)<<24)):0;
+    p1552_cc_at=p1552_watch_cc?clock_ns:0;
+}
+static void reset(uint8_t bc,uint8_t cc0,uint8_t cc1,uint8_t limit){
+    hw=(struct p1549_snapshot){.i={.valid=true,.temp_valid=true,.host=true,.bc=bc,.st1=0x2f,.ok=0xdf,
+        .dtls00=0xe0,.dtls01=0x33,.dtls02=0,.c00=0x15,.c02=0x49,.c04=0x13,.c06=0x0c,.c09=limit,
+        .temp=3496,.soc=9896,.uv=4228750},.cc0=cc0,.cc1=cc1,.cc_valid=true,.epoch=1};
+    p1549_st=(struct p1549_state){0};p1552_input_profile=true;
+    clock_ns=100000000000ull;usb_identity=3;cnfg12=0x60;pd1=0;fail_raise=fail_down=bus_fail=false;
+    raise_writes=down_writes=0;p1552_watch_cc=0;p1552_cc_word=p1552_cc_at=0;
+    p1551_used=p1551_active=p1551_raised=p1551_rollback_attempted=p1551_rollback_verified=p1551_fault=false;
+    p1551_stable=p1551_guard=p1551_ma=0;
+    p1551_candidate_epoch=p1551_candidate_usb=p1551_lease_usb=0;p1552_candidate_cc_epoch=p1552_lease_cc_epoch=0;
+    p1551_deadline_at=p1551_last_monitor=0;
+}
+static void admit(void){
+    for(unsigned k=0;k<4;k++){
+        clock_ns+=5000000000ull;p1551_battery_at=clock_ns;p1549_last_kick=clock_ns/1000000000ull;
+        observer(1);p1551_last_snapshot=p1549_read(&battery,true);p1551_try(&battery,true);
+    }
+}
+int main(void){
+    reset(0x82,0,8,0x13);admit();
+    assert(!raise_writes && !p1551_used && p1551_guard==260u && !p1552_watch_cc);
+    reset(0x82,0x51,0,0x13);admit();
+    assert(raise_writes==1 && p1551_active && hw.i.c09==0x23 && p1549_st.input_path==1);
+    clock_ns+=250000000ull;observer(2);p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && hw.i.c09==0x12 && down_writes==1);
+    admit();assert(raise_writes==1);
+    reset(0x81,0x61,0,0x12);admit();
+    assert(p1551_active && raise_writes==1 && p1549_st.input_path==2);
+    clock_ns+=250000000ull;observer(1);p1551_monitor(&battery,true);assert(p1551_active);
+    usb_identity=5;clock_ns+=250000000ull;observer(1);p1551_monitor(&battery,true);
+    assert(p1551_rollback_verified && !p1551_active && hw.i.c09==0x12);
+    reset(0x81,0x51,0,0x12);admit();assert(!raise_writes && !p1551_used);
+    reset(0x82,0x51,0,0x13);pd1=0x80;admit();assert(!raise_writes && !p1551_used);
+    reset(0x82,0x51,0,0x13);cnfg12=0x40;admit();assert(!raise_writes && (p1551_guard&32));
+    reset(0x82,0x51,0,0x13);fail_raise=true;admit();
+    assert(p1551_fault && p1551_rollback_verified && !p1551_active && hw.i.c09==0x12);
+    reset(0x82,0x51,0,0x13);admit();fail_down=true;
+    clock_ns+=1000000000ull;observer(1);p1551_monitor(&battery,true);
+    assert(p1551_fault && p1549_st.io_fault && p1551_rollback_attempted && !p1551_rollback_verified && p1551_ma==0);
+    assert(hw.i.c09==0x23); /* unknown/unsafe limit, not claimed restored */
+    admit();assert(raise_writes==1 && down_writes==1);
+    puts("PASS P1552 actual input headers: blocked real tuple, CDP/Rp write, generation rollback, ambiguous raise and rollback failure");
+    return 0;
+}
