@@ -7,6 +7,9 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const r=p=>readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 function slice(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i+1);if(i<0||j<0)throw Error('fixture anchor drift '+a);return s.slice(i,j);}
 const x=r('xnu/p1545-surface-provenance.mjs'),f=r('drivers/power/exynos/hakios.p1533_floor.h');
+// GCC -Werror=misleading-indentation rejects unbraced guard and cursor update
+// on the same line; catch this even on the Windows Clang/Zig host.
+if(/if\(n<0 \|\| \(size_t\)n>=size-at\)(?:return|break);[^\n]/.test(x))throw Error('P1557 serializer guard must be separated from cursor update');
 const code=`#include <cassert>
 #include <cstdint>
 #include <cstring>

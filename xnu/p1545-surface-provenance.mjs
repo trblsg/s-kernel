@@ -185,18 +185,21 @@ extern "C" void hakios_p1555_vm_page(unsigned page,char *out,size_t size){
             i?",":"",r.id,(unsigned long long)r.gen,r.live,r.wrap_input,r.vm_status,
             (unsigned long long)r.vm_size,(unsigned long long)r.vm_before,(unsigned long long)r.vm_after,(unsigned long long)r.vm_offset,
             r.vm_prot,r.vm_max,r.vm_tag,r.vm_share,r.vm_refs,r.vm_shadow,r.vm_external,r.vm_depth,r.vm_wired);
-        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+        if(n<0 || (size_t)n>=size-at){break;}
+        at+=(size_t)n;
     }
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
     if((p1556_surface_enabled==1 || p1557_surface_enabled==1) && rows[0].id && at<size){
         int n=snprintf(out+at,size-at," diag=");
-        if(n<0 || (size_t)n>=size-at)return;at+=(size_t)n;
+        if(n<0 || (size_t)n>=size-at){return;}
+        at+=(size_t)n;
         for(unsigned i=0;i<2 && rows[i].id && at<size;i++){
             const p1556_vm_span &a=rows[i].pre_vm,&b=rows[i].post_vm;
             n=snprintf(out+at,size-at,"%s%u:%u:%u:%u:%u:%u:%llu:%u:%u:%u:%u:%u:%llu",i?",":"",rows[i].id,
                 a.reason,a.kr,a.count,a.depth,a.segments,(unsigned long long)a.covered,
                 b.reason,b.kr,b.count,b.depth,b.segments,(unsigned long long)b.covered);
-            if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+            if(n<0 || (size_t)n>=size-at){break;}
+            at+=(size_t)n;
         }
     }
 }
@@ -222,7 +225,9 @@ extern "C" void hakios_p1557_leaf_page(unsigned page,char *out,size_t size){
             int n=snprintf(out+at,size-at,"%s%u:%u:%llu:%llu:%llu:%llu:%llu:%u:%u:%u:%u:%u:%u:%u:%u",any?",":"",stage,i,
                 (unsigned long long)l.begin,(unsigned long long)l.covered,(unsigned long long)l.prefix,(unsigned long long)l.suffix,(unsigned long long)l.offset,
                 l.prot,l.maxprot,l.tag,l.share,l.refs,l.shadow,l.external,l.wired);
-            if(n<0 || (size_t)n>=size-at)return;at+=(size_t)n;any=true;
+            if(n<0 || (size_t)n>=size-at){return;}
+            at+=(size_t)n;
+            any=true;
         }
     }
     if(!any && at+1<size){out[at++]='-';out[at]=0;}
@@ -273,7 +278,8 @@ extern "C" void hakios_p1554_caller_page(unsigned page,char *out,size_t size){
     size_t at=(size_t)snprintf(out,size,"version=1 page=%u count=%u sid=%u gen=%llu pid=%u valid=%u flags=%u prot=%u max=%u frames=%u scope=producer_report_not_seal rows=",page,count,row.id,(unsigned long long)row.gen,row.pid,row.caller_valid,m.flags,m.prot,m.maxprot,m.nframes);
     for(unsigned i=0;row.caller_valid && i<m.nframes && at<size;i++){
         int n=snprintf(out+at,size-at,"%s%s:%llx",i?",":"",m.module[i],(unsigned long long)m.offsets[i]);
-        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+        if(n<0 || (size_t)n>=size-at){break;}
+        at+=(size_t)n;
     }
     if(!m.nframes && at+1<size){out[at++]='-';out[at]=0;}
 }
@@ -288,7 +294,8 @@ extern "C" void hakios_p1554_extent_page(unsigned page,char *out,size_t size){
     for(unsigned i=0;i<4 && rows[i].id && at<size;i++){
         const p1545_surface_row &r=rows[i];
         int n=snprintf(out+at,size-at,"%s%u:%llu:%u:%llu:%u:%u:%u:%u",i?",":"",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,r.page,r.head,r.tail,r.live);
-        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+        if(n<0 || (size_t)n>=size-at){break;}
+        at+=(size_t)n;
     }
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
 }
@@ -304,7 +311,8 @@ extern "C" void hakios_p1545_surface_page(unsigned page,char *out,size_t size){
         const p1545_surface_row &r=rows[i];
         int n=snprintf(out+at,size-at,"%s%u:%llu:%u:%llu:%s:%u:%u:%u:%x:%llu:%llu:%llu:%u:%u:%u:%u:%u:%u:%llu:%u:%u:%u:%u",
             i?",":"",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.task,r.name,r.w,r.h,r.stride,r.format,(unsigned long long)r.alloc,(unsigned long long)r.desc,(unsigned long long)r.map,r.seed,r.locks,r.device,r.refs,r.ports,r.consumer_pid,(unsigned long long)r.consumer_task,r.live,r.path,r.lookup,r.port_lookup);
-        if(n<0 || (size_t)n>=size-at)break;at+=(size_t)n;
+        if(n<0 || (size_t)n>=size-at){break;}
+        at+=(size_t)n;
     }
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
 }
