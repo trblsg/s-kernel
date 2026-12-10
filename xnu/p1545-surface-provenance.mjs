@@ -7,7 +7,7 @@ if(s.includes('p1545_surface_birth('))throw Error('P1545 provenance overlay alre
 const digest=createHash('sha256').update(s).digest('hex');
 if(digest!=='af891eaddb160942d62056db2df15e7425f47e0a89df44728394f703279acdcf')throw Error('P1545 pinned MiniIOSurface source drift '+digest);
 function edit(a,b){if(s.split(a).length!==2)throw Error('P1545 anchor drift '+a);s=s.replace(a,b);}
-edit('#include "MiniIOSurface.h"','#include "MiniIOSurface.h"\n#include <kern/task.h>\n#include <vm/vm_map.h>\n#include <mach/vm_region.h>');
+edit('#include "MiniIOSurface.h"','#include "MiniIOSurface.h"\n#include <kern/task.h>\n#include <vm/vm_map.h>\n#include <mach/mach_vm.h>\n#include <mach/vm_region.h>');
 edit('OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);',`OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
 /* All record mutations under existing gSurfaceLock; no new references,
  * pixel reads or address publication. First 32 large wrapped lifetimes.
@@ -76,12 +76,15 @@ static void p1555_vm_observe(MiniIOSurface *s,size_t input_size){
     IOLockUnlock(gSurfaceLock);
     if(!tracked)return;
     uint64_t start=s->clientAddress,bytes=s->info.allocSize;
-    vm_map_offset_t addr=start;vm_map_size_t size=0;
-    natural_t depth=8;
+    // IOKit cannot see the MACH_KERNEL_PRIVATE vm_map_region_recurse_64.
+    // The legacy vm_region_recurse_64 also rejects regions above VM_MAX_ADDRESS
+    // (0xf0000000 on ARM64). Use the exported wide kernel VM routine.
+    mach_vm_address_t addr=start;mach_vm_size_t size=0;
+    uint32_t depth=8;
     vm_region_submap_short_info_data_64_t info={};
     mach_msg_type_number_t count=VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
-    kern_return_t kr=vm_map_region_recurse_64(get_task_map(current_task()),&addr,&size,&depth,
-        (vm_region_submap_info_64_t)&info,&count);
+    kern_return_t kr=mach_vm_region_recurse(get_task_map(current_task()),&addr,&size,&depth,
+        (vm_region_recurse_info_t)&info,&count);
     bool contained=kr==KERN_SUCCESS && count>=VM_REGION_SUBMAP_SHORT_INFO_COUNT_64 && !info.is_submap &&
         addr<=start && start-addr<=size && bytes<=size-(start-addr);
     IOLockLock(gSurfaceLock);
