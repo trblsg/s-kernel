@@ -1245,7 +1245,7 @@ static bool s9P1UserDictionaryOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0;
+  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0;
  }();
  return enabled;
 }
@@ -1255,7 +1255,7 @@ static bool s9P1560On() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0;
+  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0;
  }();
  return enabled;
 }
@@ -1263,12 +1263,36 @@ static std::atomic<unsigned> gP1560DictLogs{0};
 /* P1.1 diagnostic: P1 removed the selector exception, but PridePoster now
  * SIGSEGVs immediately after the getter. Its address/stack are unavailable
  * in PuTTY; record safe normal-context caller offsets, not signal hooks. */
+/* Paired diagnostics target only the failing extension; legacy explicit
+ * lab flags retain their prior behavior. No fault handler or ABI change. */
+static bool s9P1562PosterOn() {
+ static const bool on=[] {
+  const char *name=getprogname();
+  if(!name || strcmp(name,"PridePosterExtension"))return false;
+  char args[4096]={};size_t len=sizeof(args)-1;
+  if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
+  args[std::min(len,sizeof(args)-1)]=0;
+  return s9_has_boot_flag(args,"c62=1")!=0;
+ }();
+ return on;
+}
+extern "C" const void *_dyld_get_shared_cache_range(size_t *length);
+static void s9P1562CacheWitness() {
+ static std::once_flag once;
+ if(!s9P1562PosterOn())return;
+ std::call_once(once,[]{
+  size_t length=0;const void *base=_dyld_get_shared_cache_range(&length);
+  NBSAY(@"p1562-poster-image: pid=%d cache_base=%llx cache_length=%llu scope=same_boot_symbolication",
+    getpid(),(unsigned long long)(uintptr_t)base,(unsigned long long)length);
+ });
+}
+static std::atomic<unsigned> gP1562TraceRows{0},gP1562ShapeRows{0};
 static bool s9P11TraceOn() {
  static const bool enabled=[] {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p11_trace=1")!=0;
+  return s9_has_boot_flag(args,"p11_trace=1")!=0 || s9P1562PosterOn();
  }();
  return enabled;
 }
@@ -1278,7 +1302,7 @@ static bool s9P12On() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p12_diag=1")!=0;
+  return s9_has_boot_flag(args,"p12_diag=1")!=0 || s9P1562PosterOn();
  }();
  return enabled;
 }
@@ -1291,12 +1315,14 @@ static bool s9P1MPSOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_mps_diag=1")!=0;
+  return s9_has_boot_flag(args,"p1_mps_diag=1")!=0 || s9P1562PosterOn();
  }();
  return enabled;
 }
 static void s9P11Trace(const char *event,id object,void *handle,id dictionary,bool stack) {
  if(!s9P11TraceOn())return;
+ if(s9P1562PosterOn() && ++gP1562TraceRows>24)return;
+ s9P1562CacheWitness();
  NBSAY(@"native-metal-p11: %s command=%p native=%p userdict=%p tid=%u",
        event,(__bridge void *)object,handle,(__bridge void *)dictionary,threadIdLow());
  if(!stack)return;
@@ -1812,7 +1838,7 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
   if(s9P12On()) {
    ++p12Reads;
    const uint64_t serial=++gP12Logged;
-   if(serial<=48 || serial%256==0) {
+   if(serial<=48 || (!s9P1562PosterOn() && serial%256==0)) {
     const uint64_t age=nowUs()-createdUs;
     NBSAY(@"native-metal-p12: get=%u age_us=%llu entries=%lu committed=%d queue=%p command=%p native=%p tid=%u global=%llu",
       p12Reads,(unsigned long long)age,(unsigned long)_s9UserDictionary.count,
@@ -1820,7 +1846,7 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
       threadIdLow(),(unsigned long long)serial);
    }
   }
-  if(s9P1MPSOn() && ++p1MPSReads==2) {
+  if(s9P1MPSOn() && ++p1MPSReads==2 && (!s9P1562PosterOn() || ++gP1562ShapeRows<=8)) {
    /* One bounded diagnostic per command buffer, after MPS stores an item. */
    unsigned reported=0;
    for(id key in _s9UserDictionary) {

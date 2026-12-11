@@ -72,6 +72,7 @@
 #define GPS_NOTE_STATUS   "com.hakios.gnssd.status"
 #define GPS_NOTE_START    "com.hakios.gnssd.start"
 #define GPS_NOTE_PAUSE    "com.hakios.gnssd.pause"
+#include "p1562_cache.h"
 #define GPS_STALE_SECONDS 5.0
 #define GPS_PENDING_SECONDS 15.0
 
@@ -885,9 +886,12 @@ gps_pair(NSDictionary *a, NSDictionary *b, NSString *k)
 	NSDictionary *d = [self readStatus:&age];
 	/* Extended freshness is accepted only for an explicitly idle, no-fix record.
 	 * An old active fix or an old daemon remains on the original 5s limit. */
-	double staleSeconds=GPS_STALE_SECONDS;
-	if([gps_str(d,@"state") isEqualToString:@"off"] && [gps_num(d,@"fixType") isEqualToNumber:@0] &&
-	   [gps_num(d,@"idleHeartbeatSeconds") isEqualToNumber:@10] && !d[@"error"])staleSeconds=15.0;
+	bool off=[gps_str(d,@"state") isEqualToString:@"off"];
+    bool nofix=gps_num(d,@"fixType")!=nil && [gps_num(d,@"fixType") unsignedIntValue]<2;
+    if(off)nofix=[gps_num(d,@"fixType") isEqualToNumber:@0];
+    double staleSeconds=p1562_fresh_seconds(off,nofix,!d[@"error"],
+        [gps_num(d,@"idleHeartbeatSeconds") isEqualToNumber:@30]?30u:([gps_num(d,@"idleHeartbeatSeconds") isEqualToNumber:@10]?10u:0u),
+        [gps_num(d,@"activeNoFixHeartbeatSeconds") isEqualToNumber:@4]?4u:0u);
 	BOOL fresh = d && age >= 0 && age <= staleSeconds;
 	NSString *state = fresh ? (gps_str(d, @"state") ?: @"?") : nil;
 

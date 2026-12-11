@@ -58,6 +58,7 @@
 
 #include "gnss_chip.h"
 #include "p1558_status.h"
+#include "p1562_cache.h"
 #include "p1560_session.h"
 
 /* ---- libxpc: the SDK carries no headers for it, the library is in libSystem ---------------------------- */
@@ -423,7 +424,7 @@ static double min_interval_s;             /* -i */
 static bool user_on;                      /* the status app's Start .. Pause */
 static bool loc_on;                       /* locationd's START .. STOP (-L gpsd) */
 static bool running;                      /* receiver session demand */
-static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on,p1561_gnss_on;
+static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on,p1561_gnss_on,p1562_gnss_on;
 static atomic_uint p1561_io_claim[2];
 /* Bounded metadata only. Not a VFS-to-native-I/O ownership proof. */
 static uint64_t p1561_io_begin(unsigned kind){
@@ -1506,8 +1507,8 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
-        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5)){p1561_gnss_on=p[2]=='1';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5)){p1562_gnss_on=p[2]=='2';p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
         if(!strncmp(p,"c58=1",5))p1558_status_on=true;
     }
@@ -1563,7 +1564,8 @@ write_status_impl(bool forced)
 		d[@"receiverOnSeconds"] = @((float)(running ? mono_s() - running_since : 0));
 		diag_status(d);
 		bool idle=p1535_idle_status();
-		if(idle)d[@"idleHeartbeatSeconds"]=@10;
+		if(idle)d[@"idleHeartbeatSeconds"]=@(p1562_idle_seconds(p1562_gnss_on));
+        if(p1562_gnss_on && running && !idle && type<2 && !last_error)d[@"activeNoFixHeartbeatSeconds"]=@4;
         NSDictionary *semantic=nil;
         if(p1558_status_on){
             /* Ignore only elapsed UI timers; all state, error, fix,
@@ -1575,7 +1577,7 @@ write_status_impl(bool forced)
             semantic=m;
             bool same=p1558_last_semantic && [semantic isEqualToDictionary:p1558_last_semantic];
             if(same)p1558_status_same++;
-            if(p1558_status_skip(true,forced,idle,type>=2,same,mono_s(),p1535_status_at)){
+            if(p1562_gnss_on?p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,mono_s(),p1535_status_at):p1558_status_skip(true,forced,idle,type>=2,same,mono_s(),p1535_status_at)){
                 p1558_status_saved++;return;
             }
         }
@@ -1620,11 +1622,11 @@ status_start(void)
 		static unsigned n;
 
 		bool idle=p1535_idle_status();double now=mono_s();
-		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=10.0)write_status_impl(false);
+		if(!idle || !p1535_status_idle || p1535_status_at<=0 || now<p1535_status_at || now-p1535_status_at>=p1562_idle_seconds(p1562_gnss_on))write_status_impl(false);
 		else p1535_status_skips++;
 		if (running && !p1559_unavailable && ++n % 10 == 0) session_stats();
 		static unsigned ticks;++ticks;
-        if(ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
+        if(ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?p1562_idle_seconds(p1562_gnss_on):1u);
         p1560_log_tick(now,ticks%30==0);
         if(p1560_gnss_on && ticks%30==0)say("p1560-gnss-session: cancelled=%u stale_states=%u stale_fixes=%u scope=generation_guard\n",atomic_load(&p1560_cancelled),atomic_load(&p1560_stale_states),atomic_load(&p1560_stale_fixes));
         if(p1559_gnss_on && ticks%30==0)say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=%u scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,(unsigned)p1559_unavailable);

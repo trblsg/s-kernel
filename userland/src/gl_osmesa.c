@@ -132,6 +132,7 @@ int
 hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface)
 {
 	static void (*image_target)(unsigned target, void *image);
+    static uint64_t (*route)(int);
 	static int asked, shares;
 
 	(void)gl;
@@ -141,6 +142,7 @@ hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface)
 		asked = 1;
 		image_target = (void (*)(unsigned, void *))OSMesaGetProcAddress("glEGLImageTargetTexture2DOES");
 		shares = driver == DRIVER_FREEDRENO || driver == DRIVER_PANFROST;
+        route=(uint64_t (*)(int))dlsym(RTLD_DEFAULT,"OSMesaHakiosRouteStatus");
 	}
 	import_status=HGL_IMPORT_OK;
     if (image_target == NULL || !shares) {
@@ -152,6 +154,7 @@ hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface)
     /* Optional Mesa diagnostic symbol; no additional GL calls or import attempts. */
     unsigned (*trace)(int)=(unsigned (*)(int))dlsym(RTLD_DEFAULT,"OSMesaHakiosImportStatus");
     if(trace)(void)trace(1);
+    if(route)(void)route(1);
     image_target(GL_TEXTURE_2D,(void *)(uintptr_t)surface);
     unsigned error=glGetError();
     unsigned detail=trace?trace(1):0;

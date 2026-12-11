@@ -416,7 +416,19 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on;
+static void p1562_route_report(unsigned sid){
+    static unsigned reports;
+    if(!p1562_route_on || __atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=16u)return;
+    uint64_t (*route)(int)=(uint64_t (*)(int))dlsym(RTLD_DEFAULT,"OSMesaHakiosRouteStatus");
+    Dl_info info={0};
+    uint64_t v=route?route(1):0;
+    if(route)dladdr((void *)route,&info);
+    say("p1562-drm-route: sid=%u marker=%04x selector=%02x backend=%u noop=%u real_call=%u valid=%u raw=%08x image=%s scope=actual_bridge_reply\n",
+        sid,(unsigned)(v>>16)&0xffffu,(unsigned)(v>>8)&0xffu,(unsigned)(v>>4)&3u,
+        (unsigned)(v>>3)&1u,(unsigned)(v>>2)&1u,(unsigned)v&1u,(unsigned)(v>>32),
+        info.dli_fname?info.dli_fname:"missing");
+}
 static unsigned p1543_context_serial;
 static uint64_t p11_shadow_used;
 static unsigned p11_sampling_retired;
@@ -1252,6 +1264,7 @@ surface_mirrored(struct eagl *e, struct image *image)
 		image->mirror = 0;
         if(p1279_gl_on){s9_p1279_share(&e->p1279,P9_MIRROR_BACKEND,image->bytes,now_us()-t);image->p12710_import_status=hakios_gl_import_status();s9_p1279_backend(&e->p1279,image->p12710_import_status,image->bytes);
             unsigned status=image->p12710_import_status,stage=(status>>17)&7u;
+            if(stage==2)p1562_route_report(IOSurfaceGetID(image->surface));
             if(e->p1279.import_stage_n[stage]<=2)say("p12710-import: ctx=%p id=%u tex=%u mirror=1 gl=%x mesa_stage=%u errno=%u w=%d h=%d stride=%zu alloc=%zu\n",(void*)e,IOSurfaceGetID(image->surface),image->texture,status&0x1ffffu,stage,(status>>20)&255u,image->width,image->height,IOSurfaceGetBytesPerRow(image->surface),image->bytes);
         }
 		return false;
@@ -1279,6 +1292,7 @@ surface_shared(struct eagl *e, struct image *image)
         why=P9_SHARE_BACKEND;
         if(p1279_gl_on){image->p12710_import_status=hakios_gl_import_status();s9_p1279_backend(&e->p1279,image->p12710_import_status,image->bytes);
             unsigned status=image->p12710_import_status,stage=(status>>17)&7u;
+            if(stage==2)p1562_route_report(IOSurfaceGetID(surface));
             if(e->p1279.import_stage_n[stage]<=2)say("p12710-import: ctx=%p id=%u tex=%u mirror=0 gl=%x mesa_stage=%u errno=%u w=%d h=%d stride=%zu alloc=%zu\n",(void*)e,IOSurfaceGetID(surface),image->texture,status&0x1ffffu,stage,(status>>20)&255u,image->width,image->height,IOSurfaceGetBytesPerRow(surface),image->bytes);
         }
     }
@@ -6271,7 +6285,8 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1");
+        p1562_route_on=s9_has_boot_flag(arguments,"c62=1");
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1");
         p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;

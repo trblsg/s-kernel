@@ -140,6 +140,8 @@ drmOpenWithType(const char *name, const char *busid, int type)
 
 static __thread uint32_t p11_raw_ioreturn;
 static unsigned p11_describe_reports;
+static __thread uint64_t p1562_route;
+uint64_t hakios_drm_route_status(int reset){uint64_t v=p1562_route;if(reset)p1562_route=0;return v;}
 static int
 call(unsigned number, void *data, size_t size)
 {
@@ -393,7 +395,10 @@ hakios_drm_surface(int fd, struct hakios_drm_surface *surface)
 	(void)fd;
     uint32_t sid=surface->surface;
 	surface->handle = HAKIOS_GPU_DESCRIBE;
+    p11_raw_ioreturn=0; /* noop must not inherit a previous real reply */
 	error = call(HAKIOS_GPU_SURFACE, surface, sizeof(*surface));
+    unsigned backend=opened==PANFROST?2u:(opened==&services[0]?1u:0u);
+    p1562_route=((uint64_t)p11_raw_ioreturn<<32)|0x15620000u|(HAKIOS_GPU_SURFACE<<8)|(backend<<4)|(hakios_drm_noop()?8u:4u)|1u;
 	if (error != 0) {
         if(opened==PANFROST && !hakios_drm_noop() && __atomic_fetch_add(&p11_describe_reports,1,__ATOMIC_RELAXED)<32){
             char msg[128];

@@ -1,6 +1,6 @@
 --- a/src/gallium/targets/osmesa/osmesa_target.c
 +++ b/src/gallium/targets/osmesa/osmesa_target.c
-@@ -105,5 +105,22 @@
+@@ -105,5 +105,28 @@
  struct pipe_resource *
  osmesa_surface_resource(struct pipe_screen *screen, uint32_t surface);
 -
@@ -17,6 +17,12 @@
 +   if (reset) p12710_import_status = 0;
 +   return v;
 +}
++__attribute__((visibility("default"))) uint64_t OSMesaHakiosRouteStatus(int reset);
++__attribute__((visibility("default"))) uint64_t
++OSMesaHakiosRouteStatus(int reset)
++{
++   return hakios_drm_route_status(reset);
++}
 +#define P10_IMPORT(stage, err) (p12710_import_status = (stage) | (((unsigned)(err) & 255u) << 3))
 +#else
 +#define P10_IMPORT(stage, err) ((void)0)
@@ -24,7 +30,7 @@
 +
  /*
   * The memory of an IOSurface as a texture, to draw into and to draw with (Darwin on redwood):
-@@ -129,7 +146,15 @@
+@@ -129,7 +152,15 @@
     struct winsys_handle handle = { .type = WINSYS_HANDLE_TYPE_FD };
 -
 -   if (gpu_fd < 0 || hakios_drm_surface(gpu_fd, &s) != 0)
@@ -43,7 +49,7 @@
        return NULL;
 +   }
     /* (the surface comes in as Linux's buffers come in by file descriptor: see hakios-drm) */
-@@ -140,6 +165,17 @@
+@@ -140,6 +171,17 @@
     handle.offset = s.offset;
     handle.size = s.size;
 -   return screen->resource_from_handle(screen, &templ, &handle, 0);

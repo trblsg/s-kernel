@@ -28,7 +28,8 @@ static struct p1554_irq_row p1554_irq_rows[16];
 static uint64_t p1557_cc_result;
 static uint8_t status[3]={0x2f,5,0x82};
 static int hottest=68000;
-static unsigned ready=1,thermal_state,profile61;
+static unsigned ready=1,thermal_state,profile61,profile62;
+static unsigned hakios_p1562_requested(void){return profile62;}
 static unsigned hakios_p1561_requested(void){return profile61;}
 static int hakios_thermal_max_mc(void){return hottest;}
 static unsigned hakios_p152_ready(void){return ready;}
@@ -95,16 +96,26 @@ static void txn_init(unsigned m){
 int main(void){
  unsigned cursor;
  txn_init(5);cursor=1;
- assert(p1561_cc_read(11,&cursor)==0xab && cursor==2);
- assert(p1561_cc_read(13,&cursor)==0xad && cursor==3);
- assert(p1561_cc_read(15,&cursor)==0xaf && cursor==4 && !p1553_irq_block);
- txn_init(6);cursor=1;assert(p1561_cc_read(11,&cursor)==0xab && cursor==1);
+ assert(p1561_cc_read(11,&cursor,3)==0xab && cursor==2);
+ assert(p1561_cc_read(13,&cursor,3)==0xad && cursor==3);
+ assert(p1561_cc_read(15,&cursor,3)==0xaf && cursor==4 && !p1553_irq_block);
+ txn_init(6);cursor=1;assert(p1561_cc_read(11,&cursor,3)==0xab && cursor==1);
  for(unsigned m=7;m<=15;m++){txn_init(m);cursor=1;int prior=reads;
- assert(p1561_cc_read(11,&cursor)==-4 && cursor==1 && reads==prior);}
- txn_init(1);cursor=1;assert(p1561_cc_read(11,&cursor)==-7);
- txn_init(5);cursor=1;stale=1;assert(p1561_cc_read(11,&cursor)==-6);stale=0;
- txn_init(5);cursor=1;hottest=70000;assert(p1561_cc_read(11,&cursor)==-2);hottest=68000;
+ assert(p1561_cc_read(11,&cursor,3)==-4 && cursor==1 && reads==prior);}
+ txn_init(1);cursor=1;assert(p1561_cc_read(11,&cursor,3)==-7);
+ txn_init(5);cursor=1;stale=1;assert(p1561_cc_read(11,&cursor,3)==-6);stale=0;
+ txn_init(5);cursor=1;hottest=70000;assert(p1561_cc_read(11,&cursor,3)==-2);hottest=68000;
+ profile62=1;
+ initial();mode=5;cursor=1;assert(p1558_history_ok());
+ assert(p1561_cc_read(11,&cursor,2)==0xab && cursor==2);
+ assert(p1561_cc_read(13,&cursor,2)==0xad && cursor==3);
+ assert(p1561_cc_read(15,&cursor,2)==0xaf && cursor==4 && p1553_irq_block);
+ initial();mode=6;cursor=1;assert(p1561_cc_read(11,&cursor,2)==0xab && cursor==1 && p1553_irq_block);
+ for(unsigned m=7;m<=15;m++){if(m==13)continue;initial();mode=m;cursor=1;assert(p1561_cc_read(11,&cursor,2)==-4 && cursor==1);}
+ initial();mode=5;cursor=1;p1553_irq_block=0;assert(p1561_cc_read(11,&cursor,2)==-2);
+ initial();mode=5;cursor=1;profile62=0;assert(p1561_cc_read(11,&cursor,2)==-2);
  writes=requests=reads=0;
+ puts("PASS P1562 read-only quarantine cursor and block preservation");
  puts("PASS P1561 exact fresh 84/80 completion and retained cursor; invalid events, stale reply and timeout denied");
  initial();p1556_probe_allowed=3;p1553_irq_block=0;p1554_irq_rows[0].reason=0;p1554_irq_rows[0].water=0;p1554_irq_rows[0].irq[1]=0x40;
  assert(p1558_probe_tuple());

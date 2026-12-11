@@ -654,6 +654,11 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 				echo "build.sh: tools/mesa/air/ has changed since libhakiosair.dylib was built"
 				AIR=1 ../tools/mk-mesa.sh
 			}
+			# Check the actual linked bridge, not just a source-tree marker.
+			nm -gU "$M/libOSMesa.8.dylib" | awk '$3=="_OSMesaHakiosRouteStatus"{found=1} END{exit !found}' || {
+				echo "build.sh: missing P1562 Mesa route witness"; exit 1;
+			}
+			echo "build.sh: P1562 Mesa route symbol verified; $(sha256sum "$M/libOSMesa.8.dylib")"
 			./mkeagl.py src/eagl_slots.txt $M/gl.xml $M/exported-gl.txt src/eagl.c > obj/eagl_gen.h
 			$DYN -dynamiclib -install_name /redwood/lib/libhakios.gl.dylib -Iobj -framework CoreFoundation \
 				-framework IOKit -framework IOSurface -lobjc $M/libOSMesa.8.dylib -o obj/libhakios.gl.dylib \
