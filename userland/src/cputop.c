@@ -60,7 +60,7 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
-static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on;
+static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on;
 static unsigned p1557_prev_look,p1557_retry_looks;
 static bool p1557_pair_fresh(int pid,uint64_t at,unsigned look,uint32_t numer,uint32_t denom){
     return p1553_prev_unique && p1552_prev_n && p1552_prev_at &&
@@ -72,7 +72,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]=='1';p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
@@ -336,9 +336,9 @@ main(int argc, char **argv)
 			printf("\n");
             /* One bounded late burst window, never while a backboard pair
              * is in progress. Actual spans are logged; no extra thread walks. */
-            if(p1560_cpu_on && p1552_looks>=8u && span>0){
+            if(p1560_cpu_on && (p1552_looks>=8u || (p1561_cpu_on && !(p1552_looks%2u))) && span>0){
                 uint64_t age_s=(at-start)*timebase.numer/timebase.denom/1000000000ull;
-                if(!p1560_fast_used && age_s>=300 && age_s<=480 && (double)all/span>=0.18){
+                if(!p1560_fast_used && age_s>=(p1561_cpu_on?240u:300u) && age_s<=480 && (double)all/span>=0.18){
                     int mc=p141_read_int("kern.hakios.thermal_max_mc");
                     if(mc>=1000 && mc<67000){p1560_fast_used=true;p1560_fast_left=20;}
                 }
@@ -350,7 +350,7 @@ main(int argc, char **argv)
                 }
             }
             bool p1552_sampled=false;
-            if(p1552 && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
+            if(p1552 && !p1560_fast_left && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
                p141_read_int("kern.hakios.p1552_profile")==1 && p141_read_int("kern.hakios.hi_display_requested")==1){
                 int mc=p141_read_int("kern.hakios.thermal_max_mc");
                 if(mc>=1000 && mc<67000){

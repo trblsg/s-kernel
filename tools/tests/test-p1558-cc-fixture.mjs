@@ -28,7 +28,8 @@ static struct p1554_irq_row p1554_irq_rows[16];
 static uint64_t p1557_cc_result;
 static uint8_t status[3]={0x2f,5,0x82};
 static int hottest=68000;
-static unsigned ready=1,thermal_state;
+static unsigned ready=1,thermal_state,profile61;
+static unsigned hakios_p1561_requested(void){return profile61;}
 static int hakios_thermal_max_mc(void){return hottest;}
 static unsigned hakios_p152_ready(void){return ready;}
 static unsigned hakios_p152_state(void){return thermal_state;}
@@ -44,7 +45,8 @@ static void delay_for_interval(int a,int b){assert(a==10&&b==NSEC_PER_MSEC);}
 static int read8(int a,int r,uint8_t *v){assert(a==MUIC&&r==MUIC_BC_STATUS);*v=bc;return 0;}
 static int locked_read(int a,int r,uint8_t *d,unsigned n){
  assert(a==MUIC&&!held);
- if(r==0x0a){assert(n==4);memcpy(d,cc,4);}
+ if(r==0){assert(n==2);d[0]=0x13;d[1]=0x32;}
+ else if(r==0x0a){assert(n==4);memcpy(d,cc,4);}
  else if(r==0x06){assert(n==3);memcpy(d,status,3);}
  else {assert(r==OPCODE_READ&&n==2);reads++;d[0]=stale?0:op;d[1]=0xa0+op;}
  return 0;
@@ -54,6 +56,23 @@ const mock=`
 static unsigned drains,mode;
 static bool p1553_irq_drain(bool force,uint8_t *irq){
  assert(force);++drains;memset(irq,0,3);
+ if(mode>=5){
+  if(drains%2u)return true;
+  if(mode==7){irq[0]=0x04;}else if(mode==8){irq[0]=0xc4;}else if(mode==9){irq[0]=0x84;irq[2]=0x80;}else irq[0]=mode==6?0x80:0x84;
+  if(irq[0]==0x80)return true;
+  unsigned n=++p1554_irq_count;
+  assert(n<=12);p1554_irq_ready[n-1]=1;
+  struct p1554_irq_row *r=&p1554_irq_rows[n-1];
+  *r=(struct p1554_irq_row){.seq=n,.baseline=1,.valid=1,.latch_ok=1,.a={0x2f,5,0x82},.cc={0,8,0,7}};
+  memcpy(r->irq,irq,3);
+  if(mode==10)r->valid=0;
+  if(mode==11)cc[0]=0x71;
+  if(mode==12)r->reason=4;
+  if(mode==13)p1553_irq_block=1;
+  if(mode==14)p1554_irq_count++;
+  if(mode==15)p1556_probe_allowed=0;
+  return true;
+ }
  if(mode==1)return true;
  if(mode==2 && drains==2){irq[1]=0x10;p1554_irq_count++;return true;}
  if(mode==3 && drains==1){irq[0]=0x40;p1554_irq_count++;return true;}
@@ -68,7 +87,25 @@ static void initial(void){
  p1554_irq_rows[0]=(struct p1554_irq_row){.seq=1,.reason=8,.valid=1,.latch_ok=1,.water=1,.irq={0x84,0x51,0},.a={0x2f,5,0x82},.cc={0,8,0,7}};
  drains=0;mode=0;cc[0]=0;cc[1]=8;cc[2]=0;cc[3]=7;
 }
+static void txn_init(unsigned m){
+ initial();p1556_probe_allowed=3;p1553_irq_block=0;
+ p1554_irq_rows[0].reason=0;p1554_irq_rows[0].water=0;p1554_irq_rows[0].irq[1]=0;
+ mode=m;assert(p1559_history_ok());
+}
 int main(void){
+ unsigned cursor;
+ txn_init(5);cursor=1;
+ assert(p1561_cc_read(11,&cursor)==0xab && cursor==2);
+ assert(p1561_cc_read(13,&cursor)==0xad && cursor==3);
+ assert(p1561_cc_read(15,&cursor)==0xaf && cursor==4 && !p1553_irq_block);
+ txn_init(6);cursor=1;assert(p1561_cc_read(11,&cursor)==0xab && cursor==1);
+ for(unsigned m=7;m<=15;m++){txn_init(m);cursor=1;int prior=reads;
+ assert(p1561_cc_read(11,&cursor)==-4 && cursor==1 && reads==prior);}
+ txn_init(1);cursor=1;assert(p1561_cc_read(11,&cursor)==-7);
+ txn_init(5);cursor=1;stale=1;assert(p1561_cc_read(11,&cursor)==-6);stale=0;
+ txn_init(5);cursor=1;hottest=70000;assert(p1561_cc_read(11,&cursor)==-2);hottest=68000;
+ writes=requests=reads=0;
+ puts("PASS P1561 exact fresh 84/80 completion and retained cursor; invalid events, stale reply and timeout denied");
  initial();p1556_probe_allowed=3;p1553_irq_block=0;p1554_irq_rows[0].reason=0;p1554_irq_rows[0].water=0;p1554_irq_rows[0].irq[1]=0x40;
  assert(p1558_probe_tuple());
  hottest=70000;assert(!p1558_probe_tuple());hottest=68000;

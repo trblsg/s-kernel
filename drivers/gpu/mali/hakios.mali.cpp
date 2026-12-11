@@ -56,6 +56,7 @@ extern "C" {
 bool hakios_mali_ready(void);
 unsigned hakios_p1547_enabled(void);
 unsigned hakios_p1550_enabled(void);
+unsigned hakios_p1561_requested(void);
 uint64_t HakiosMaliP1547Madvise(void);
 uint64_t HakiosMaliP1550Param(void);
 uint64_t HakiosMaliP1550Compact(void);
@@ -713,6 +714,15 @@ static void p11_wrapped_reject(struct mali_surface *request, MiniIOSurface *s){
     uint64_t alloc=s->info.allocSize;
     bool full=a16 && alloc && !(alloc&PAGE_MASK) && extent>=alloc && map>=alloc;
     unsigned group=alloc>=1024u*1024u?1u:0u;
+    /* Match the bridge failure to its actual retained surface, before
+     * PRIME/format checks. No additional map, retain or address exposure. */
+    static unsigned p1561_describe_claim;
+    if(group && request->handle==kMaliDescribe && hakios_p1561_requested() &&
+       __atomic_fetch_add(&p1561_describe_claim,1u,__ATOMIC_RELAXED)<16u)
+        hakios_keep("p1561-drm-deny: at=%llu sid=%u sel=7e raw=%08x alloc=%llu desc=%llu map=%llu tail=%llu full=%u kp=%u reason=wrapped_client",
+            (unsigned long long)mach_absolute_time(),request->surface,(unsigned)kIOReturnUnsupported,
+            (unsigned long long)alloc,(unsigned long long)extent,(unsigned long long)map,
+            (unsigned long long)((0ull-alloc)&PAGE_MASK),(unsigned)full,(unsigned)(s->kpixels!=NULL));
     unsigned at=__atomic_fetch_add(&p12_backing_claim[group],1u,__ATOMIC_RELAXED);
     if(at<8){
         p12_backing_record &r=p12_backing[group*8+at];

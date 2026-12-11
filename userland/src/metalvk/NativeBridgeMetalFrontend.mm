@@ -1245,7 +1245,7 @@ static bool s9P1UserDictionaryOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0;
+  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0;
  }();
  return enabled;
 }
@@ -1255,7 +1255,7 @@ static bool s9P1560On() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c60=1")!=0;
+  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0;
  }();
  return enabled;
 }

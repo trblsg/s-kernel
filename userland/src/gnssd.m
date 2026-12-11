@@ -423,7 +423,15 @@ static double min_interval_s;             /* -i */
 static bool user_on;                      /* the status app's Start .. Pause */
 static bool loc_on;                       /* locationd's START .. STOP (-L gpsd) */
 static bool running;                      /* receiver session demand */
-static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on;
+static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on,p1561_gnss_on;
+static atomic_uint p1561_io_claim[2];
+/* Bounded metadata only. Not a VFS-to-native-I/O ownership proof. */
+static uint64_t p1561_io_begin(unsigned kind){
+    return p1561_gnss_on && atomic_fetch_add(&p1561_io_claim[kind],1)<64u?mach_absolute_time():0;
+}
+static void p1561_io_end(unsigned kind,uint64_t at,unsigned long bytes,bool ok){
+    if(at)say("p1561-gnss-io: kind=%u at=%llu end=%llu bytes=%lu ok=%u scope=userspace_operation_not_native_origin\n",kind,(unsigned long long)at,(unsigned long long)mach_absolute_time(),bytes,(unsigned)ok);
+}
 static atomic_uint p1560_cancelled,p1560_stale_states,p1560_stale_fixes;
 static unsigned p1560_chip_gen; /* chip worker only */
 static pthread_key_t p1560_worker_key;
@@ -496,7 +504,10 @@ static unsigned long p1560_log_lines,p1560_log_flushes,p1560_log_errors;
  * plus the existing 1s timer cadence; session header/close stay immediate. */
 static void p1560_flush_locked(double now){
     if(!sess || !p1560_log_pending)return;
-    if(fflush(sess)==0)p1560_log_flushes++;else p1560_log_errors++;
+    uint64_t at=p1561_io_begin(1);
+    bool ok=fflush(sess)==0;
+    if(ok)p1560_log_flushes++;else p1560_log_errors++;
+    p1561_io_end(1,at,0,ok);
     p1560_log_pending=false;p1560_log_at=now;
 }
 static void p1560_log_tick(double now,bool report){
@@ -1495,8 +1506,8 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
-        if(!strncmp(p,"c60=1",5)){p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5)){p1561_gnss_on=p[2]=='1';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
         if(!strncmp(p,"c58=1",5))p1558_status_on=true;
     }
@@ -1572,6 +1583,7 @@ write_status_impl(bool forced)
 		NSData *data = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0
 		                                                        options:0 error:nil];
 		/* atomically: a file of our own beside it, then renamed over it (no temporary names left behind if killed) */
+        uint64_t io_at=p1561_io_begin(0);
 		int fd = data ? open(STATUS_DIR "/.status.plist.new", O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
 		if (fd >= 0) {
 			bool ok = write(fd, data.bytes, data.length) == (ssize_t)data.length;
@@ -1582,9 +1594,11 @@ write_status_impl(bool forced)
 				p1535_status_at=mono_s();p1535_status_idle=idle;p1535_status_writes++;
                 if(p1558_status_on)p1558_last_semantic=[semantic copy];
 				notify_post("com.hakios.gnssd.status");
+                p1561_io_end(0,io_at,(unsigned long)data.length,true);
                 return;
 			}
 		}
+        p1561_io_end(0,io_at,(unsigned long)data.length,false);
         if(p1558_status_on){p1558_status_failed++;p1558_last_semantic=nil;}
 	}
 }

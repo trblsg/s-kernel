@@ -18,7 +18,9 @@ assert(dict.includes('if(!s9P1UserDictionaryOn())')&&dict.includes('[self doesNo
 assert(dict.includes('@synchronized(self)')&&dict.includes('if(!_s9UserDictionary)')&&dict.includes('_s9UserDictionary=[NSMutableDictionary new]'));
 assert(dict.includes('if(serial<=12)NBSAY(@"p1560-metal-dict:')&&dict.includes('return _s9UserDictionary;'));
 assert(t.includes('if(present60){if(present59 || efficient60!=1)return 0;'));
+assert(t.includes('if(present61){if(present60 || efficient61!=1)return 0;'));
+assert(m.includes('s9_has_boot_flag(args,"c61=1")!=0'));
 const cpu=r('userland/src/cputop.c');
-assert(cpu.includes('p1560_cpu_on && p1552_looks>=8u')&&cpu.includes('age_s>=300 && age_s<=480')&&cpu.includes('p1560_fast_left=20')&&cpu.includes('if(mc<1000 || mc>=67000)p1560_fast_left=0'));
+assert(cpu.includes('p1561_cpu_on && !(p1552_looks%2u)')&&cpu.includes('age_s>=(p1561_cpu_on?240u:300u) && age_s<=480')&&cpu.includes('p1560_fast_left=20')&&cpu.includes('if(mc<1000 || mc>=67000)p1560_fast_left=0'));
 console.log('PASS P1560 existing dictionary SPI, paired profile and bounded process sampler');
 console.log('PASS P1547 exact native cache ownership, global ticket budget, no-op lock removal, sensor rate and retained wrapped denial');

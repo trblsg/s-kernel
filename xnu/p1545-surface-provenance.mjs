@@ -25,7 +25,8 @@ static TUNABLE(uint32_t,p1557_surface_enabled,"c57",0);
 static TUNABLE(uint32_t,p1558_surface_enabled,"c58",0);
 static TUNABLE(uint32_t,p1559_surface_enabled,"c59",0);
 static TUNABLE(uint32_t,p1560_surface_enabled,"c60",0);
-static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || (p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1))));}
+static TUNABLE(uint32_t,p1561_surface_enabled,"c61",0);
+static inline bool p1545_prov_on(){return p1545_surface_enabled==1 || p1550_surface_enabled==1 || p1551_surface_enabled==1 || p1552_surface_enabled==1 || p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || (p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1)))));}
 struct p1554_caller_msg {
     uint32_t version,sid,bytes,page,head,tail,flags,prot,maxprot,nframes;
     uint64_t offsets[3];char module[3][40];
@@ -64,14 +65,14 @@ static void p1545_surface_birth(MiniIOSurface *s,const char *creator){
     if(p1545_surface_count==32){p1545_surface_dropped++;return;}
     p1545_surface_row &r=p1545_surface_rows[p1545_surface_count++];
     r.id=s->sid;r.gen=p1545_surface_count;r.live=1;r.seed=1;
-    if((p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1))))r.birth_at=mach_absolute_time();
+    if((p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1)))))r.birth_at=mach_absolute_time();
     uint64_t tid=0;hakios_p1273_identity(&tid,&r.task,&r.pid);
     strlcpy(r.name,creator,sizeof(r.name));
     for(unsigned i=0;i<sizeof(r.name)-1 && r.name[i];i++)if(r.name[i]<=32 || r.name[i]=='=' || r.name[i]==',' || r.name[i]==':')r.name[i]='_';
     r.name[sizeof(r.name)-1]=0;
     r.format=s->info.pixelFormat;r.w=s->info.width;r.h=s->info.height;r.stride=s->info.bytesPerRow;r.alloc=s->info.allocSize;
     r.desc=s->client->getLength();r.map=s->clientMap?s->clientMap->getLength():0;
-    if(p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || (p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1))))){
+    if(p1553_surface_enabled==1 || p1554_surface_enabled==1 || p1555_surface_enabled==1 || (p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1)))))){
         uint64_t head=s->clientAddress%PAGE_SIZE,tail=(PAGE_SIZE-(head+r.alloc)%PAGE_SIZE)%PAGE_SIZE;
         r.page=PAGE_SIZE;r.head=(uint32_t)head;r.tail=(uint32_t)tail;
         IOLog("p1553-wrap-kernel: sid=%u gen=%llu pid=%u bytes=%llu page=%u head=%llu tail=%llu scope=extent_not_ownership\\n",r.id,(unsigned long long)r.gen,r.pid,(unsigned long long)r.alloc,(unsigned)PAGE_SIZE,(unsigned long long)head,(unsigned long long)tail);
@@ -165,7 +166,7 @@ static p1556_vm_span p1556_vm_query(uint64_t start,uint64_t bytes){
     return r;
 }
 static void p1556_vm_observe(MiniIOSurface *s,size_t input_size){
-    if((p1556_surface_enabled!=1 && (p1557_surface_enabled!=1 && (p1558_surface_enabled!=1 && (p1559_surface_enabled!=1 && p1560_surface_enabled!=1)))) || !s->client || s->clientTask!=current_task() || s->info.allocSize<1048576)return;
+    if((p1556_surface_enabled!=1 && (p1557_surface_enabled!=1 && (p1558_surface_enabled!=1 && (p1559_surface_enabled!=1 && (p1560_surface_enabled!=1 && p1561_surface_enabled!=1))))) || !s->client || s->clientTask!=current_task() || s->info.allocSize<1048576)return;
     IOLockLock(gSurfaceLock);bool tracked=p1545_surface_find(s)!=NULL;IOLockUnlock(gSurfaceLock);
     if(!tracked)return;
     p1556_vm_span q=p1556_vm_query(s->clientAddress,s->info.allocSize);
@@ -199,7 +200,7 @@ extern "C" void hakios_p1555_vm_page(unsigned page,char *out,size_t size){
         at+=(size_t)n;
     }
     if(!rows[0].id && at+1<size){out[at++]='-';out[at]=0;}
-    if((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1)))) && rows[0].id && at<size){
+    if((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1))))) && rows[0].id && at<size){
         int n=snprintf(out+at,size-at," diag=");
         if(n<0 || (size_t)n>=size-at){return;}
         at+=(size_t)n;
@@ -250,7 +251,7 @@ static void p1545_surface_ref(MiniIOSurface *s){
 /* Producer reports are untrusted observations. Match exact own-task
  * live wrapped row and extent. One publication only, no GPU authority. */
 extern "C" bool hakios_p1554_caller_publish(const void *buf,size_t size){
-    if((p1554_surface_enabled!=1 && p1555_surface_enabled!=1 && (p1556_surface_enabled!=1 && (p1557_surface_enabled!=1 && (p1558_surface_enabled!=1 && (p1559_surface_enabled!=1 && p1560_surface_enabled!=1))))) || size!=sizeof(p1554_caller_msg) || !gSurfaceLock)return false;
+    if((p1554_surface_enabled!=1 && p1555_surface_enabled!=1 && (p1556_surface_enabled!=1 && (p1557_surface_enabled!=1 && (p1558_surface_enabled!=1 && (p1559_surface_enabled!=1 && (p1560_surface_enabled!=1 && p1561_surface_enabled!=1)))))) || size!=sizeof(p1554_caller_msg) || !gSurfaceLock)return false;
     p1554_caller_msg m={};memcpy(&m,buf,size);
     if(m.version!=1 || !m.sid || !m.page || m.head>=m.page || m.tail>=m.page ||
        m.flags>7u || m.prot>7u || m.maxprot>7u || m.nframes>3u ||
@@ -329,8 +330,8 @@ extern "C" void hakios_p1545_surface_page(unsigned page,char *out,size_t size){
 `);
 edit('IOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;', 'char p1545_creator[32]="?";\n\tif(p1545_prov_on() && s->client && alloc>=1048576)proc_selfname(p1545_creator,sizeof(p1545_creator));\n\tIOLockLock(gSurfaceLock);\n\tuint32_t sid = 0;');
 edit('if (wrapped != NULL) {\n\t\ts->clientTask = current_task();','p1556_vm_span pre_vm={};\n\tif (wrapped != NULL) {\n\t\ts->clientTask = current_task();');
-edit('s->clientAddress = wrapped->unsigned64BitValue();','s->clientAddress = wrapped->unsigned64BitValue();\n\t\tif((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1)))) && alloc>=1048576){\n\t\t\tif(__atomic_fetch_add(&p1556_pre_attempts,1,__ATOMIC_RELAXED)<32)pre_vm=p1556_vm_query(s->clientAddress,alloc);else pre_vm.reason=128;\n\t\t}');
-edit('sh->displayable = 1;','sh->displayable = 1;\n\tp1545_surface_birth(s,p1545_creator);\n\tif((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || p1560_surface_enabled==1))))){if(p1545_surface_row *r=p1545_surface_find(s))r->pre_vm=pre_vm;}');
+edit('s->clientAddress = wrapped->unsigned64BitValue();','s->clientAddress = wrapped->unsigned64BitValue();\n\t\tif((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1))))) && alloc>=1048576){\n\t\t\tif(__atomic_fetch_add(&p1556_pre_attempts,1,__ATOMIC_RELAXED)<32)pre_vm=p1556_vm_query(s->clientAddress,alloc);else pre_vm.reason=128;\n\t\t}');
+edit('sh->displayable = 1;','sh->displayable = 1;\n\tp1545_surface_birth(s,p1545_creator);\n\tif((p1556_surface_enabled==1 || (p1557_surface_enabled==1 || (p1558_surface_enabled==1 || (p1559_surface_enabled==1 || (p1560_surface_enabled==1 || p1561_surface_enabled==1)))))){if(p1545_surface_row *r=p1545_surface_find(s))r->pre_vm=pre_vm;}');
 edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator', 'IOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,1);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the creator');
 edit('IOLockLock(gSurfaceLock);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker', 'p1555_vm_observe(s,args->structureInputSize);\n\tp1556_vm_observe(s,args->structureInputSize);\n\tIOLockLock(gSurfaceLock);\n\tp1545_surface_event(s,2);\n\tref = addRef(s);\n\tret = ref ? returnSurface(ref, false, args) : kIOReturnNoMemory;\n\tif (ref != NULL && ret != kIOReturnSuccess) {\n\t\tdropRef(ref);\n\t}\n\tsurfaceUnhold(s);                       /* the maker');
 edit('ret = returnSurface(ref, false, args);\n\t}\n\tIOLockUnlock(gSurfaceLock);\n\treturn ret;', 'ret = returnSurface(ref, false, args);\n\t\tif(ret==kIOReturnSuccess)p1545_surface_event(ref->surface,3);\n\t}\n\tIOLockUnlock(gSurfaceLock);\n\treturn ret;');

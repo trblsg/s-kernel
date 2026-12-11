@@ -284,7 +284,8 @@ void hakios_p1546_mark_ready(void){
 }
 /* The charger worker can run before the first TMU publication. Parse the
  * same paired boot contract rather than depending on thermal enable order. */
-static bool p1560_flag(void){unsigned v=0;return PE_parse_boot_argn("c60",&v,sizeof(v)) && v==1;}
+static bool p1561_flag(void){unsigned v=0;return PE_parse_boot_argn("c61",&v,sizeof(v)) && v==1;}
+static bool p1560_flag(void){unsigned v=0;return (PE_parse_boot_argn("c60",&v,sizeof(v)) && v==1) || p1561_flag();}
 static bool p1559_flag(void){unsigned v=0;return (PE_parse_boot_argn("c59",&v,sizeof(v)) && v==1) || p1560_flag();}
 static bool p1558_flag(void){unsigned v=0;return (PE_parse_boot_argn("c58",&v,sizeof(v)) && v==1) || p1559_flag();}
 static bool p1557_flag(void){unsigned v=0;return (PE_parse_boot_argn("c57",&v,sizeof(v)) && v==1) || p1558_flag();}
@@ -303,6 +304,8 @@ unsigned hakios_p1548_requested(void){
     unsigned efficient58=0;bool present58=PE_parse_boot_argn("c58",&efficient58,sizeof(efficient58));
     unsigned efficient59=0;bool present59=PE_parse_boot_argn("c59",&efficient59,sizeof(efficient59));
     unsigned efficient60=0;bool present60=PE_parse_boot_argn("c60",&efficient60,sizeof(efficient60));
+    unsigned efficient61=0;bool present61=PE_parse_boot_argn("c61",&efficient61,sizeof(efficient61));
+    if(present61){if(present60 || efficient61!=1)return 0;present60=true;efficient60=1;}
     if(present60){if(present59 || efficient60!=1)return 0;present59=true;efficient59=1;}
     if(present59){if(present58 || efficient59!=1)return 0;present58=true;efficient58=1;}
     if(present58){if(verified_present || efficient58!=1)return 0;verified_present=true;verified=1;}
@@ -355,6 +358,7 @@ unsigned hakios_p1557_requested(void){return hakios_p1556_requested() && p1557_f
 unsigned hakios_p1558_requested(void){return hakios_p1557_requested() && p1558_flag();}
 unsigned hakios_p1559_requested(void){return hakios_p1558_requested() && p1559_flag();}
 unsigned hakios_p1560_requested(void){return hakios_p1559_requested() && p1560_flag();}
+unsigned hakios_p1561_requested(void){return hakios_p1560_requested() && p1561_flag();}
 void hakios_p12714_enable(void){
     unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0,next=0;
     bool old=PE_parse_boot_argn("c46",&cool,sizeof(cool));
@@ -374,6 +378,7 @@ void hakios_p12714_enable(void){
     unsigned efficient58=0;next_present=PE_parse_boot_argn("c58",&efficient58,sizeof(efficient58)) || next_present;
     unsigned efficient59=0;next_present=PE_parse_boot_argn("c59",&efficient59,sizeof(efficient59)) || next_present;
     unsigned efficient60=0;next_present=PE_parse_boot_argn("c60",&efficient60,sizeof(efficient60)) || next_present;
+    unsigned efficient61=0;next_present=PE_parse_boot_argn("c61",&efficient61,sizeof(efficient61)) || next_present;
     bool next_ok=next_present && hakios_p1548_requested();
     if(((!next_present && (old!=efficiency) && ((old && cool==1) || (efficiency && active==1))) || next_ok) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
@@ -668,6 +673,10 @@ static int p1560_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1560_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1560_revision,"I","Rev15.2.40 poster and GNSS");
 static int p1560_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1560_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1560_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1560_profile,"I","Poster and GNSS profile");
+static int p1561_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1561;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1561_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1561_revision,"I","Rev15.2.41 CC transaction");
+static int p1561_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1561_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1561_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1561_profile,"I","CC transaction profile");
 static int p1554_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     int v=1554;return SYSCTL_OUT(req,&v,sizeof(v));

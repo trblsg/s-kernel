@@ -746,6 +746,63 @@ static int p1558_cc_read(uint8_t opcode){
     }
     return -7;
 }
+/* c61 diagnostic transaction only. The vendor masks UIC bit2 (04);
+ * its meaning is NOT known. Accept 84 only with a fresh APCmdRes,
+ * unchanged exact raw tuple and a matching immutable nonfault row.
+ * Never change latch masks or the source/lifecycle guards. */
+static bool p1561_live(unsigned cursor){
+    int hottest=hakios_thermal_max_mc();
+    if(__atomic_load_n(&p1556_probe_allowed,__ATOMIC_ACQUIRE)!=3u ||
+       !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE) ||
+       __atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE)!=cursor ||
+       !hakios_p152_ready() || hakios_p152_state()!=0 || hottest<1000 || hottest>=70000)return false;
+    uint8_t a[3]={0},cc[4]={0},id[2]={0};
+    return !locked_read(MUIC,0,id,2) && id[0]==0x13 && id[1]==0x32 &&
+        !locked_read(MUIC,0x06,a,3) && a[0]==0x2f && a[1]==5 && a[2]==0x82 &&
+        !locked_read(MUIC,0x0a,cc,4) && cc[0]==0 && cc[1]==8 && cc[2]==0 && cc[3]==7;
+}
+static bool p1561_drain(unsigned *cursor,bool sent,uint8_t *irq){
+    if(!p1553_irq_drain(true,irq))return false;
+    unsigned n=__atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE);
+    if(irq[1] || irq[2])return false;
+    /* The normal drain does not publish APCmdRes alone as a changed row. */
+    if(!irq[0] || irq[0]==0x80)return n==*cursor && p1561_live(n);
+    /* Predrain old APCmdRes only. Unknown bit2 is accepted exclusively
+     * alongside the fresh post-send completion, not on a standalone event. */
+    if(!(sent && irq[0]==0x84))return false;
+    if(n!=*cursor+1u || n>7u || !__atomic_load_n(&p1554_irq_ready[n-1u],__ATOMIC_ACQUIRE))return false;
+    const struct p1554_irq_row *r=&p1554_irq_rows[n-1u];
+    if(r->seq!=n || !r->baseline || !r->valid || !r->latch_ok || r->reason || r->water ||
+       memcmp(r->irq,irq,3) || r->a[0]!=0x2f || r->a[1]!=5 || r->a[2]!=0x82 ||
+       r->cc[0] || r->cc[1]!=8 || r->cc[2] || r->cc[3]!=7 || !p1561_live(n))return false;
+    *cursor=n;
+    return true;
+}
+static int p1561_cc_read(uint8_t opcode,unsigned *cursor){
+    if(opcode!=0x0b && opcode!=0x0d && opcode!=0x0f)return -1;
+    uint8_t irq[3]={0},answer[2]={0};
+    if(!p1561_live(*cursor) || !p1561_drain(cursor,false,irq))return -2;
+    uint8_t w1[2]={OPCODE_WRITE,opcode},w2[2]={OPCODE_WRITE_END,0};
+    lck_mtx_lock(bus_lock);
+    uint32_t e=hakios_hsi2c_message(&bus,MUIC,false,w1,2,true);
+    if(!e)e=hakios_hsi2c_message(&bus,MUIC,false,w2,2,true);
+    lck_mtx_unlock(bus_lock);
+    if(e)return -3;
+    for(unsigned i=0;i<10;i++){
+        delay_for_interval(10,NSEC_PER_MSEC);
+        if(!p1561_drain(cursor,true,irq)){
+            say("p1561-cc-txn: opcode=%02x phase=drain irq=%02x/%02x/%02x cursor=%u result=-4 scope=read_only\n",opcode,irq[0],irq[1],irq[2],*cursor);
+            return -4;
+        }
+        if(!(irq[0]&0x80u))continue;
+        if(locked_read(MUIC,OPCODE_READ,answer,2) || answer[0]!=opcode)return -6;
+        if(!p1561_live(*cursor))return -5;
+        say("p1561-cc-txn: opcode=%02x phase=reply irq=%02x/%02x/%02x cursor=%u result=%u scope=read_only\n",opcode,irq[0],irq[1],irq[2],*cursor,answer[1]);
+        return answer[1];
+    }
+    return -7;
+}
 static void p1558_cc_controls(bool bc_ok,uint8_t bc){
     static bool attempted;
     if(attempted)return;
@@ -756,9 +813,11 @@ static void p1558_cc_controls(bool bc_ok,uint8_t bc){
     __atomic_store_n(&p1558_audit_reason,why,__ATOMIC_RELEASE);
     if(why)return;
     attempted=true;
-    int a=p1558_cc_read(0x0b),b=-8,c=-8;
-    if(a>=0)b=p1558_cc_read(0x0d);
-    if(b>=0)c=p1558_cc_read(0x0f);
+    bool txn=hakios_p1561_requested() && request==3u;
+    unsigned cursor=1;
+    int a=txn?p1561_cc_read(0x0b,&cursor):p1558_cc_read(0x0b),b=-8,c=-8;
+    if(a>=0)b=txn?p1561_cc_read(0x0d,&cursor):p1558_cc_read(0x0d);
+    if(b>=0)c=txn?p1561_cc_read(0x0f,&cursor):p1558_cc_read(0x0f);
     __atomic_store_n(&p1557_cc_result,(1ull<<48)|(uint16_t)a|((uint64_t)(uint16_t)b<<16)|((uint64_t)(uint16_t)c<<32),__ATOMIC_RELEASE);
     say("p1558-cc-controls: request=%u ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=diagnostic_not_permission\n",request,a,b,c);
 }
