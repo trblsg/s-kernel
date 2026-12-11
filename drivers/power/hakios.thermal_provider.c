@@ -363,6 +363,20 @@ unsigned hakios_p1559_requested(void){return hakios_p1558_requested() && p1559_f
 unsigned hakios_p1560_requested(void){return hakios_p1559_requested() && p1560_flag();}
 unsigned hakios_p1561_requested(void){return hakios_p1560_requested() && p1561_flag();}
 unsigned hakios_p1562_requested(void){return hakios_p1561_requested() && p1562_flag();}
+/* Called only for an unrecovered ARM64 user abort, before exception_triage.
+ * Keep BSD proc.h and process APIs in this BSD translation unit: including
+ * proc.h in sleh.c collides with OSFMK libsa daddr_t/dev_t and clock_t. */
+void hakios_p1562_poster_fault(unsigned long long pc, unsigned long long far, unsigned long long lr, unsigned long long sp, unsigned long long fp, unsigned esr, long long code){
+    static unsigned p1562_fault_rows;
+    if(!hakios_p1562_requested() || __atomic_load_n(&p1562_fault_rows,__ATOMIC_RELAXED)>=16u)return;
+    char name[64]={0};
+    proc_selfname(name,(int)sizeof(name));
+    if(strcmp(name,"PridePosterExtension") && strcmp(name,"PridePosterExte"))return;
+    int pid=proc_selfpid();
+    if(pid<=0 || __atomic_fetch_add(&p1562_fault_rows,1u,__ATOMIC_RELAXED)>=16u)return;
+    printf("p1562-poster-fault: pid=%d pc=%llx far=%llx lr=%llx sp=%llx fp=%llx esr=%x code=%lld scope=user_abort_before_exception\n",
+        pid,pc,far,lr,sp,fp,esr,code);
+}
 void hakios_p12714_enable(void){
     unsigned cool=0,active=0,profile=0,diag=0,repair=0,irq=0,rev7=0,base=0,next=0;
     bool old=PE_parse_boot_argn("c46",&cool,sizeof(cool));

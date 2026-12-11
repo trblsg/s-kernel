@@ -49,6 +49,8 @@ unsigned hakios_p1559_requested(void);
 unsigned hakios_p1560_requested(void);
 unsigned hakios_p1561_requested(void);
 unsigned hakios_p1562_requested(void);
+/* OSFMK bridge: fixed scalar ABI, no BSD types. */
+void hakios_p1562_poster_fault(unsigned long long pc, unsigned long long far, unsigned long long lr, unsigned long long sp, unsigned long long fp, unsigned esr, long long code);
 unsigned hakios_p1552_enabled(void);
 unsigned hakios_p1552_gl_stride(void);
 unsigned hakios_p1550_enabled(void);
