@@ -24,6 +24,8 @@ function checkDriverTree(dir){
 checkDriverTree('drivers');
 assert(rows.some(([sub,dst])=>sub==='power/exynos' && dst==='bsd/dev/hakios.p12751.h'),'P12751 header must land beside the including file in bsd/dev');
 assert(lab.includes('#include "hakios.p12751.h"'));
+assert(rows.some(([sub,dst])=>sub==='power' && dst==='bsd/dev/hakios.p1563_window.h'),'P1563 header must land beside hakios.thermal_provider.c in bsd/dev');
+assert(r('drivers/power/hakios.thermal_provider.c').includes('#include "hakios.p1563_window.h"'));
 console.log('Driver copy manifest PASS: '+rows.length+' mapped files, P12751 in bsd/dev');
 has(s,'pid!=1','expected=-1','p12751_stage_start_ok','p12751_stage_end_ok','p1274_ticks_ms(10000)','P12751_STAGES 512u','P12751_BOOT_STAGE_LIMIT 320u','r->at==v[2] && r->tid==tid && r->task==task','p12751_stage_sealed','p12751_next','p12751_ack');
 has(build,'P12751_DUAL','libvulkan_panfrost_opt.dylib','p12751-panvk-null.js','flat-namespace','vk_smoke_opt');
