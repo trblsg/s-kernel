@@ -1237,7 +1237,7 @@ static void notified(void *context,uint64_t value) {
 // ---- command buffers and encoders ----
 // P1 opt-in Metal SPI: QuartzCore's PridePoster reads -userDictionary on
 // each command buffer. Without it the extension aborts and launchd retries.
-// Keep the exact legacy missing-selector behavior unless p1_userdict=1.
+// P1560 inherits the existing per-command-buffer SPI without extra boot bytes.
 #include "s9_bootarg_flag.h"
 #include <sys/sysctl.h>
 static bool s9P1UserDictionaryOn() {
@@ -1245,11 +1245,21 @@ static bool s9P1UserDictionaryOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_userdict=1")!=0;
+  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0;
  }();
  return enabled;
 }
 static std::atomic<uint64_t> gP1UserDictMade{0},gP1UserDictReads{0};
+static bool s9P1560On() {
+ static const bool enabled=[] {
+  char args[4096]={};size_t len=sizeof(args)-1;
+  if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
+  args[std::min(len,sizeof(args)-1)]=0;
+  return s9_has_boot_flag(args,"c60=1")!=0;
+ }();
+ return enabled;
+}
+static std::atomic<unsigned> gP1560DictLogs{0};
 /* P1.1 diagnostic: P1 removed the selector exception, but PridePoster now
  * SIGSEGVs immediately after the getter. Its address/stack are unavailable
  * in PuTTY; record safe normal-context caller offsets, not signal hooks. */
@@ -1791,8 +1801,13 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
    _s9UserDictionary=[NSMutableDictionary new];
    const uint64_t made=++gP1UserDictMade;
    if(made==1 || made==100 || made==1000)
-    NBSAY(@"native-metal: P1 userDictionary SPI: created=%llu reads=%llu (p1_userdict=1)",
+    NBSAY(@"native-metal: P1 userDictionary SPI: created=%llu reads=%llu (profile enabled)",
      (unsigned long long)made,(unsigned long long)gP1UserDictReads.load());
+  }
+  if(s9P1560On()){
+   const unsigned serial=++gP1560DictLogs;
+   if(serial<=12)NBSAY(@"p1560-metal-dict: read=%u class=%s entries=%lu committed=%d tid=%u scope=existing_spi_not_mps_fix",
+    serial,object_getClassName(_s9UserDictionary),(unsigned long)_s9UserDictionary.count,self.committed?1:0,threadIdLow());
   }
   if(s9P12On()) {
    ++p12Reads;

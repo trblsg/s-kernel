@@ -706,7 +706,7 @@ static bool p1559_history_ok(void){
        __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))return false;
     const struct p1554_irq_row *r=&p1554_irq_rows[0];
     return r->seq==1 && !r->baseline && r->valid && r->latch_ok && !r->reason &&
-        !r->water && r->irq[0]==0x84 && r->irq[1]==0x40 && !r->irq[2] &&
+        !r->water && r->irq[0]==0x84 && (r->irq[1]&~0x40u)==0 && !r->irq[2] &&
         r->a[1]==5 && r->a[2]==0x82 && r->cc[0]==0 && r->cc[1]==8 &&
         r->cc[2]==0 && r->cc[3]==7;
 }

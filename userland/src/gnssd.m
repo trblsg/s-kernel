@@ -58,6 +58,7 @@
 
 #include "gnss_chip.h"
 #include "p1558_status.h"
+#include "p1560_session.h"
 
 /* ---- libxpc: the SDK carries no headers for it, the library is in libSystem ---------------------------- */
 
@@ -422,7 +423,11 @@ static double min_interval_s;             /* -i */
 static bool user_on;                      /* the status app's Start .. Pause */
 static bool loc_on;                       /* locationd's START .. STOP (-L gpsd) */
 static bool running;                      /* receiver session demand */
-static bool p1559_gnss_on,p1559_unavailable;
+static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on;
+static atomic_uint p1560_cancelled,p1560_stale_states,p1560_stale_fixes;
+static unsigned p1560_chip_gen; /* chip worker only */
+static pthread_key_t p1560_worker_key;
+static bool p1560_worker_key_ready;
 static unsigned long p1559_fw_checks,p1559_missing,p1559_sessions_avoided;
 static double running_since, first_fix_at;
 static NSString *state = @"off", *last_error;
@@ -484,6 +489,23 @@ static FILE *sess;
 static char sess_path[256];
 static double sess_t0;
 static atomic_uint sess_gen;
+static double p1560_log_at;
+static bool p1560_log_pending;
+static unsigned long p1560_log_lines,p1560_log_flushes,p1560_log_errors;
+/* Caller holds sess_lock. Bound explicit cache flushes to two seconds
+ * plus the existing 1s timer cadence; session header/close stay immediate. */
+static void p1560_flush_locked(double now){
+    if(!sess || !p1560_log_pending)return;
+    if(fflush(sess)==0)p1560_log_flushes++;else p1560_log_errors++;
+    p1560_log_pending=false;p1560_log_at=now;
+}
+static void p1560_log_tick(double now,bool report){
+    if(!p1560_gnss_on)return;
+    pthread_mutex_lock(&sess_lock);
+    if(p1560_flush_due(p1560_log_pending,now,p1560_log_at))p1560_flush_locked(now);
+    if(report)say("p1560-gnss-log: lines=%lu flushes=%lu errors=%lu pending=%u scope=explicit_flush_not_native_writes\n",p1560_log_lines,p1560_log_flushes,p1560_log_errors,(unsigned)p1560_log_pending);
+    pthread_mutex_unlock(&sess_lock);
+}
 
 static void
 slog(const char *fmt, ...)
@@ -494,6 +516,10 @@ slog(const char *fmt, ...)
 	double e;
 
 	pthread_mutex_lock(&sess_lock);
+    if(p1560_gnss_on && p1560_worker_key_ready){
+        unsigned gen=(unsigned)(uintptr_t)pthread_getspecific(p1560_worker_key);
+        if(gen && gen!=atomic_load(&sess_gen)){pthread_mutex_unlock(&sess_lock);return;}
+    }
 	if (sess) {
 		strftime(ts, sizeof(ts), "%H:%M:%S", localtime(&t));
 		e = mono_s() - sess_t0;
@@ -502,7 +528,10 @@ slog(const char *fmt, ...)
 		vfprintf(sess, fmt, ap);
 		va_end(ap);
 		fputc('\n', sess);
-		fflush(sess);
+        if(p1560_gnss_on){
+            double now=mono_s();p1560_log_lines++;p1560_log_pending=true;
+            if(p1560_flush_due(p1560_log_pending,now,p1560_log_at))p1560_flush_locked(now);
+        }else fflush(sess);
 	}
 	pthread_mutex_unlock(&sess_lock);
 }
@@ -548,6 +577,7 @@ session_close_locked(const char *why)
 
 	strftime(ts, sizeof(ts), "%H:%M:%S", localtime(&t));
 	fprintf(sess, "%s +%02d:%02d session end: %s\n", ts, (int)e / 60, (int)e % 60, why);
+    if(p1560_gnss_on)p1560_flush_locked(mono_s());
 	fclose(sess);
 	sess = NULL;
 }
@@ -594,6 +624,7 @@ session_open(const char *who)
 		    "# no positions are ever written here: satellites, fix type and accuracy only\n",
 		    name, who, up, osv, __DATE__, __TIME__, checkpoint_s);
 		fflush(sess);
+        if(p1560_gnss_on){p1560_log_at=mono_s();p1560_log_pending=false;}
 	}
 	pthread_mutex_unlock(&sess_lock);
 	return gen;
@@ -686,10 +717,24 @@ static pthread_mutex_t chip_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t chip_cond = PTHREAD_COND_INITIALIZER;
 static bool facilities_on;                /* the hub's log facilities, once per gnssd: never in a loop */
 
+/* One worker owns the chip. STOP/START cannot revive an old session. */
+static bool chip_current(void){
+    return p1560_session_live(p1560_gnss_on,atomic_load(&chip_want),p1560_chip_gen,atomic_load(&sess_gen));
+}
+static bool chip_cancelled(void){
+    if(!p1560_gnss_on || chip_current())return false;
+    atomic_fetch_add(&p1560_cancelled,1);return true;
+}
 static void
 post_state(NSString *s, NSString *error)
 {
-	dispatch_async(q, ^{ set_state(s, error); });
+    unsigned gen=p1560_chip_gen;
+	dispatch_async(q, ^{
+        if(p1560_gnss_on && (!running || !p1560_session_live(true,atomic_load(&chip_want),gen,atomic_load(&sess_gen)))){
+            atomic_fetch_add(&p1560_stale_states,1);return;
+        }
+        set_state(s,error);
+    });
 }
 
 /*
@@ -922,10 +967,12 @@ chip_text(const char *line, void *ctx)
 	const char *p = line, *m;
 
 	(void)ctx;
+    if(p1560_gnss_on && p1560_chip_gen!=atomic_load(&sess_gen))return;
 	if (strstr(line, "ONCHIP_NMEA[") == NULL) {
 		hub_text(line);
 		return;
 	}
+    if(p1560_gnss_on && !chip_current())return;
 	/* "ONCHIP_NMEA[0][$GPGGA,...*hh" (the engine repeats the prefix now and then): the sentence after the last one */
 	while ((m = strstr(p, "ONCHIP_NMEA[")) != NULL) p = m + 12;
 	if (p == line) return;
@@ -937,11 +984,15 @@ chip_text(const char *line, void *ctx)
 	while (m[k] && m[k] != ' ' && k + 1 < sizeof(s)) { s[k] = m[k]; k++; }
 	s[k] = 0;
 	NSString *sentence = @(s);
+    unsigned gen=p1560_chip_gen;
 	dispatch_async(q, ^{
 		static struct nmea parser;
 		static bool init;
-
-		if (!init) { nmea_reset(&parser); init = true; }
+        static unsigned parser_gen;
+        if(p1560_gnss_on && (!running || !p1560_session_live(true,atomic_load(&chip_want),gen,atomic_load(&sess_gen)))){
+            atomic_fetch_add(&p1560_stale_fixes,1);return;
+        }
+		if (!init || (p1560_gnss_on && parser_gen!=gen)) { nmea_reset(&parser); init = true;parser_gen=gen; }
 		nmea_sentence(&parser, sentence.UTF8String, fix_ready);
 	});
 }
@@ -953,6 +1004,7 @@ chip_state(unsigned from, unsigned to, void *ctx)
 		"ERROR", "PASSTHROUGH" };
 
 	(void)ctx;
+    if(p1560_gnss_on && p1560_chip_gen!=atomic_load(&sess_gen))return;
 	say("engine: %s -> %s\n", from < 11 ? names[from] : "?", to < 11 ? names[to] : "?");
 	slog("engine: %s -> %s", from < 11 ? names[from] : "?", to < 11 ? names[to] : "?");
 	pthread_mutex_lock(&diag_lock);
@@ -985,6 +1037,7 @@ static void
 chip_step(const char *name, void *ctx)
 {
 	(void)ctx;
+    if(p1560_gnss_on && !chip_current())return;
 	set_step(name, NULL);
 }
 
@@ -1003,14 +1056,14 @@ chip_wait_want(bool want, double seconds)
 {
 	double end = mono_s() + seconds;
 
-	while (atomic_load(&chip_want) != want && mono_s() < end)
+	while (chip_current() != want && mono_s() < end)
 		if (gc_poll(0.2) != 0) usleep(200000);
-	return atomic_load(&chip_want) == want;
+	return chip_current() == want;
 }
 
 /* the sequence of docs/gnss.md; true with the receiver searching */
 static bool
-chip_bringup(void)
+chip_bringup(bool *engine_started)
 {
 	struct segment seg[8];
 	struct gc_segment gs[8];
@@ -1021,6 +1074,7 @@ chip_bringup(void)
 	int cut;
 
 	chip_last_log[0] = 0;
+    if(chip_cancelled())return false;
 	if (n <= 0) {
 		set_step("ESW files", "no gnss-esw-N-ADDR.bin in the firmware directory");
 		post_state(@"error", [NSString stringWithFormat:@"no ESW (gnss-esw-N-ADDR.bin) in %s", fw_dir]);
@@ -1036,8 +1090,9 @@ chip_bringup(void)
 		snprintf(dg.step, sizeof(dg.step), "%s", w);
 		pthread_mutex_unlock(&diag_lock);
 		post_state(@"starting", @"waiting for the hub to settle (3 minutes after boot)");
-		if (chip_wait_want(false, 5)) return false;
+		if (chip_wait_want(false, 5)) { (void)chip_cancelled();return false; }
 	}
+    if(chip_cancelled())return false;
 	slog("the hub has been up 3 minutes: bring-up");
 	post_state(@"starting", nil);
 	set_step(what = "AR table cut", NULL);
@@ -1046,20 +1101,25 @@ chip_bringup(void)
 	pthread_mutex_lock(&diag_lock);
 	dg.ar_cut = cut > 0;
 	pthread_mutex_unlock(&diag_lock);
+    if(chip_cancelled())return false;
 	set_step(what = "pin mux", NULL);
 	if (gc_rpc(0x34, pin_mux, 2) != 0) goto fail;                         /* P17 = mode 1: the external LNA */
+    if(chip_cancelled())return false;
 	set_step(what = "log to host", NULL);
 	if (gc_pvt("enable_log_to_host_LOG_INFO_Overwrite") != 0) goto fail;
 	if (!facilities_on) {
 		set_step(what = "log facilities", NULL);
 		for (unsigned i = 0; i < sizeof(facilities) / sizeof(facilities[0]); i++) {
+            if(chip_cancelled())return false;
 			if (gc_log_facility(facilities[i]) != 0) goto fail;
 			gc_poll(2);                                                    /* a few, 2 s apart */
 		}
 		facilities_on = true;
 	}
+    if(chip_cancelled())return false;
 	set_step(what = "GnssPvtDataStart", NULL);
 	if (gc_rpc(0x1c, pvt_start, 1) != 0) goto fail;                       /* GnssPvtDataStart(1) */
+    if(chip_cancelled())return false;
 	post_state(@"loading_esw", nil);
 	set_step(what = "ESW load", NULL);
 	if (gc_esw_load(gs, n) != 0) {
@@ -1071,6 +1131,7 @@ chip_bringup(void)
 	dg.esw_loaded = true;
 	dg.esw_blocks = gc_esw_blocks();
 	pthread_mutex_unlock(&diag_lock);
+    if(chip_cancelled())return false;
 	if (gc_engine_on() != 0) {
 		char s[80];
 
@@ -1081,19 +1142,24 @@ chip_bringup(void)
 		post_state(@"error", @"the engine did not come ON");
 		return false;
 	}
+    *engine_started=true;
+    if(chip_cancelled())return false;
 	post_state(@"engine_on", nil);
 	set_step(what = "disable_indoor", NULL);
 	if (gc_pvt("disable_indoor") != 0) goto fail;                         /* or it gives up after 16 s indoors */
 	gc_poll(1);
+    if(chip_cancelled())return false;
 	set_step(what = "gnss_start", NULL);
 	if (gc_pvt("gnss_start") != 0) goto fail;                             /* UpdateOnchipRequest: ASIC on */
 	pthread_mutex_lock(&diag_lock);
 	dg.search_since = mono_s();
 	pthread_mutex_unlock(&diag_lock);
+    if(chip_cancelled())return false;
 	set_step("searching", NULL);
 	post_state(@"searching", nil);
 	return true;
 fail:
+    if(chip_cancelled())return false;
 	set_step(what, chip_last_log[0] ? chip_last_log : "the hub did not acknowledge a request");
 	post_state(@"error", @"the hub did not acknowledge a request");
 	return false;
@@ -1111,10 +1177,11 @@ chip_checkpoint(void)
 	set_step("statistics (gnss_stop)", NULL);
 	if (gc_pvt("gnss_stop") != 0) return false;
 	gc_poll(5);
-	if (!atomic_load(&chip_want)) return true;
+	if (!chip_current()) return true;
 	set_step("disable_indoor", NULL);
 	if (gc_pvt("disable_indoor") != 0) return false;
 	gc_poll(1);
+    if(p1560_gnss_on && !chip_current())return true;
 	set_step("gnss_start", NULL);
 	if (gc_pvt("gnss_start") != 0) return false;
 	set_step("searching", NULL);
@@ -1134,20 +1201,23 @@ chip_thread(void *arg)
 		pthread_mutex_lock(&chip_lock);
 		while (!atomic_load(&chip_want)) pthread_cond_wait(&chip_cond, &chip_lock);
 		pthread_mutex_unlock(&chip_lock);
-		gen = atomic_load(&sess_gen);
+		gen = atomic_load(&sess_gen);p1560_chip_gen=gen;
+        if(p1560_gnss_on && !chip_current())continue;
+        if(p1560_gnss_on && p1560_worker_key_ready)pthread_setspecific(p1560_worker_key,(void *)(uintptr_t)gen);
+        bool engine_started=false;
 		if (gc_open(&ev) != 0) {
 			int e = errno;
 
 			set_step("open /dev/hakios-gnss", strerror(e));
 			post_state(@"error", [NSString stringWithFormat:@"/dev/hakios-gnss: %s", strerror(e)]);
-			while (atomic_load(&chip_want)) sleep(1);
+			while (chip_current()) sleep(1);
 			session_close(gen, "the receiver was let go");
 			continue;
 		}
-		if (chip_bringup()) {
+		if (chip_bringup(&engine_started)) {
 			double next = mono_s() + checkpoint_s;
 
-			while (atomic_load(&chip_want)) {
+			while (chip_current()) {
 				if (gc_poll(0.5) != 0) {
 					set_step("searching", "/dev/hakios-gnss failed");
 					post_state(@"error", @"/dev/hakios-gnss failed");
@@ -1162,19 +1232,21 @@ chip_thread(void *arg)
 					next = mono_s() + checkpoint_s;
 				}
 			}
-			bool failed = atomic_load(&chip_want);
+			bool failed = chip_current();
 
-			if (!failed) set_step("gnss_stop", NULL);
+			if (!failed && (!p1560_gnss_on || gen==atomic_load(&sess_gen)))set_step("gnss_stop", NULL);
 			gc_pvt("gnss_stop");
 			gc_poll(5);                                /* the engine's last statistics, for the session log */
-			while (atomic_load(&chip_want))            /* after a failure: in error until the receiver is let go */
+			while (chip_current())            /* after a failure: in error until the receiver is let go */
 				if (gc_poll(0.5) != 0) usleep(500000);
 		} else {
-			while (atomic_load(&chip_want))            /* stay in error until the receiver is let go */
+            /* A completed engine ON may be cancelled before searching. */
+            if(p1560_gnss_on && engine_started){gc_pvt("gnss_stop");gc_poll(5);}
+			while (chip_current())            /* stay in error until the receiver is let go */
 				if (gc_poll(0.5) != 0) usleep(500000);
 		}
 		gc_close();
-		set_step("off", NULL);
+		if(!p1560_gnss_on || gen==atomic_load(&sess_gen))set_step("off", NULL);
 		session_close(gen, "the receiver was let go");
 		dispatch_async(q, ^{ if (!running) set_state(@"off", nil); });
 	}
@@ -1275,6 +1347,7 @@ receiver_on(void)
         struct segment seg[8];p1559_fw_checks++;
         int segments=esw_segments(fw_dir,seg,8);
         if(segments<=0){
+            if(p1560_gnss_on){session_close(0,"new unavailable session");atomic_fetch_add(&sess_gen,1);}
             p1559_unavailable=true;p1559_missing++;p1559_sessions_avoided++;
             set_step("ESW files","no gnss-esw-N-ADDR.bin in the firmware directory");
             set_state(@"error",[NSString stringWithFormat:@"no ESW (gnss-esw-N-ADDR.bin) in %s",fw_dir]);
@@ -1422,7 +1495,8 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c60=1",5)){p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
         if(!strncmp(p,"c58=1",5))p1558_status_on=true;
     }
@@ -1537,6 +1611,8 @@ status_start(void)
 		if (running && !p1559_unavailable && ++n % 10 == 0) session_stats();
 		static unsigned ticks;++ticks;
         if(ticks%60==0)say("p1535-status: writes=%lu skipped=%lu idle=%u heartbeat=%u\n",p1535_status_writes,p1535_status_skips,(unsigned)idle,idle?10u:1u);
+        p1560_log_tick(now,ticks%30==0);
+        if(p1560_gnss_on && ticks%30==0)say("p1560-gnss-session: cancelled=%u stale_states=%u stale_fixes=%u scope=generation_guard\n",atomic_load(&p1560_cancelled),atomic_load(&p1560_stale_states),atomic_load(&p1560_stale_fixes));
         if(p1559_gnss_on && ticks%30==0)say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=%u scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,(unsigned)p1559_unavailable);
         if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});
@@ -1975,6 +2051,7 @@ main(int argc, char **argv)
 	}
 	(void)meif_pvt_decode;
 	q = dispatch_get_main_queue();
+    p1560_worker_key_ready=pthread_key_create(&p1560_worker_key,NULL)==0;
 	if (nmea_path == NULL) pthread_create(&thread, NULL, chip_thread, NULL);
 	signal(SIGTERM, SIG_IGN);
 	dispatch_source_t term = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, q);

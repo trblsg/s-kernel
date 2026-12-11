@@ -60,7 +60,7 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
-static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on;
+static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on;
 static unsigned p1557_prev_look,p1557_retry_looks;
 static bool p1557_pair_fresh(int pid,uint64_t at,unsigned look,uint32_t numer,uint32_t denom){
     return p1553_prev_unique && p1552_prev_n && p1552_prev_at &&
@@ -72,7 +72,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5)) && (!p[5] || p[5]==' ')){p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
@@ -234,6 +234,7 @@ main(int argc, char **argv)
 	bool p141=p141_read_int("kern.hakios.p127141_revision")==141;
     const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
+    unsigned p1560_fast_left=0;bool p1560_fast_used=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
 		if(audio_enabled)audio_tick();
@@ -333,6 +334,21 @@ main(int argc, char **argv)
 				shown++;
 			}
 			printf("\n");
+            /* One bounded late burst window, never while a backboard pair
+             * is in progress. Actual spans are logged; no extra thread walks. */
+            if(p1560_cpu_on && p1552_looks>=8u && span>0){
+                uint64_t age_s=(at-start)*timebase.numer/timebase.denom/1000000000ull;
+                if(!p1560_fast_used && age_s>=300 && age_s<=480 && (double)all/span>=0.18){
+                    int mc=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(mc>=1000 && mc<67000){p1560_fast_used=true;p1560_fast_left=20;}
+                }
+                if(p1560_fast_left){
+                    int mc=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(mc<1000 || mc>=67000)p1560_fast_left=0;
+                    else printf("p1560-burst: at=%llu span_ticks=%llu total_ticks=%llu left=%u hottest=%d scope=process_cpu_not_wakeups\n",
+                        (unsigned long long)at,(unsigned long long)(at-before),(unsigned long long)all,p1560_fast_left,mc);
+                }
+            }
             bool p1552_sampled=false;
             if(p1552 && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
                p141_read_int("kern.hakios.p1552_profile")==1 && p141_read_int("kern.hakios.hi_display_requested")==1){
@@ -371,6 +387,7 @@ main(int argc, char **argv)
 		/* Only a live, explicitly requested child adds 1s watchdog ticks.
 		 * Keep the ordinary cputop sampling cadence unchanged. */
 		unsigned left=seconds;
+        if(p1560_fast_left){left=1;p1560_fast_left--;}
 		while(audio_enabled && audio_child && left){sleep(1);left--;audio_tick();}
 		if(left)sleep(left);
 	}

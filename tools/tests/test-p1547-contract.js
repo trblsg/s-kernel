@@ -11,4 +11,14 @@ assert(cpp.includes('size==sizeof(r.madvise)')&&cpp.includes('p1547_madvise_unlo
 for(const k of ['p1547_sensor_same','p1547_shub_invalidate(); /* arbitrary RPC/SSP command */','if(c.init_done || r!=SSP_FRAME_OK)p1547_shub_invalidate()','generation==p1547_shub_generation','p1547_shub_stats,CTLTYPE_STRING|CTLFLAG_RD','shub_put32(b + 5, 0)'])assert(s.includes(k),k);
 assert(t.includes('PE_parse_boot_argn("c47"')&&t.includes('old!=efficiency')&&t.includes('p1547_revision,CTLTYPE_INT')&&t.includes('fps=%u notify_fps=%u'));
 assert(r('drivers/map').includes('bsd/dev/hakios.p1547_policy.h'));
+const dict=m.slice(m.indexOf('- (NSMutableDictionary *)userDictionary {'),m.indexOf('- (id<MTLCommandQueue>)commandQueue'));
+assert(m.includes('@property(nonatomic,strong) NSMutableDictionary *s9UserDictionary;'));
+assert(m.includes('s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0'));
+assert(dict.includes('if(!s9P1UserDictionaryOn())')&&dict.includes('[self doesNotRecognizeSelector:_cmd]'));
+assert(dict.includes('@synchronized(self)')&&dict.includes('if(!_s9UserDictionary)')&&dict.includes('_s9UserDictionary=[NSMutableDictionary new]'));
+assert(dict.includes('if(serial<=12)NBSAY(@"p1560-metal-dict:')&&dict.includes('return _s9UserDictionary;'));
+assert(t.includes('if(present60){if(present59 || efficient60!=1)return 0;'));
+const cpu=r('userland/src/cputop.c');
+assert(cpu.includes('p1560_cpu_on && p1552_looks>=8u')&&cpu.includes('age_s>=300 && age_s<=480')&&cpu.includes('p1560_fast_left=20')&&cpu.includes('if(mc<1000 || mc>=67000)p1560_fast_left=0'));
+console.log('PASS P1560 existing dictionary SPI, paired profile and bounded process sampler');
 console.log('PASS P1547 exact native cache ownership, global ticket budget, no-op lock removal, sensor rate and retained wrapped denial');

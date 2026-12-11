@@ -9,6 +9,13 @@ assert(start.indexOf('esw_segments(fw_dir,seg,8)')<start.indexOf('session_open(w
 assert(start.indexOf('p1559_sessions_avoided++;')<start.indexOf('atomic_store(&chip_want, true)'));
 assert(start.includes('p1559_unavailable=true')&&start.includes('set_state(@"error"'));
 assert(stop.includes('p1559_unavailable=false;have_last=false;')&&stop.indexOf('p1559_unavailable=false')<stop.indexOf('file_off()'));
+const bring=g.slice(g.indexOf('chip_bringup(bool *engine_started)'),g.indexOf('chip_checkpoint(void)'));
+assert((bring.match(/chip_cancelled\(\)/g)||[]).length>=10);
+assert(bring.indexOf('*engine_started=true;')<bring.indexOf('post_state(@"engine_on"'));
+assert(bring.includes('if(chip_cancelled())return false;\n\tset_step(what = "gnss_start"'));
+assert(g.includes('if(p1560_gnss_on && engine_started){gc_pvt("gnss_stop");gc_poll(5);}'));
+assert(g.includes('p1560_session_live(true,atomic_load(&chip_want),gen,atomic_load(&sess_gen))'));
+assert(g.includes('parser_gen!=gen')&&g.includes('p1560_log_tick(now,ticks%30==0)'));
 assert(a.includes('#define GPS_STALE_SECONDS 5.0')&&a.includes('isEqualToNumber:@10')&&a.includes('staleSeconds=15.0')&&a.includes('isEqualToNumber:@0'));
 for(const k of ['p1535_sample_seq,p1533_seq,__ATOMIC_RELEASE','now-at<=p1274_ticks_ms(600)','p1535_probe_claimed','p1535_probe_inflight','p1534_io_tid==tid && p1534_io_task==task','p1534_io_op==0','p1534_io_bytes==16384','p1535_same_rate_window'])assert(f.includes(k),k);
 assert(c.includes('p1535_rate_epoch,1,__ATOMIC_SEQ_CST'));
