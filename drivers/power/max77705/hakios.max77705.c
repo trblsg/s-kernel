@@ -470,6 +470,11 @@ usbsw_close(void)
 		delay_for_interval(50, NSEC_PER_MSEC);
 		ctrl1 = usbsw_read();
 		if (ctrl1 == COM_USB) {
+            if(hakios_p1563_requested()){
+                static unsigned reports;
+                if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<16u)
+                    say("p1563-attach-close: at=%llu ctrl1=%02x attempts=%u scope=existing_data_switch_not_cc_attach\n",(unsigned long long)mach_absolute_time(),(unsigned)ctrl1,(unsigned)attempt+1u);
+            }
 			return true;
 		}
 		say("max77705: usb switch: asked to close, CONTROL1 still %#x (try %d)\n", ctrl1, attempt + 1);
@@ -588,6 +593,23 @@ static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint64_t next=(old&mask)==value?old:(((old>>33)+1u)<<33)|value;
     __atomic_store_n(&p1552_cc_word,next,__ATOMIC_RELEASE);
     __atomic_store_n(&p1552_cc_at,valid?mach_absolute_time():0,__ATOMIC_RELEASE);
+    /* Passive raw-state witness, from the existing sole USB observer.
+     * No new I2C, mailbox operation, mask or attach state writes. */
+    static bool profile_known,profile63;
+    static uint64_t last_tuple,last_report;
+    static unsigned rows;
+    if(!profile_known){profile63=hakios_p1563_requested()!=0;profile_known=true;}
+    if(profile63 && watch && rows<24u){
+        uint64_t tuple=(uint64_t)bc|((uint64_t)cc[0]<<8)|((uint64_t)cc[1]<<16)|((uint64_t)cc[2]<<24)|((uint64_t)cc[3]<<32)|((uint64_t)valid<<40);
+        uint64_t now=mach_absolute_time(),span=0;
+        nanoseconds_to_absolutetime(30ull*NSEC_PER_SEC,&span);
+        if(!rows || tuple!=last_tuple || (now>=last_report && now-last_report>=span)){
+            rows++;last_tuple=tuple;last_report=now;
+            say("p1563-attach: at=%llu valid=%u bc=%02x cc=%02x/%02x pd=%02x/%02x ccstat=%u pin=%u rp_code=%u irq_block=%u scope=raw_state_not_permission\n",
+                (unsigned long long)now,(unsigned)valid,bc,cc[0],cc[1],cc[2],cc[3],cc[0]&7u,cc[0]>>6,(cc[0]>>4)&3u,
+                __atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE));
+        }
+    }
 }
 static void p1549_link_observe(bool valid,uint8_t bc){
     uint64_t old=__atomic_load_n(&p1549_link_word,__ATOMIC_RELAXED);

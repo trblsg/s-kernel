@@ -49,6 +49,7 @@ fork_checkout() {
 			node "$HERE/p15371-apfs-roots.mjs" . || return 1
 			node "$HERE/p1545-surface-provenance.mjs" iokit/Kernel/MiniIOSurface.cpp || return 1
 			node "$HERE/p1562-poster-fault.mjs" osfmk/arm64/sleh.c || return 1
+			node "$HERE/p1563-poster-exception.mjs" osfmk/arm64/user_exception_trace.c || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

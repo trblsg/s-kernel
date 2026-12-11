@@ -28,5 +28,7 @@ assert(u.includes('hakios_p1535_probe_end(seq,part,error)')&&u.includes('scope=a
 assert(!f.includes('dvfs_request(')&&!f.includes('set_rate('));
 assert(g.includes('activeNoFixHeartbeatSeconds')&&g.includes('p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same'));
 assert(a.includes('isEqualToNumber:@30')&&a.includes('activeNoFixHeartbeatSeconds'));
+assert(g.includes('(p1562_gnss_on && !p1563_gnss_on)?p1562_no_fix_skip') && g.includes('p1563_cache_reason(forced,idle,type>=2,same,now,p1535_status_at)'));
+console.log('PASS P1563 restores legacy active coalescing and retains idle cadence');
 console.log('PASS P1562 paired cache cadence and freshness');
 console.log('PASS P1535 GNSS idle cache, paired freshness, fixed read-only overlap and unchanged I/O abort');

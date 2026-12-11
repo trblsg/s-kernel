@@ -76,7 +76,7 @@ static bool p1534_retry_ok(unsigned mode,unsigned state){
  * At most two re-admissions in original window, no new pulse budget. */
 static bool p1554_retry_demand(unsigned mode,unsigned state){
     return hakios_p1554_requested() && p1545_floor_profile && p1537_is_active() &&
-        mode==1 && state==5 && p1533_mode==1 && p1533_reason==32u &&
+        mode==1 && state==5 && p1533_mode==1 && (p1533_reason==32u || (hakios_p1563_requested() && p1533_reason==4u)) &&
         p1554_demand_retries<2u && p1534_attempts[1]<p1537_attempt_limit(1) &&
         p1533_begin && p1533_stock_mhz && p1533_restore_mhz &&
         p1533_restore_khz==1053000u && p1273_rate_matches(p1533_restore_mhz,1053000u) &&
@@ -297,6 +297,7 @@ static int p1533_request(int v,bool automatic){
         }
         p1554_demand_retries++;
         say("p1554-floor: previous_seq=%u demand_retry=%u stock_mhz=%u scope=bounded_clean_restore\n",p1533_seq,p1554_demand_retries,mhz);
+        if(p1533_reason==4u)say("p1563-floor-retry: seq=%u reason=4 stock_mhz=%u scope=existing_budget_clean_restore\n",p1533_seq,mhz);
     }
     p1536_long=!worker && v==1 && p1536_qualified && !adaptive;
     p1533_mode=(unsigned)v;p1533_seq++;p1533_used|=1u<<v;p1534_attempts[v]++;

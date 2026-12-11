@@ -14,4 +14,14 @@ static inline unsigned p1562_fresh_seconds(bool idle,bool nofix,bool noerror,uns
     if(!idle && active_hb==4)return 7;
     return 5;
 }
+/* Same predicate as P1558, explicit reason for each denied skip. */
+static inline unsigned p1563_cache_reason(bool forced,bool idle,bool fix,bool same,double now,double last){
+    if(forced)return 1;
+    if(idle)return 2;
+    if(fix)return 3;
+    if(!same)return 4;
+    if(!(last>0) || !(now>=last))return 5;
+    if(!(now-last<3.0))return 6;
+    return 0;
+}
 #endif

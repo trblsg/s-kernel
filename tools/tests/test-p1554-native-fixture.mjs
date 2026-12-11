@@ -15,7 +15,7 @@ const code=`#include <cassert>
 #include <cstring>
 #include <cstdio>
 ${slice(x,'struct p1554_caller_msg {','static p1545_surface_row *p1545_surface_find')}
-static unsigned p1554_surface_enabled=1,p1555_surface_enabled=0,p1556_surface_enabled=0,p1557_surface_enabled=0,p1558_surface_enabled=0,p1559_surface_enabled=0,p1560_surface_enabled=0,p1561_surface_enabled=0,p1562_surface_enabled=0;
+static unsigned p1554_surface_enabled=1,p1555_surface_enabled=0,p1556_surface_enabled=0,p1557_surface_enabled=0,p1558_surface_enabled=0,p1559_surface_enabled=0,p1560_surface_enabled=0,p1561_surface_enabled=0,p1562_surface_enabled=0,p1563_surface_enabled=0;
 static int lock_token=0;static int *gSurfaceLock=&lock_token;
 static void IOLockLock(int *){} static void IOLockUnlock(int *){}
 static uint64_t owner_task=81;static uint32_t owner_pid=18;
@@ -28,7 +28,7 @@ static uint64_t p1533_begin=100,p1534_restore_at=200;
 static unsigned p1533_stock_mhz=1050,p1533_restore_mhz=1048,p1533_restore_khz=1053000;
 static unsigned p1533_cancel,p1533_io_abort,p1533_overlap,p1533_transition,p1533_dvfs_error,p1533_ufs_refs,p1534_io_errors,p1534_io_error;
 static struct {unsigned cur;} clusters[2]={{1053000},{0}};
-static bool hakios_p1554_requested(){return enabled;} static bool p1537_is_active(){return active;}
+static bool hakios_p1554_requested(){return enabled;} static bool hakios_p1563_requested(){return false;} static bool p1537_is_active(){return active;}
 static unsigned p1537_attempt_limit(unsigned){return 8;}
 static bool p1273_rate_matches(unsigned m,unsigned khz){return m>=1040 && m<=1060 && khz==1053000;}
 static bool hakios_p124_ufs_safe(){return ufs_safe;}

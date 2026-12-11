@@ -25,6 +25,8 @@ static bool retry,demand_profile,storage_ok=true;
 static unsigned p1533_mode,p1554_demand_retries,p1533_overlap,p1533_ufs_refs;
 static struct {unsigned cur;} clusters[1];
 static bool hakios_p1554_requested(void){return demand_profile;}
+static bool profile63;
+static bool hakios_p1563_requested(void){return profile63;}
 static bool p1537_is_active(void){return p1537_active!=0;}
 static bool hakios_p124_ufs_safe(void){return storage_ok;}
 static int p1277_auto_lock;
@@ -48,7 +50,7 @@ static void reset(void){
     p1541_auto=p1537_active=1;p1541_auto_stop=p1541_auto_quiet=p1541_auto_seen=p1541_abort_count=0;
     memset(&p1541_abort,0,sizeof(p1541_abort));p1541_auto_next=1000;p1537_until=181000;p1537_ack_ticks=0;
     p1533_phase=p1533_cancel=p1533_io_abort=p1534_io_ready=p1533_seq=p1533_reason=p1534_attempts[1]=0;
-    demand_profile=false;storage_ok=true;p1533_mode=1;p1554_demand_retries=p1533_overlap=p1533_ufs_refs=0;
+    demand_profile=false;profile63=false;storage_ok=true;p1533_mode=1;p1554_demand_retries=p1533_overlap=p1533_ufs_refs=0;
     clusters[0].cur=1053000;p1533_begin=1;
     guard=thermal=requests=0;display=1;retry=false;noentry=false;p1545_floor_profile=p1545_noentries=0;p1277_auto_lock=0;
     p1543_floor_extended=0;p1542_auto_close=p1542_auto_waits=p1542_auto_wait_mask=0;p1542_auto_last_wait=0;
@@ -93,6 +95,16 @@ int main(void){
     p1541_auto_tick(17999);assert(requests==1);p1541_auto_tick(18000);assert(requests==2&&p1554_demand_retries==2);
     p1533_phase=5;p1533_reason=32;p1541_auto_tick(19000);assert(!p1541_auto&&p1542_auto_close==6&&requests==2);
     reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;p1533_overlap=1;
+    p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
+    reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=4;
+    p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
+    reset();demand_profile=profile63=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=4;
+    guard=4;p1541_auto_tick(1000);assert(p1541_auto&&!requests);
+    guard=0;p1541_auto_tick(1001);assert(requests==1&&p1554_demand_retries==1);
+    p1533_phase=5;p1533_reason=4;p1541_auto_tick(10000);assert(requests==1&&p1541_auto);
+    p1541_auto_tick(17999);assert(requests==1);p1541_auto_tick(18000);assert(requests==2&&p1554_demand_retries==2);
+    p1533_phase=5;p1533_reason=4;p1541_auto_tick(19000);assert(!p1541_auto&&requests==2);
+    reset();demand_profile=profile63=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=4;p1533_overlap=1;
     p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();p1533_phase=6;p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();p1541_auto_tick(164000);assert(!p1541_auto&&!requests);
