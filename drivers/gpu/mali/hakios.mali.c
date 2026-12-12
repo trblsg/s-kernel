@@ -2536,7 +2536,7 @@ static struct {
 static uint32_t mali_trace;
 static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
-static unsigned p1566_wait_on;
+static unsigned p1566_wait_on,p1568_wait_on;
 static uint64_t p1567_bo_kind[3],p1567_bo_immediate[3],p1567_bo_changed,p1567_bo_uncertain;
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same){
@@ -2556,6 +2556,32 @@ static int p1567_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1567_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1567_wait_stats,"A","WAIT_BO kind and completion evidence");
 static uint64_t p1566_wait_all,p1566_wait_immediate,p1566_wait_slept,p1566_wait_failed,p1566_waitbo,p1566_waitbo_zero,p1566_waitbo_failed,p1566_waitbo_flush;
+static uint64_t p1568_fast[4];
+bool hakios_p1568_private_ready(uint64_t seq);
+/* Caller owns the BO table lock. Never block acquiring the queue lock
+ * in this nested path. Same completion sequence as ordinary wait;
+ * no new cache/fence contract, no userspace completion page. */
+bool hakios_p1568_private_ready(uint64_t seq){
+    if(!seq || !__atomic_load_n(&p1568_wait_on,__ATOMIC_RELAXED))return false;
+    if(!lck_mtx_try_lock(&mali_queue_lock)){
+        __atomic_fetch_add(&p1568_fast[1],1u,__ATOMIC_RELAXED);return false;
+    }
+    unsigned why=__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE)?3u:(mali_done_seq>=seq?0u:2u);
+    lck_mtx_unlock(&mali_queue_lock);
+    __atomic_fetch_add(&p1568_fast[why],1u,__ATOMIC_RELAXED);
+    if(why)return false;
+    __atomic_fetch_add(&p1566_wait_all,1u,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1566_wait_immediate,1u,__ATOMIC_RELAXED);
+    return true;
+}
+static int p1568_fast_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[192];snprintf(out,sizeof(out),"version=1 hit=%llu busy=%llu pending=%llu uncertain=%llu scope=private_kernel_lock_fast_not_syscall_skip",
+        (unsigned long long)__atomic_load_n(&p1568_fast[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1568_fast[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1568_fast[2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1568_fast[3],__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1568_fast_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1568_fast_stats,"A","Private BO lock fast path");
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed){
     if(!__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED))return;
@@ -4481,6 +4507,7 @@ hakios_mali_init(void)
 	(void)PE_parse_boot_argn("mali_acpm", &mali_acpm, sizeof(mali_acpm));
 	(void)PE_parse_boot_argn("mali_gov", &mali_gov, sizeof(mali_gov));
     __atomic_store_n(&p1566_wait_on,hakios_p1566_requested()!=0,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1568_wait_on,hakios_p1568_requested()!=0,__ATOMIC_RELAXED);
 	(void)PE_parse_boot_argn("p122", &p122_enabled, sizeof(p122_enabled));
 	if(p122_enabled!=1)p122_enabled=0;
 	/* p12_gpu_boot_auto=1: Arm the existing guarded P9 automatic G3D screen-OFF gate after GPU initialization. */

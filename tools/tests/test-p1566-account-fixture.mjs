@@ -88,6 +88,23 @@ int main(void){
  hakios_p1566_placement_shadow(0x01,0,37);
  assert(hakios_p1566_shadow_count(1,false)==2&&hakios_p1566_shadow_count(1,true)==1);
  assert(hakios_p1567_shadow_info(true)==7 && hakios_p1567_shadow_info(false)==(0xf0ull|(1ull<<32)));
+ uint64_t busy=0,span=0,skew=0;
+ assert(p1568_window(0,0,100,101,0,0,&busy,&span,&skew)==1);
+ assert(p1568_window(100,101,200,201,99,98,&busy,&span,&skew)==2);
+ assert(p1568_window(100,101,200,201,99,201,&busy,&span,&skew)==3);
+ assert(p1568_window(100,120,200,220,99,150,&busy,&span,&skew)==4);
+ assert(!p1568_window(100,101,200,201,99,199,&busy,&span,&skew));
+ assert(busy==1&&span==99&&skew==2&&p1568_upper_pct(busy,span)==2);
+ assert(!p1568_window(100,101,200,201,99,179,&busy,&span,&skew));
+ assert(busy==21&&span==99&&skew==2);
+ assert(p1568_fg(busy,span,skew,10,28,&fg)&&fg==6);
+ assert(!p1568_fg(busy,span,skew,10,34,&fg));
+ assert(!p1568_fg(busy,span,skew,10,9,&fg));
+ assert(p1568_upper_pct(100,99)==100);
+ assert(hakios_p1568_shadow_reason(5)==4);
+ assert(hakios_p1568_shadow_reason(4)==2);
+ assert(hakios_p1568_shadow_reason(2)==1);
+ puts("PASS P1568 bracketed idle/foreground bounds and shadow refusal reasons");
  puts("PASS P1567 actual accounting, local rebase, remote generation, clock recovery and shadow");
  return 0;
 }

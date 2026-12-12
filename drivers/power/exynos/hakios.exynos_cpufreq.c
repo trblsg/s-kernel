@@ -888,7 +888,9 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, gov_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     policy_sysctl, "I", "the governor's policy: 1 as first, 3 scion, 2 scion without parking, 4 that with frame pacing (gov_policy=)");
 
 static uint64_t idle_before[MAX_CPUS];
-static bool p1566_on,p1566_prev_valid[MAX_CPUS];
+static bool p1566_on,p1568_on,p1566_prev_valid[MAX_CPUS];
+static uint64_t p1568_begin[MAX_CPUS],p1568_end[MAX_CPUS];
+static uint64_t p1568_span_reason[5],p1568_span_recovered;
 static uint64_t p1566_prev_low[MAX_CPUS],p1567_prev_epoch[MAX_CPUS];
 static unsigned p1567_raw_good[2],p1567_reason[8],p1567_reason_seen[8];
 static void p1567_note_reason(unsigned cpu,unsigned reason){
@@ -918,6 +920,18 @@ static int p1566_bg_stats(__unused struct sysctl_oid *o,__unused void *a,__unuse
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1566_bg_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1566_bg_stats,"A","Read-only background accounting and governor decisions");
+extern uint64_t hakios_p1568_shadow_reason(unsigned which);
+static int p1568_span_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[384];snprintf(out,sizeof(out),"version=1 span=%llu/%llu/%llu/%llu/%llu recovered=%llu shadow_reasons=%llu/%llu/%llu/%llu/%llu/%llu scope=bracketed_fg_not_raw_governor",
+        (unsigned long long)__atomic_load_n(&p1568_span_reason[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1568_span_reason[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1568_span_reason[2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1568_span_reason[3],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1568_span_reason[4],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1568_span_recovered,__ATOMIC_RELAXED),
+        (unsigned long long)hakios_p1568_shadow_reason(0),(unsigned long long)hakios_p1568_shadow_reason(1),(unsigned long long)hakios_p1568_shadow_reason(2),
+        (unsigned long long)hakios_p1568_shadow_reason(3),(unsigned long long)hakios_p1568_shadow_reason(4),(unsigned long long)hakios_p1568_shadow_reason(5));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1568_span_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1568_span_stats,"A","CPU measurement brackets and placement reasons");
 static int p1567_account_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned r[8],seen[8];for(unsigned j=0;j<8;j++){r[j]=__atomic_load_n(&p1567_reason[j],__ATOMIC_RELAXED);seen[j]=__atomic_load_n(&p1567_reason_seen[j],__ATOMIC_RELAXED);}
@@ -1872,15 +1886,16 @@ measure(uint64_t span)
 		 * running. Keep its last idle count, so the window it comes back in does not look busy either.
 		 */
 		if (i < 32 && (hakios_cpu_exit_mask & (1u << i)) != 0) {
-            p1566_prev_valid[i]=false;
+            p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,13u);
 			if (ml_cpu_idle_time((int)i, &idle)) {
 				idle_before[i] = idle;
 			}
 			continue;
 		}
+        uint64_t begin68=p1568_on?mach_absolute_time():0,oldidle68=idle_before[i];
 		if (!ml_cpu_idle_time((int)i, &idle)) {
-            p1566_prev_valid[i]=false;
+            p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,14u);
 			continue;
 		}
@@ -1892,7 +1907,7 @@ measure(uint64_t span)
 		}
 		c = aff == clusters[1].affinity ? &clusters[1] : (aff == clusters[0].affinity ? &clusters[0] : NULL);
 		if (c == NULL || !ever_idle[i]) {
-            p1566_prev_valid[i]=false;
+            p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,15u);
 			continue;
 		}
@@ -1902,14 +1917,24 @@ measure(uint64_t span)
             uint64_t low=0,epoch=0;
             unsigned reason=topology->cpus[i].cpu_id==i?hakios_p1567_account_read(i,&low,&epoch):7u;
             bool ok=reason==0;
+            uint64_t span68=span,busy68=busy,skew68=0;
+            if(p1568_on){
+                uint64_t end68=mach_absolute_time();
+                unsigned sr=p1568_window(p1568_begin[i],p1568_end[i],begin68,end68,oldidle68,idle,&busy68,&span68,&skew68);
+                __atomic_fetch_add(&p1568_span_reason[sr],1u,__ATOMIC_RELAXED);
+                if(!sr && !idle_ok)__atomic_fetch_add(&p1568_span_recovered,1u,__ATOMIC_RELAXED);
+                idle_ok=sr==0;
+                p1568_begin[i]=begin68;p1568_end[i]=end68;
+                total=idle_ok?MAX(total,p1568_upper_pct(busy68,span68)):100u;
+            }
             if(ok){
                 if(!idle_ok)reason=8;
                 else if(!p1566_prev_valid[i])reason=9;
                 else if(epoch!=p1567_prev_epoch[i])reason=10;
-                else if(!p1566_fg_pct(span,busy,p1566_prev_low[i],low,&fg))reason=11;
+                else if(p1568_on?!p1568_fg(busy68,span68,skew68,p1566_prev_low[i],low,&fg):!p1566_fg_pct(span,busy,p1566_prev_low[i],low,&fg))reason=11;
             }
             bool valid=reason==0;
-            p1566_prev_valid[i]=ok && idle_ok;
+            p1566_prev_valid[i]=ok && (p1568_on || idle_ok);
             p1566_prev_low[i]=low;p1567_prev_epoch[i]=epoch;
             if(idle_ok && topology->cpus[i].cpu_id==i)p1567_raw_good[ci]++;
             if(valid)p1566_good[ci]++;
@@ -2787,6 +2812,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 	log_every = second * log_seconds;
 	p1277_psci_query_once(); /* optional read-only capability SMC, no suspend */
     p1566_on=hakios_p1566_requested()!=0;
+    p1568_on=hakios_p1568_requested()!=0;
     uint32_t p1566_bigmask=0;
     if(p1566_on){
         const ml_topology_info_t *top=ml_get_topology_info();

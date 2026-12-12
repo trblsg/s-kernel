@@ -85,6 +85,51 @@ int main(void){
     assert(p.action==P1549_WDT && p1549_write_allowed(&i,&p));
     i.dtls01=0x3b;assert(p1549_step(&s,&i,true,0xb1,8,1,true).action==0 && s.terminal);
     i.dtls01=0x33;assert(p1549_step(&s,&i,true,0xb1,0,1,true).action==0 && s.terminal);
+    /* Replay exact P1567 inherited 900/900, dry contradictory sink.
+     * c68 changes only downward protection, never establishes a WDT lease. */
+    i=live();i.dtls01=0x33;i.c02=0x52;i.c09=0x23;i.soc=10000;
+    s=(struct p1549_state){.integrated=true,.protect68=true};
+    p=p1549_step(&s,&i,true,0x71,8,1,true);
+    assert(p.action==P1549_INPUT_DOWN && p.want==0x12 && p.guard&P1549_BAD_CC && p1549_write_allowed(&i,&p));
+    i.c09=p.want;i.seconds+=5;
+    p=p1549_step(&s,&i,true,0x71,8,1,true);
+    assert(p.action==P1549_CHARGE_DOWN && p.want==0x49 && p1549_write_allowed(&i,&p));
+    i.c02=p.want;i.seconds+=5;
+    p=p1549_step(&s,&i,true,0x71,8,1,true);
+    assert(!p.action && !s.legacy_wdt_epoch && !p.bc_candidate_ma);
+    assert(!p1549_step(&s,&i,true,0xb1,8,1,true).action);
+    assert(!p1549_step(&s,&i,true,0x91,8,1,true).action);
+    assert(p1568_wdt_pd_block(true,0,8,0x19));
+    assert(p1568_wdt_pd_block(true,0x71,0,0x16));
+    assert(p1568_wdt_pd_block(false,0x71,0,0));
+    assert(!p1568_wdt_pd_block(true,0,8,0));
+    s.wdt_block68=true;assert(!p1549_step(&s,&i,true,0,8,1,true).action);
+    s.wdt_block68=false;
+    /* If coherent sink returns before expiry, original WDT policy applies. */
+    assert(p1549_step(&s,&i,true,0x71,0,1,true).action==P1549_WDT);
+    i.c02=0x52;i.c09=0x23;
+    for(unsigned fault=0;fault<11;fault++){
+        struct p142_charge_in j=i;struct p1549_state t={.integrated=true,.protect68=true};
+        bool cv=true;uint8_t c0=0x71,c1=8;uint64_t ep=1;
+        switch(fault){
+        case 0: t.protect68=false;break;
+        case 1: t.terminal=true;break;
+        case 2: t.io_fault=true;break;
+        case 3: cv=false;break;
+        case 4: c1=0x0a;break;
+        case 5: j.dtls00=0x40;break;
+        case 6: j.temp_valid=false;break;
+        case 7: j.uv=4360000;break;
+        case 8: ep=0;break;
+        case 9: c0=0x72;break;
+        case 10: j.dtls01=0x3b;break;
+        }
+        assert(p1549_step(&t,&j,cv,c0,c1,ep,true).action==0);
+    }
+    s=(struct p1549_state){.protect68=true};i.temp=4100;
+    p=p1549_step(&s,&i,true,0x71,8,1,true);
+    assert(p.action==P1549_CHARGE_OFF && p.want==0x14 && p1549_write_allowed(&i,&p));
+    puts("PASS P1568 lower-only inherited protection, independent gate, no WDT grant, faults rejected");
     puts("PASS P1549 independent CDP preview, no-raise gate, fault/session and one-way protective transactions");
     return 0;
 }

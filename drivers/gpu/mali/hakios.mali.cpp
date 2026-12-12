@@ -77,6 +77,7 @@ bool hakios_mali_wait(uint64_t seq, uint64_t timeout_ns);
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
 bool hakios_p1567_wait(uint64_t seq,uint64_t timeout_ns,unsigned *outcome);
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
+bool hakios_p1568_private_ready(uint64_t seq);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 void HakiosMaliReap(void);
@@ -253,7 +254,7 @@ struct mali_buffer {
 	uint64_t last_seq;                      /* the last job given it (kPanfrostSubmit's bo_handles) */
     uint64_t generation;
 	bool user;                              /* pages of the client's, wired while the buffer is there (userBuffer) */
-    bool closing;
+    bool closing,p1568_private_wc;
     struct mali_buffer *deferred_next;
     OSObject *deferred_owner;
 };
@@ -697,6 +698,7 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 		return kIOReturnNoMemory;
 	}
 	b->memory = memory;
+    b->p1568_private_wc=true; // exact createBO allocation, never imported pages
 	request->offset = b->address;
 	hakios_mali_tag(b->address, 1, 0, 0, 0, 0, 0);
 	return kIOReturnSuccess;
@@ -1264,22 +1266,24 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 	if (selector == kHakiosMaliWait || selector == kPanfrostWaitBO) {
 		uint64_t seq = r.waitseq.seq;
 		int64_t timeout = r.waitseq.timeout_ns;
-        unsigned kind=0,outcome=0;uint64_t generation=0;bool same=false;
+        unsigned kind=0,outcome=0;uint64_t generation=0;bool same=false,fast68=false;
 
 		if (selector == kPanfrostWaitBO) {
 			IOLockLock(gMaliLock);
 			b = buffer(r.wait.handle);
 			seq = b != NULL ? b->last_seq : 0;
-            if(b){kind=b->surface?2u:(b->user?1u:0u);generation=b->generation;}
+            if(b){kind=b->surface?2u:(b->user?1u:0u);generation=b->generation;
+                if(kind==0 && b->p1568_private_wc && generation && !b->closing && !fClosing && seq && hakios_p1568_private_ready(seq)){fast68=true;same=true;outcome=5u;}
+            }
 			IOLockUnlock(gMaliLock);
 			timeout = r.wait.timeout_ns;
 			if (b == NULL) {
 				return kIOReturnNotFound;
 			}
 		}
-		ret = seq == 0 || hakios_p1567_wait(seq, timeout > 0 ? (uint64_t) timeout : 0,selector==kPanfrostWaitBO?&outcome:NULL) ? kIOReturnSuccess : kIOReturnTimeout;
+		ret = fast68 || seq == 0 || hakios_p1567_wait(seq, timeout > 0 ? (uint64_t) timeout : 0,selector==kPanfrostWaitBO?&outcome:NULL) ? kIOReturnSuccess : kIOReturnTimeout;
         bool flushed=false;
-		if (selector == kPanfrostWaitBO && ret == kIOReturnSuccess && seq != 0) {
+		if (!fast68 && selector == kPanfrostWaitBO && ret == kIOReturnSuccess && seq != 0) {
 			/* the program is about to read what the GPU wrote: a surface's lines invalidated (flushSurface) */
 			IOLockLock(gMaliLock);
 			b = buffer(r.wait.handle);

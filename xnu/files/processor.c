@@ -439,7 +439,10 @@ processor_state_update_running_cluster_shared_rsrc(processor_t processor, thread
  * Reader never waits for a scheduler writer. */
 static unsigned p1566_account_on;
 static uint64_t p1566_shadow_mask;
-static uint64_t p1566_shadow_seen[2],p1566_shadow_diff[2],p1567_shadow_calls;
+static uint64_t p1566_shadow_seen[2],p1566_shadow_diff[2],p1567_shadow_calls,p1568_shadow_reasons[6];
+uint64_t hakios_p1568_shadow_reason(unsigned which);
+uint64_t hakios_p1568_shadow_reason(unsigned which){return which<6?__atomic_load_n(&p1568_shadow_reasons[which],__ATOMIC_RELAXED):0;}
+static void p1568_shadow_reason(unsigned which){__atomic_fetch_add(&p1568_shadow_reasons[which],1u,__ATOMIC_RELAXED);}
 uint64_t hakios_p1567_shadow_info(bool calls);
 uint64_t hakios_p1567_shadow_info(bool calls){return __atomic_load_n(calls?&p1567_shadow_calls:&p1566_shadow_mask,__ATOMIC_RELAXED);}
 void hakios_p1566_shadow_config(uint32_t bigmask,bool boosted);
@@ -455,16 +458,17 @@ uint64_t hakios_p1566_shadow_count(unsigned which,bool diff){
 void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri){
     if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED))return;
     __atomic_fetch_add(&p1567_shadow_calls,1u,__ATOMIC_RELAXED);
-    if(selected>=32 || !(idle&(1ull<<selected)))return;
+    if(selected>=32 || !(idle&(1ull<<selected))){p1568_shadow_reason(0);return;}
     uint64_t config=__atomic_load_n(&p1566_shadow_mask,__ATOMIC_ACQUIRE);
     uint32_t big=(uint32_t)config;
-    if(!big)return;
+    if(!big){p1568_shadow_reason(1);return;}
     unsigned which;
     uint32_t wanted;
     if(pri>IDLEPRI && pri<=MAXPRI_THROTTLE){which=0;wanted=(uint32_t)idle&~big;}
     else if(pri>=BASEPRI_USER_INITIATED && (config>>32)){which=1;wanted=(uint32_t)idle&big;}
-    else return;
-    if(!wanted)return;
+    else {p1568_shadow_reason(pri>=BASEPRI_USER_INITIATED?2u:3u);return;}
+    if(!wanted){p1568_shadow_reason(4);return;}
+    p1568_shadow_reason(5);
     __atomic_fetch_add(&p1566_shadow_seen[which],1,__ATOMIC_RELAXED);
     if(!(wanted&(1u<<selected)))__atomic_fetch_add(&p1566_shadow_diff[which],1,__ATOMIC_RELAXED);
 }

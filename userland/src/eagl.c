@@ -6397,11 +6397,11 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1567_mirror_on=s9_has_boot_flag(arguments,"c67=1");
-        p1565_mirror_on=(s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
-        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
-        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
-        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
+        p1567_mirror_on=(s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"));
+        p1565_mirror_on=(s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));
+        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));
+        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));
         p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;

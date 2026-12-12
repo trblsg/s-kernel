@@ -586,7 +586,18 @@ static uint64_t p1565_cc_first,p1565_cc_last,p1565_boot_switch;
 static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
-    bool valid=watch && bc_ok && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+    static bool profile68_known,profile68;
+    static uint64_t last68;
+    if(!profile68_known){profile68=hakios_p1568_requested()!=0;profile68_known=true;}
+    uint64_t now68=mach_absolute_time(),interval68=0;
+    nanoseconds_to_absolutetime(10ull*NSEC_PER_SEC,&interval68);
+    bool passive=profile68 && !watch && bc_ok && (bc&128u) &&
+        (!last68 || (now68>=last68 && now68-last68>=interval68));
+    if(passive)last68=now68;
+    bool raw=(watch || passive) && bc_ok && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+    if(passive)say("p1568-cc-passive: at=%llu valid=%u bc=%02x cc=%02x/%02x pd=%02x/%02x irq_block=%u scope=independent_raw_not_generation\n",
+        (unsigned long long)now68,raw,bc,cc[0],cc[1],cc[2],cc[3],__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE));
+    bool valid=watch && raw;
     /* Nonzero PD message invalidates an elevated c53 candidate even
      * when the original CC and role tuple stays unchanged. */
     if(lifecycle && cc[2]!=0)valid=false;
@@ -1682,6 +1693,15 @@ battery_thread(void *arg, __unused wait_result_t result)
 		say_state("now", &b);
 	}
 	p142_charger_shadow(&b,initial_ok);
+    if(hakios_p1568_requested() && board==&battery_boards[0] && pmic_rev_ok && rev==3){
+        /* Before the existing CONTROL1 write and USB worker: read only,
+         * do not consume UIC/CC/PD interrupt latches. */
+        uint8_t cc[4]={0},c00=0,c02=0,c09=0;
+        bool cv=locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+        bool pv=read8(CHARGER,CHG_CNFG_00,&c00)==0 && read8(CHARGER,0xb9,&c02)==0 && read8(CHARGER,0xc0,&c09)==0;
+        say("p1568-handoff: at=%llu cv=%u pv=%u cc=%02x/%02x pd=%02x/%02x cnfg=%02x/%02x/%02x scope=before_existing_switch_not_bootloader\n",
+            (unsigned long long)mach_absolute_time(),cv,pv,cc[0],cc[1],cc[2],cc[3],c00,c02,c09);
+    }
 	(void)PE_parse_boot_argn("max77705_diag", &chg_diag, sizeof(chg_diag));
 	if (chg_diag) {
 		chg_diag_say("now");
@@ -1734,6 +1754,7 @@ battery_thread(void *arg, __unused wait_result_t result)
             if(pmic_rev_ok && rev==3){
                 if(hakios_p1549_requested()){
                     p1549_st.integrated=hakios_p1550_requested()!=0;
+                    p1549_st.protect68=hakios_p1568_requested()!=0;
                     __atomic_store_n(&p1549_enabled,1,__ATOMIC_RELEASE);
                     say("p1549-charger: enabled pmic_rev=3 no_raise=1 no_enable=1 no_rearm=1 scope=legacy_manager_only\n");
                     if(hakios_p1551_requested())say("p1551-input: enabled qualified CDP lease, separate accounting\n");

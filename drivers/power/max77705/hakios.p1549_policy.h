@@ -10,7 +10,7 @@ enum {P1549_BAD_READ=1u,P1549_BAD_SOURCE=2u,P1549_BAD_MODE=4u,P1549_BAD_CC=8u,
       P1549_HW_FAULT=16u,P1549_TEMP=32u,P1549_FULL=64u,P1549_TIMER=128u,
       P1549_LATCH=256u,P1549_OWN_OFF=512u,P1549_NO_RAISE=1024u,P1549_OBSERVER=2048u};
 struct p1549_state {
-    bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached,integrated;
+    bool hot,cold,reduced,full,expired,terminal,io_fault,owned_off,attached,integrated,protect68,wdt_block68;
     unsigned absent,session,stable,last_key;
     uint64_t last_seconds,charging_s,last_epoch,off_epoch,session_start,legacy_wdt_epoch,input_epoch;
     uint8_t input_cc0,input_cc1,input_bc,input_path;
@@ -98,6 +98,24 @@ static inline bool p1551_lease_matches(const struct p1549_state *s,const struct 
         (s->input_path?(s->input_bc==i->bc && s->input_path==p1552_source_path(i,cv,c0,c1) &&
          !p1552_source_guard(i,cv,c0,c1,epoch)):!p1551_source_guard(i,cv,c0,c1,epoch));
 }
+/* P1568: protection is not a CC grant. Accept only an independently
+ * healthy wired 5V CDP path and a valid dry contradictory status.
+ * No role/PD/IRQ writes, no watchdog permission, no new mode enable.
+ * Caller repeats the exact snapshot and the entire plan before writing. */
+/* Vendor PDMSG16/19 = received/sent hard reset. A fresh read failure
+ * or a nonzero PD message with unresolved CC never grants a WDT pulse. */
+static inline bool p1568_wdt_pd_block(bool valid,uint8_t c0,uint8_t c1,uint8_t pd){
+    return !valid || pd==0x16u || pd==0x19u || (pd && !p1548_rp_ma(c0,c1));
+}
+static inline bool p1568_protect_ok(const struct p1549_state *s,const struct p142_charge_in *i,bool cv,uint8_t c0,uint8_t c1,uint64_t epoch){
+    unsigned pin=c0>>6,rp=(c0>>4)&3u;
+    bool dry=cv && c1==8u && (c0==0u || ((c0&15u)==1u && (pin==1u || pin==2u) && rp));
+    return s->protect68 && !s->terminal && !s->io_fault && epoch && dry && i->host &&
+        i->bc==0x82 && p1549_base(i) && p1548_physical_input(i) &&
+        (i->st1&7u)==7u && !(i->ok&0x20u) && !(i->dtls00&0x18u) &&
+        (i->dtls01&15u)<=4u && i->temp_valid && i->temp>=0 && i->temp<4500 &&
+        i->uv>=3000000 && i->uv<=4350000 && p142_float_mv(i->c04)<=4350u;
+}
 static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p142_charge_in *i,
         bool cc_valid,uint8_t cc0,uint8_t cc1,uint64_t epoch,bool due_wdt){
     struct p1549_plan p={.guard=P1549_NO_RAISE,.source=p142_source_of(i->bc)};
@@ -118,8 +136,8 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
             /* Terminal/ambiguous I/O faults remain latched for this boot.
              * Clear only the nonterminal session after physical absence. */
             bool terminal=s->terminal,io_fault=s->io_fault,integrated=s->integrated;
-            unsigned session=s->session;
-            *s=(struct p1549_state){.terminal=terminal,.io_fault=io_fault,.absent=2,.session=session,.integrated=integrated};
+            unsigned session=s->session;bool protect68=s->protect68;
+            *s=(struct p1549_state){.terminal=terminal,.io_fault=io_fault,.absent=2,.session=session,.integrated=integrated,.protect68=protect68};
         }
         s->stable=0;s->last_seconds=0;p.guard|=P1549_BAD_SOURCE;return p;
     }
@@ -157,7 +175,7 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
         !s->expired && !s->hot && !s->cold && !p1548_wdt_guard(i,cc_valid,0,8,s->terminal || s->io_fault);
     if(!base)p.guard|=P1549_BAD_SOURCE;
     if(mode!=4u && mode!=5u)p.guard|=P1549_BAD_MODE;
-    if(!safe_cc)p.guard|=P1549_BAD_CC;
+    if(!safe_cc || s->wdt_block68)p.guard|=P1549_BAD_CC;
     if(s->terminal)p.guard|=P1549_HW_FAULT;
     if(s->io_fault)p.guard|=P1549_LATCH;
     if(s->owned_off)p.guard|=P1549_OWN_OFF;
@@ -174,7 +192,20 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     p.source_stable=s->stable;p.bc_candidate_ma=s->stable>=3u?900u:0u;
     if(!base || s->io_fault)return p;
     if(!safe_cc){
-        if(retained_cc && due_wdt){
+        if(p1568_protect_ok(s,i,cc_valid,cc0,cc1,epoch)){
+            /* A conservative DOWN action is independent of the unqualified
+             * current source. Do not grant a new maintenance lease. */
+            if(mode==5u && (s->hot || s->cold || s->expired)){
+                p.action=P1549_CHARGE_OFF;p.reg=0xb7;p.want=i->c00&~1u;return p;
+            }
+            if(p142_input_ma(i->c09)>475u){
+                p.action=P1549_INPUT_DOWN;p.reg=0xc0;p.want=(i->c09&128u)|0x12u;return p;
+            }
+            if((i->c02&63u)>9u){
+                p.action=P1549_CHARGE_DOWN;p.reg=0xb9;p.want=(i->c02&192u)|9u;return p;
+            }
+        }
+        if(retained_cc && due_wdt && !s->wdt_block68){
             p.action=P1549_WDT;p.reg=0xbd;p.want=(i->c06&~3u)|1u;
         }
         return p;
@@ -184,7 +215,7 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
      * the observer for all new protective configuration transactions. */
     if(epoch==0){
         p.guard|=P1549_OBSERVER;
-        if(due_wdt && !s->terminal && !p1548_wdt_guard(i,cc_valid,cc0,cc1,false)){
+        if(due_wdt && !s->wdt_block68 && !s->terminal && !p1548_wdt_guard(i,cc_valid,cc0,cc1,false)){
             p.action=P1549_WDT;p.reg=0xbd;p.want=(i->c06&~3u)|1u;
         }
         return p;
@@ -208,7 +239,7 @@ static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p1
     if((i->c02&63u)>9u){
         p.action=P1549_CHARGE_DOWN;p.reg=0xb9;p.want=(i->c02&192u)|9u;return p;
     }
-    if(!due_wdt || (chg==8u && !s->owned_off))return p;
+    if(!due_wdt || s->wdt_block68 || (chg==8u && !s->owned_off))return p;
     unsigned wdt=p1548_wdt_guard(i,cc_valid,cc0,cc1,false);
     /* If WE turned off CHG, state8/buck-only is expected. Preserve WDTEN,
      * only with valid 5V, AICL, good battery, nonterminal temp and limits.

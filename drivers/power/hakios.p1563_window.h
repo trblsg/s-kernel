@@ -21,6 +21,30 @@ static inline bool p1566_fg_pct(uint64_t span,uint64_t busy,uint64_t before,uint
     if(!span || busy>span || after<before || after-before>busy || span>UINT64_MAX/100u)return false;
     *fg=(unsigned)((busy-(after-before))*100u/span);return true;
 }
+/* Bracket both idle and low-priority samples. Upper elapsed and lower
+ * elapsed bound the true window. Never subtract unobserved residency.
+ * 0 valid, 1 baseline, 2 regression, 3 overlong idle, 4 bad bracket. */
+static inline unsigned p1568_window(uint64_t pb,uint64_t pe,uint64_t b,uint64_t e,uint64_t oldidle,uint64_t idle,uint64_t *busy,uint64_t *span,uint64_t *skew){
+    if(!pb || !pe)return 1;
+    if(pe<pb || e<b || b<=pe)return 4;
+    uint64_t lo=b-pe,hi=e-pb;
+    if(hi>UINT64_MAX/100u || hi-lo>lo/8u)return 4;
+    if(idle<oldidle)return 2;
+    if(idle-oldidle>hi)return 3;
+    *busy=hi-(idle-oldidle);*span=lo;*skew=hi-lo;return 0;
+}
+static inline unsigned p1568_upper_pct(uint64_t busy,uint64_t span){
+    if(!span || busy>=span)return 100;
+    uint64_t x=busy*100u;
+    return (unsigned)(x/span+(x%span!=0));
+}
+static inline bool p1568_fg(uint64_t busy,uint64_t span,uint64_t skew,uint64_t oldlow,uint64_t low,unsigned *fg){
+    if(low<oldlow || low-oldlow>busy+skew)return false;
+    uint64_t delta=low-oldlow;
+    uint64_t lower=delta>skew?delta-skew:0;
+    if(lower>busy)return false;
+    *fg=p1568_upper_pct(busy-lower,span);return true;
+}
 /* Preserve foreground demand, with a separate bounded background contribution.
  * Restrict the trial to windows whose foreground demand is small. */
 static inline unsigned p1566_rated(unsigned total,unsigned fg,unsigned cur,unsigned bg_cap,bool allow){
