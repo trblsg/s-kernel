@@ -74,6 +74,17 @@ int main(void){
     assert(p.action==P1549_INPUT_DOWN && p.want==0x13 && p1549_write_allowed(&i,&p));
     i.c09=p.want;p=p1549_step(&s,&i,true,0x61,0,1,true);
     assert(p.action==P1549_CHARGE_DOWN && p.want==0x49 && p1549_write_allowed(&i,&p));
+    /* Exact P1566 transition: raw sink/Rp is not coherent CC.
+     * Do not renew the inherited WDT-only exception or rearm terminal state.
+     * If clean CC returns BEFORE expiry, ordinary maintenance can resume. */
+    s=(struct p1549_state){.integrated=true,.legacy_wdt_epoch=1};i=live();i.dtls01=0x33;
+    assert(p1549_step(&s,&i,true,0xb1,8,1,true).action==0 && !s.legacy_wdt_epoch);
+    assert(p1549_step(&s,&i,true,0x91,8,1,true).action==0);
+    assert(p1552_source_path(&i,true,0xb1,8)==0);
+    p=p1549_step(&s,&i,true,0xb1,0,1,true);
+    assert(p.action==P1549_WDT && p1549_write_allowed(&i,&p));
+    i.dtls01=0x3b;assert(p1549_step(&s,&i,true,0xb1,8,1,true).action==0 && s.terminal);
+    i.dtls01=0x33;assert(p1549_step(&s,&i,true,0xb1,0,1,true).action==0 && s.terminal);
     puts("PASS P1549 independent CDP preview, no-raise gate, fault/session and one-way protective transactions");
     return 0;
 }

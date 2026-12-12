@@ -83,6 +83,7 @@ int main(int argc,char **argv){
  surf.row=2048;surf.alloc=sizeof(surf.pixels);surf.seed=42;
  if(mode!=9)for(size_t i=0;i<sizeof(surf.pixels);i++)surf.pixels[i]=(uint8_t)(1+i%251);
  struct eagl e={0};struct image im={&surf,3,mode==7,0,0,GL_BGRA,GL_UNSIGNED_BYTE,0,512,512,sizeof(surf.pixels)};
+ if(mode==12){p1567_mirror_on=true;mode=5;mock_us=36000000;for(unsigned n=0;n<12;n++){p1565_mirror_probe(&e,&im);mock_us+=2000000;}assert(deferred==12 && thermal_reads==12 && !reads);mock_us=120000000;mode=0;p1565_mirror_probe(&e,&im);assert(thermal_reads==13 && reads==5 && logs==1);mock_us+=2000000;p1565_mirror_probe(&e,&im);assert(reads==5 && logs==1);puts("PASS P1567 late cool budget reserved");return 0;}
  if(mode==6)error=0x501;
  if(mode==11)surf.alloc=1;
  p1565_mirror_probe(&e,&im);p1565_mirror_probe(&e,&im);

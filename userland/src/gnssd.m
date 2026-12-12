@@ -424,8 +424,8 @@ static double min_interval_s;             /* -i */
 static bool user_on;                      /* the status app's Start .. Pause */
 static bool loc_on;                       /* locationd's START .. STOP (-L gpsd) */
 static bool running;                      /* receiver session demand */
-static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on,p1561_gnss_on,p1562_gnss_on,p1563_gnss_on;
-static unsigned long p1563_skip_reason[9];
+static bool p1559_gnss_on,p1559_unavailable,p1560_gnss_on,p1561_gnss_on,p1562_gnss_on,p1563_gnss_on,p1567_gnss_on;
+static unsigned long p1563_skip_reason[9],p1567_extra_saved;
 static atomic_uint p1561_io_claim[2];
 /* Bounded metadata only. Not a VFS-to-native-I/O ownership proof. */
 static atomic_uint p1563_io_claim[3];
@@ -1516,8 +1516,8 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5)) || !strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
-        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5))){p1563_gnss_on=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6';p1562_gnss_on=p[2]=='2' || p1563_gnss_on;p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || (!strncmp(p,"c66=1",5) || !strncmp(p,"c67=1",5))) || !strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || (!strncmp(p,"c66=1",5) || !strncmp(p,"c67=1",5)))){p1567_gnss_on=p[2]=='7';p1563_gnss_on=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7';p1562_gnss_on=p[2]=='2' || p1563_gnss_on;p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
         if(!strncmp(p,"c58=1",5))p1558_status_on=true;
     }
@@ -1574,7 +1574,7 @@ write_status_impl(bool forced)
 		diag_status(d);
 		bool idle=p1535_idle_status();
 		if(idle)d[@"idleHeartbeatSeconds"]=@(p1562_idle_seconds(p1562_gnss_on));
-        if(p1562_gnss_on && !p1563_gnss_on && running && !idle && type<2 && !last_error)d[@"activeNoFixHeartbeatSeconds"]=@4;
+        if(((p1562_gnss_on && !p1563_gnss_on) || p1567_gnss_on) && running && !idle && type<2 && !last_error)d[@"activeNoFixHeartbeatSeconds"]=@4;
         NSDictionary *semantic=nil;
         if(p1558_status_on){
             /* Ignore only elapsed UI timers; all state, error, fix,
@@ -1593,7 +1593,10 @@ write_status_impl(bool forced)
                 if(last_error!=nil)p1563_skip_reason[7]++;
                 if(!running)p1563_skip_reason[8]++;
             }
-            if((p1562_gnss_on && !p1563_gnss_on)?p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,now,p1535_status_at):p1558_status_skip(true,forced,idle,type>=2,same,now,p1535_status_at)){
+            bool legacy_skip=(p1562_gnss_on && !p1563_gnss_on)?p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,now,p1535_status_at):p1558_status_skip(true,forced,idle,type>=2,same,now,p1535_status_at);
+            bool extra_skip=p1567_gnss_on && !legacy_skip && p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,now,p1535_status_at);
+            if(legacy_skip || extra_skip){
+                if(extra_skip)p1567_extra_saved++;
                 p1558_status_saved++;return;
             }
         }
@@ -1647,6 +1650,7 @@ status_start(void)
         if(p1560_gnss_on && ticks%30==0)say("p1560-gnss-session: cancelled=%u stale_states=%u stale_fixes=%u scope=generation_guard\n",atomic_load(&p1560_cancelled),atomic_load(&p1560_stale_states),atomic_load(&p1560_stale_fixes));
         if(p1559_gnss_on && ticks%30==0)say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=%u scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,(unsigned)p1559_unavailable);
         if(p1563_gnss_on && ticks%30==0)say("p1563-cache: skip=%lu forced=%lu idle=%lu fix=%lu changed=%lu clock=%lu due=%lu error_seen=%lu not_running=%lu scope=legacy_active3s_idle30s\n",p1563_skip_reason[0],p1563_skip_reason[1],p1563_skip_reason[2],p1563_skip_reason[3],p1563_skip_reason[4],p1563_skip_reason[5],p1563_skip_reason[6],p1563_skip_reason[7],p1563_skip_reason[8]);
+        if(p1567_gnss_on && ticks%30==0)say("p1567-cache: extra_saved=%lu scope=legacy3s_or_healthy_active4s_idle30s\n",p1567_extra_saved);
         if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});
 	dispatch_resume(tick);

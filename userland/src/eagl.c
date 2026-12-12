@@ -1839,22 +1839,25 @@ static bool p1565_mirror_cpu(IOSurfaceRef s,const size_t *x,const size_t *y,uint
     if(IOSurfaceUnlock(s,kIOSurfaceLockReadOnly,NULL)!=0)ok=false;
     return ok && IOSurfaceGetSeed(s)==*seed;
 }
+static bool p1567_mirror_on;
 static void p1565_mirror_probe(struct eagl *e,struct image *image){
     if(!p1565_mirror_on || !image->mirror || image->wrapped || image->invert || image->alpha_first ||
        image->format!=GL_BGRA || image->type!=GL_UNSIGNED_BYTE || image->plane!=0 ||
        image->width<2 || image->height<2 || image->bytes<1048576u || image->bytes>16777216u ||
        !getprogname() || strcmp(getprogname(),"backboardd"))return;
     uint64_t us=now_us();
-    if(us<20000000ull || us>=90000000ull || e->p12_saved_error)return;
+    if(us<20000000ull || us>=(p1567_mirror_on?300000000ull:90000000ull) || e->p12_saved_error)return;
     const char *renderer=(const char *)glGetString(GL_RENDERER);
     if(strcmp(hakios_gl_library(),"Mesa, off-screen (OSMesa)") || !renderer || !strstr(renderer,"Panfrost"))return;
-    static unsigned once,checks;
+    static unsigned once,checks[2];
     static uint64_t last_check;
     if(__atomic_load_n(&once,__ATOMIC_ACQUIRE))return;
     uint64_t prev=__atomic_load_n(&last_check,__ATOMIC_RELAXED);
     if(prev && (us<prev || us-prev<2000000ull))return;
     if(!__atomic_compare_exchange_n(&last_check,&prev,us,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return;
-    if(__atomic_fetch_add(&checks,1u,__ATOMIC_RELAXED)>=12u)return;
+    unsigned phase=us>=90000000ull?1u:0u;
+    if(__atomic_load_n(&checks[phase],__ATOMIC_RELAXED)>=12u)return;
+    if(__atomic_fetch_add(&checks[phase],1u,__ATOMIC_RELAXED)>=12u)return;
     int mc=0;size_t len=sizeof(mc);
     if(sysctlbyname("kern.hakios.thermal_max_mc",&mc,&len,NULL,0)!=0 || len!=sizeof(mc) || mc<1000 || mc>=62000){
         say("p1566-mirror-defer: at=%llu mc=%d scope=ticket_preserved\n",(unsigned long long)mach_absolute_time(),mc);
@@ -6394,10 +6397,11 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1565_mirror_on=(s9_has_boot_flag(arguments,"c65=1") || s9_has_boot_flag(arguments,"c66=1"));
-        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || s9_has_boot_flag(arguments,"c66=1"));
-        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || s9_has_boot_flag(arguments,"c66=1"));
-        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || s9_has_boot_flag(arguments,"c66=1"));
+        p1567_mirror_on=s9_has_boot_flag(arguments,"c67=1");
+        p1565_mirror_on=(s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
+        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
+        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || s9_has_boot_flag(arguments,"c67=1")));
         p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;

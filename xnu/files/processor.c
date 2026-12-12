@@ -435,11 +435,13 @@ processor_state_update_running_cluster_shared_rsrc(processor_t processor, thread
 
 /* P1566: scheduler-state residency, adapted from Viva 0194.
  * No allocation, logging, blocking or policy mutation on this path.
- * A contested writer permanently disqualifies this CPU's observation.
+ * Remote/nested changes invalidate a generation; next local update rebases.
  * Reader never waits for a scheduler writer. */
 static unsigned p1566_account_on;
 static uint64_t p1566_shadow_mask;
-static uint64_t p1566_shadow_seen[2],p1566_shadow_diff[2];
+static uint64_t p1566_shadow_seen[2],p1566_shadow_diff[2],p1567_shadow_calls;
+uint64_t hakios_p1567_shadow_info(bool calls);
+uint64_t hakios_p1567_shadow_info(bool calls){return __atomic_load_n(calls?&p1567_shadow_calls:&p1566_shadow_mask,__ATOMIC_RELAXED);}
 void hakios_p1566_shadow_config(uint32_t bigmask,bool boosted);
 void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri);
 uint64_t hakios_p1566_shadow_count(unsigned which,bool diff);
@@ -451,7 +453,9 @@ uint64_t hakios_p1566_shadow_count(unsigned which,bool diff){
     return __atomic_load_n(diff?&p1566_shadow_diff[which]:&p1566_shadow_seen[which],__ATOMIC_RELAXED);
 }
 void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri){
-    if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED) || selected>=32 || !(idle&(1ull<<selected)))return;
+    if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED))return;
+    __atomic_fetch_add(&p1567_shadow_calls,1u,__ATOMIC_RELAXED);
+    if(selected>=32 || !(idle&(1ull<<selected)))return;
     uint64_t config=__atomic_load_n(&p1566_shadow_mask,__ATOMIC_ACQUIRE);
     uint32_t big=(uint32_t)config;
     if(!big)return;
@@ -464,10 +468,13 @@ void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri){
     __atomic_fetch_add(&p1566_shadow_seen[which],1,__ATOMIC_RELAXED);
     if(!(wanted&(1u<<selected)))__atomic_fetch_add(&p1566_shadow_diff[which],1,__ATOMIC_RELAXED);
 }
-struct p1566_account { uint64_t seq,total,since; unsigned low,known,bad; };
+/* P1567: only the owning CPU writes elapsed state. Remote changes
+ * invalidate the epoch, never touch seq/since/total. A reader must
+ * observe the same epoch at both ends of a measurement window. */
+struct p1566_account { uint64_t seq,total,since,epoch,local_epoch; unsigned low,known; };
 static struct p1566_account p1566_accounts[MAX_SCHED_CPUS];
 void hakios_p1566_account_enable(void);
-bool hakios_p1566_account_read(unsigned cpu,uint64_t *ticks);
+unsigned hakios_p1567_account_read(unsigned cpu,uint64_t *ticks,uint64_t *epoch_out);
 void hakios_p1566_remote_priority(processor_t processor);
 void hakios_p1566_account_enable(void)
 {
@@ -479,42 +486,56 @@ static void p1566_account_switch(processor_t processor,bool low)
     unsigned cpu=(unsigned)processor->cpu_id;
     if(cpu>=MAX_SCHED_CPUS)return;
     struct p1566_account *s=&p1566_accounts[cpu];
-    if(__atomic_load_n(&s->bad,__ATOMIC_RELAXED))return;
+    if(processor!=current_processor()){
+        __atomic_fetch_add(&s->epoch,1u,__ATOMIC_SEQ_CST);return;
+    }
+    uint64_t epoch=__atomic_load_n(&s->epoch,__ATOMIC_SEQ_CST);
     uint64_t q=__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST);
     if((q&1u) || !__atomic_compare_exchange_n(&s->seq,&q,q+1,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){
-        __atomic_store_n(&s->bad,1u,__ATOMIC_SEQ_CST);return;
+        __atomic_fetch_add(&s->epoch,1u,__ATOMIC_SEQ_CST);return;
     }
     uint64_t now=mach_absolute_time(),since=__atomic_load_n(&s->since,__ATOMIC_RELAXED);
     uint64_t total=__atomic_load_n(&s->total,__ATOMIC_RELAXED);
-    if(since && (now<since || ( __atomic_load_n(&s->low,__ATOMIC_RELAXED) && UINT64_MAX-total<now-since))){
-        __atomic_store_n(&s->bad,1u,__ATOMIC_SEQ_CST);
-    }else if(since && __atomic_load_n(&s->low,__ATOMIC_RELAXED)){
-        __atomic_store_n(&s->total,total+now-since,__ATOMIC_RELAXED);
+    uint64_t local=__atomic_load_n(&s->local_epoch,__ATOMIC_RELAXED);
+    unsigned was_low=__atomic_load_n(&s->low,__ATOMIC_RELAXED);
+    if(since && local==epoch){
+        if(now<since || (was_low && UINT64_MAX-total<now-since)){
+            epoch=__atomic_add_fetch(&s->epoch,1u,__ATOMIC_SEQ_CST);
+            total=0;
+            low=false;
+        }else if(was_low)total+=now-since;
     }
+    __atomic_store_n(&s->total,total,__ATOMIC_RELAXED);
     __atomic_store_n(&s->since,now,__ATOMIC_RELAXED);
     __atomic_store_n(&s->low,(unsigned)low,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->local_epoch,epoch,__ATOMIC_RELAXED);
     __atomic_store_n(&s->known,1u,__ATOMIC_RELAXED);
     __atomic_store_n(&s->seq,q+2,__ATOMIC_SEQ_CST);
 }
-/* A remote active thread's priority can change before the AST check.
- * Count that interval as foreground until a local state update proves low. */
 void hakios_p1566_remote_priority(processor_t processor)
 {
-    p1566_account_switch(processor,false);
+    if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED))return;
+    unsigned cpu=(unsigned)processor->cpu_id;
+    if(cpu<MAX_SCHED_CPUS)__atomic_fetch_add(&p1566_accounts[cpu].epoch,1u,__ATOMIC_SEQ_CST);
 }
-bool hakios_p1566_account_read(unsigned cpu,uint64_t *ticks)
+/* 0 success, 1 disabled/bounds, 2 no baseline, 3 writer active,
+ * 4 generation dirty, 5 clock/overflow, 6 snapshot changed. */
+unsigned hakios_p1567_account_read(unsigned cpu,uint64_t *ticks,uint64_t *epoch_out)
 {
-    if(!ticks || cpu>=MAX_SCHED_CPUS || !__atomic_load_n(&p1566_account_on,__ATOMIC_ACQUIRE))return false;
+    if(!ticks || !epoch_out || cpu>=MAX_SCHED_CPUS || !__atomic_load_n(&p1566_account_on,__ATOMIC_ACQUIRE))return 1;
     struct p1566_account *s=&p1566_accounts[cpu];
-    uint64_t q=__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST);
-    if((q&1u) || __atomic_load_n(&s->bad,__ATOMIC_SEQ_CST) || !__atomic_load_n(&s->known,__ATOMIC_RELAXED))return false;
+    uint64_t epoch=__atomic_load_n(&s->epoch,__ATOMIC_SEQ_CST),q=__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST);
+    if(q&1u)return 3;
+    if(!__atomic_load_n(&s->known,__ATOMIC_RELAXED))return 2;
     uint64_t total=__atomic_load_n(&s->total,__ATOMIC_RELAXED),since=__atomic_load_n(&s->since,__ATOMIC_RELAXED);
+    uint64_t local=__atomic_load_n(&s->local_epoch,__ATOMIC_RELAXED);
     unsigned low=__atomic_load_n(&s->low,__ATOMIC_RELAXED);
     uint64_t now=mach_absolute_time();
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if(__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST)!=q || __atomic_load_n(&s->bad,__ATOMIC_SEQ_CST) || !since || now<since)return false;
-    if(low && UINT64_MAX-total<now-since)return false;
-    *ticks=total+(low?now-since:0);return true;
+    if(__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST)!=q)return 6;
+    if(local!=epoch || __atomic_load_n(&s->epoch,__ATOMIC_SEQ_CST)!=epoch)return 4;
+    if(!since || now<since || (low && UINT64_MAX-total<now-since))return 5;
+    *ticks=total+(low?now-since:0);*epoch_out=epoch;return 0;
 }
 
 void

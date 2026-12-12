@@ -11,6 +11,9 @@ static uint64_t p1549_seq,p1549_at,p1549_a,p1549_b,p1549_c,p1549_d,p1549_e,p1549
 static unsigned p1549_writes,p1549_verified,p1549_errors,p1549_kicks,p1549_downs,p1549_offs;
 static unsigned p1550_cc_retained;
 static uint64_t p1549_last_kick;
+static uint64_t p1567_wdt_report_s;
+static unsigned p1567_wdt_report_key;
+static bool p1567_wdt_reported;
 struct p1549_snapshot {
     struct p142_charge_in i;
     uint8_t cc0,cc1;
@@ -78,6 +81,7 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
     bool due=!p1549_last_kick || x.i.seconds<p1549_last_kick || x.i.seconds-p1549_last_kick>=20u;
     struct p1549_plan p=p1549_step(&p1549_st,&x.i,x.cc_valid,x.cc0,x.cc1,x.epoch,due);
     unsigned result=0;
+    uint64_t kick_before=p1549_last_kick;
     if(p.action){
         struct p1549_snapshot before=p1549_read(b,battery_ok);
         /* All actions are checked AGAIN against current source/mode/protect.
@@ -124,6 +128,19 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
         (p1549_st.owned_off?64u:0u)|(p1549_st.reduced?128u:0u);
     p1551_last_snapshot=x;
     const struct p142_charge_in *i=&x.i;
+    if(hakios_p1567_requested()){
+        /* Existing worker snapshot only, not another read-to-clear IRQ.
+         * Distinguish withheld pulse from failed transaction and terminal
+         * state. Do not authorize maintenance from a contradictory CC tuple. */
+        unsigned wdt_guard=p1548_wdt_guard(i,x.cc_valid,x.cc0,x.cc1,p1549_st.terminal || p1549_st.io_fault);
+        unsigned key=(wdt_guard&0xffffu)|(p.action<<16)|(flags<<20);
+        if((due || p.action==P1549_WDT || (flags&48u)) && (!p1567_wdt_reported || key!=p1567_wdt_report_key || i->seconds<p1567_wdt_report_s || i->seconds-p1567_wdt_report_s>=20u)){
+            p1567_wdt_reported=true;p1567_wdt_report_key=key;p1567_wdt_report_s=i->seconds;
+            say("p1567-wdt: at=%llu last_kick_s=%llu age_s=%llu due=%u action=%u result=%u wdt_guard=%x policy_guard=%x lease_epoch=%llu irq_block=%u valid=%u cc_valid=%u cc=%02x/%02x bc=%02x st1=%02x ok=%02x dtls=%02x/%02x/%02x cnfg=%02x/%02x/%02x/%02x/%02x scope=existing_snapshot_no_new_permission\n",
+                (unsigned long long)at,(unsigned long long)kick_before,(unsigned long long)(kick_before && i->seconds>=kick_before?i->seconds-kick_before:0),due,p.action,result,wdt_guard,p.guard,
+                (unsigned long long)p1549_st.legacy_wdt_epoch,__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE),i->valid,x.cc_valid,x.cc0,x.cc1,i->bc,i->st1,i->ok,i->dtls00,i->dtls01,i->dtls02,i->c00,i->c02,i->c04,i->c06,i->c09);
+        }
+    }
     uint64_t a=(uint64_t)p.guard|((uint64_t)p.action<<16)|((uint64_t)result<<24)|
         ((uint64_t)p.source<<32)|((uint64_t)flags<<40)|((uint64_t)(i->dtls01&15u)<<48)|
         ((uint64_t)i->valid<<56)|((uint64_t)i->temp_valid<<57)|((uint64_t)x.cc_valid<<58)|((uint64_t)i->host<<59);

@@ -505,6 +505,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			{ ${LDID:-ldid} -Ssrc/gnssd.entitlements obj/gnssd 2>/dev/null ||
 			  python3 ../tools/machosign.py obj/gnssd src/gnssd.entitlements com.hakios.gnssd ||
 			  echo "build.sh: no ldid: gnssd is unsigned, and locationd will refuse its fixes"; }
+		grep -aq 'p1567-cache:' obj/gnssd || { echo 'build.sh: missing P1567 cache witness'; exit 1; }
 		# our library for inside stock Darwin programs (the jobs in INJECT are started with it)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc \
 			-o obj/libhakios.dylib src/inject.c

@@ -2537,6 +2537,24 @@ static uint32_t mali_trace;
 static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
 static unsigned p1566_wait_on;
+static uint64_t p1567_bo_kind[3],p1567_bo_immediate[3],p1567_bo_changed,p1567_bo_uncertain;
+void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
+void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same){
+    if(!__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED) || kind>=3)return;
+    __atomic_fetch_add(&p1567_bo_kind[kind],1u,__ATOMIC_RELAXED);
+    if(outcome&1u)__atomic_fetch_add(&p1567_bo_immediate[kind],1u,__ATOMIC_RELAXED);
+    if(!same)__atomic_fetch_add(&p1567_bo_changed,1u,__ATOMIC_RELAXED);
+    if(outcome&8u)__atomic_fetch_add(&p1567_bo_uncertain,1u,__ATOMIC_RELAXED);
+}
+static int p1567_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[384];snprintf(out,sizeof(out),"version=1 kinds=%llu/%llu/%llu immediate=%llu/%llu/%llu changed_or_unverified=%llu dma_uncertain=%llu scope=private_user_surface_no_bypass",
+        (unsigned long long)__atomic_load_n(&p1567_bo_kind[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1567_bo_kind[1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1567_bo_kind[2],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1567_bo_immediate[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1567_bo_immediate[1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1567_bo_immediate[2],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1567_bo_changed,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1567_bo_uncertain,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1567_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1567_wait_stats,"A","WAIT_BO kind and completion evidence");
 static uint64_t p1566_wait_all,p1566_wait_immediate,p1566_wait_slept,p1566_wait_failed,p1566_waitbo,p1566_waitbo_zero,p1566_waitbo_failed,p1566_waitbo_flush;
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed){
@@ -4324,8 +4342,9 @@ hakios_mali_enqueue(uint64_t chain, bool fragment)
 }
 
 /* Wait until job `seq` is done: true when it is; with timeout 0 only a look. */
+bool hakios_p1567_wait(uint64_t seq,uint64_t timeout_ns,unsigned *outcome);
 bool
-hakios_mali_wait(uint64_t seq, uint64_t timeout_ns)
+hakios_p1567_wait(uint64_t seq, uint64_t timeout_ns,unsigned *outcome)
 {
 	uint64_t deadline;
 	bool done;
@@ -4342,6 +4361,7 @@ hakios_mali_wait(uint64_t seq, uint64_t timeout_ns)
 		lck_mtx_sleep_deadline(&mali_queue_lock, LCK_SLEEP_DEFAULT, (event_t)&mali_done_seq, THREAD_UNINT, deadline);
 	}
 	done = mali_done_seq >= seq;
+    if(outcome)*outcome=(immediate?1u:0u)|(slept?2u:0u)|(done?4u:0u)|(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE)?8u:0u);
 	lck_mtx_unlock(&mali_queue_lock);
     if(__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED)){
         __atomic_fetch_add(&p1566_wait_all,1,__ATOMIC_RELAXED);
@@ -4351,6 +4371,9 @@ hakios_mali_wait(uint64_t seq, uint64_t timeout_ns)
     }
 	return done;
 }
+
+bool
+hakios_mali_wait(uint64_t seq,uint64_t timeout_ns){return hakios_p1567_wait(seq,timeout_ns,NULL);}
 
 bool
 hakios_mali_reclaim_safe(uint64_t seq)

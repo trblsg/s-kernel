@@ -75,6 +75,8 @@ bool hakios_mali_refused(uint32_t owner);
 void hakios_mali_forget(uint32_t owner);
 bool hakios_mali_wait(uint64_t seq, uint64_t timeout_ns);
 void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
+bool hakios_p1567_wait(uint64_t seq,uint64_t timeout_ns,unsigned *outcome);
+void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 void HakiosMaliReap(void);
@@ -1262,29 +1264,32 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 	if (selector == kHakiosMaliWait || selector == kPanfrostWaitBO) {
 		uint64_t seq = r.waitseq.seq;
 		int64_t timeout = r.waitseq.timeout_ns;
+        unsigned kind=0,outcome=0;uint64_t generation=0;bool same=false;
 
 		if (selector == kPanfrostWaitBO) {
 			IOLockLock(gMaliLock);
 			b = buffer(r.wait.handle);
 			seq = b != NULL ? b->last_seq : 0;
+            if(b){kind=b->surface?2u:(b->user?1u:0u);generation=b->generation;}
 			IOLockUnlock(gMaliLock);
 			timeout = r.wait.timeout_ns;
 			if (b == NULL) {
 				return kIOReturnNotFound;
 			}
 		}
-		ret = seq == 0 || hakios_mali_wait(seq, timeout > 0 ? (uint64_t) timeout : 0) ? kIOReturnSuccess : kIOReturnTimeout;
+		ret = seq == 0 || hakios_p1567_wait(seq, timeout > 0 ? (uint64_t) timeout : 0,selector==kPanfrostWaitBO?&outcome:NULL) ? kIOReturnSuccess : kIOReturnTimeout;
         bool flushed=false;
 		if (selector == kPanfrostWaitBO && ret == kIOReturnSuccess && seq != 0) {
 			/* the program is about to read what the GPU wrote: a surface's lines invalidated (flushSurface) */
 			IOLockLock(gMaliLock);
 			b = buffer(r.wait.handle);
+            same=b!=NULL && b->generation==generation && b->last_seq==seq && !b->closing;
 			if (b != NULL && b->surface != NULL) {
 				flushSurface(b->surface);flushed=true;
 			}
 			IOLockUnlock(gMaliLock);
 		}
-        if(selector==kPanfrostWaitBO)hakios_p1566_waitbo_observe(seq,ret==kIOReturnSuccess,flushed);
+        if(selector==kPanfrostWaitBO){hakios_p1566_waitbo_observe(seq,ret==kIOReturnSuccess,flushed);hakios_p1567_waitbo_detail(kind,outcome,same);}
 		if (args->structureOutput != NULL && args->structureOutputSize >= size) {
 			memcpy(args->structureOutput, &r, size);
 			args->structureOutputSize = (uint32_t) size;

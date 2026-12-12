@@ -60,7 +60,7 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
-static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on,p1566_cpu_on;
+static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on,p1566_cpu_on,p1567_cpu_on;
 static unsigned p1557_prev_look,p1557_retry_looks;
 static bool p1557_pair_fresh(int pid,uint64_t at,unsigned look,uint32_t numer,uint32_t denom){
     return p1553_prev_unique && p1552_prev_n && p1552_prev_at &&
@@ -72,7 +72,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1566_cpu_on=p[1]=='6' && p[2]=='6';p1565_cpu_on=p[1]=='6' && (p[2]=='5' || p[2]=='6');p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6');p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6');p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5) || !strncmp(p,"c67=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1567_cpu_on=p[1]=='6' && p[2]=='7';p1566_cpu_on=p[1]=='6' && (p[2]=='6' || p[2]=='7');p1565_cpu_on=p[1]=='6' && (p[2]=='5' || p[2]=='6' || p[2]=='7');p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7');p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7');p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
@@ -122,8 +122,8 @@ static void p1552_threads(int pid,uint64_t at){
  * process sampling window. Raw libproc cumulative time, not QoS class
  * or proof of the priority throughout an interval. */
 static void p1566_priority_snapshot(int pid,uint64_t at,unsigned which){
-    static unsigned looks[2];
-    if(which>1 || pid<=0 || looks[which]>=2)return;
+    static unsigned looks[4];
+    if(which>3 || pid<=0 || looks[which]>=(which>=2?1u:2u))return;
     looks[which]++;
     uint64_t ids[16]={0};int bytes=proc_pidinfo(pid,28,0,ids,sizeof(ids));
     unsigned count=bytes>0 && bytes<=(int)sizeof(ids) && bytes%(int)sizeof(ids[0])==0?(unsigned)bytes/sizeof(ids[0]):0;
@@ -380,9 +380,11 @@ main(int argc, char **argv)
                         (unsigned long long)at,(unsigned long long)(at-before),(unsigned long long)all,p1560_fast_left,mc);
                 }
             }
-            if(p1566_cpu_on && p1560_fast_left && (p1566_poster || p1566_running) && span>0){
+            if(p1566_cpu_on && (p1566_poster || p1566_running) && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
-                if(boot_s>=330 && boot_s<345){int mc=p141_read_int("kern.hakios.thermal_max_mc");if(mc>=1000 && mc<64000){p1566_priority_snapshot(p1566_poster,at,0);p1566_priority_snapshot(p1566_running,at,1);}}
+                bool late=p1560_fast_left && boot_s>=330 && boot_s<345;
+                bool early=p1567_cpu_on && boot_s>=100 && boot_s<240;
+                if(late || early){int mc=p141_read_int("kern.hakios.thermal_max_mc");if(mc>=1000 && mc<64000){p1566_priority_snapshot(p1566_poster,at,late?0u:2u);p1566_priority_snapshot(p1566_running,at,late?1u:3u);}}
             }
             bool p1552_sampled=false;
             if(p1552 && !p1560_fast_left && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
