@@ -1650,6 +1650,20 @@ status_start(void)
         if(p1560_gnss_on && ticks%30==0)say("p1560-gnss-session: cancelled=%u stale_states=%u stale_fixes=%u scope=generation_guard\n",atomic_load(&p1560_cancelled),atomic_load(&p1560_stale_states),atomic_load(&p1560_stale_fixes));
         if(p1559_gnss_on && ticks%30==0)say("p1559-gnss-fw: checks=%lu missing=%lu sessions_avoided=%lu unavailable=%u scope=presence_not_firmware_validity\n",p1559_fw_checks,p1559_missing,p1559_sessions_avoided,(unsigned)p1559_unavailable);
         if(p1563_gnss_on && ticks%30==0)say("p1563-cache: skip=%lu forced=%lu idle=%lu fix=%lu changed=%lu clock=%lu due=%lu error_seen=%lu not_running=%lu scope=legacy_active3s_idle30s\n",p1563_skip_reason[0],p1563_skip_reason[1],p1563_skip_reason[2],p1563_skip_reason[3],p1563_skip_reason[4],p1563_skip_reason[5],p1563_skip_reason[6],p1563_skip_reason[7],p1563_skip_reason[8]);
+        // Count transitions, not repeated error-bearing status publications.
+        if(p1567_gnss_on){
+            static bool known69,err69,run69;static unsigned errEdges69,clears69,starts69,stops69,errorTicks69;
+            bool error=last_error!=nil;
+            if(known69){
+                if(error && !err69)errEdges69++;
+                if(!error && err69)clears69++;
+                if(running && !run69)starts69++;
+                if(!running && run69)stops69++;
+            }
+            known69=true;err69=error;run69=running;
+            if(error)errorTicks69++;
+            if(ticks%30==0)say("p1569-gnss: error_edges=%u clears=%u starts=%u stops=%u error_ticks=%u running=%u error=%u scope=timer_sampled_transitions_not_session_control\n",errEdges69,clears69,starts69,stops69,errorTicks69,(unsigned)running,(unsigned)error);
+        }
         if(p1567_gnss_on && ticks%30==0)say("p1567-cache: extra_saved=%lu scope=legacy3s_or_healthy_active4s_idle30s\n",p1567_extra_saved);
         if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});

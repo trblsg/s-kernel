@@ -771,6 +771,8 @@ static int p1568_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1568_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1568_revision,"I","Rev15.2.48 charger protect");
 static int p1568_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1568_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1568_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1568_profile,"I","Charger protect profile");
+static int p1569_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1569;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1569_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1569_revision,"I","P1569 paired cold-open containment");
 static int p1567_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1567;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1567_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1567_revision,"I","Rev15.2.47 accounting rebase");
 static int p1567_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1567_requested();return SYSCTL_OUT(req,&v,sizeof(v));}

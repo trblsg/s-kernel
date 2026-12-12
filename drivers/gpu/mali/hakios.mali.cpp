@@ -78,6 +78,7 @@ void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
 bool hakios_p1567_wait(uint64_t seq,uint64_t timeout_ns,unsigned *outcome);
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
 bool hakios_p1568_private_ready(uint64_t seq);
+void hakios_p1569_bo_missing(void);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 void HakiosMaliReap(void);
@@ -1278,6 +1279,7 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 			IOLockUnlock(gMaliLock);
 			timeout = r.wait.timeout_ns;
 			if (b == NULL) {
+                hakios_p1569_bo_missing();
 				return kIOReturnNotFound;
 			}
 		}

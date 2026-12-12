@@ -2558,12 +2558,29 @@ static int p1567_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1567_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1567_wait_stats,"A","WAIT_BO kind and completion evidence");
 static uint64_t p1566_wait_all,p1566_wait_immediate,p1566_wait_slept,p1566_wait_failed,p1566_waitbo,p1566_waitbo_zero,p1566_waitbo_failed,p1566_waitbo_flush;
 static uint64_t p1568_fast[4];
+static uint64_t p1569_bo[7],p1569_fast_ticks,p1569_fast_samples;
+void hakios_p1569_bo_missing(void);
+void hakios_p1569_bo_missing(void){
+    if(__atomic_load_n(&p1568_wait_on,__ATOMIC_RELAXED))__atomic_fetch_add(&p1569_bo[0],1u,__ATOMIC_RELAXED);
+}
+static int p1569_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[448];snprintf(out,sizeof(out),"version=1 missing=%llu poll_pending=%llu deadline_pending=%llu uncertain=%llu fallback_done=%llu fallback_ticks=%llu fallback_samples=%llu fast_ticks=%llu fast_samples=%llu scope=kernel_wait_ticks_not_cpu_time",
+        (unsigned long long)__atomic_load_n(&p1569_bo[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_bo[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1569_bo[2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_bo[3],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1569_bo[4],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_bo[5],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1569_bo[6],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_fast_ticks,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1569_fast_samples,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1569_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1569_wait_stats,"A","Private wait timing and fallback classification");
 bool hakios_p1568_private_ready(uint64_t seq);
 /* Caller owns the BO table lock. Never block acquiring the queue lock
  * in this nested path. Same completion sequence as ordinary wait;
  * no new cache/fence contract, no userspace completion page. */
 bool hakios_p1568_private_ready(uint64_t seq){
     if(!seq || !__atomic_load_n(&p1568_wait_on,__ATOMIC_RELAXED))return false;
+    uint64_t begin69=(__atomic_load_n(&p1568_fast[0],__ATOMIC_RELAXED)%64u==0)?mach_absolute_time():0;
     if(!lck_mtx_try_lock(&mali_queue_lock)){
         __atomic_fetch_add(&p1568_fast[1],1u,__ATOMIC_RELAXED);return false;
     }
@@ -2571,6 +2588,7 @@ bool hakios_p1568_private_ready(uint64_t seq){
     lck_mtx_unlock(&mali_queue_lock);
     __atomic_fetch_add(&p1568_fast[why],1u,__ATOMIC_RELAXED);
     if(why)return false;
+    if(begin69){__atomic_fetch_add(&p1569_fast_ticks,mach_absolute_time()-begin69,__ATOMIC_RELAXED);__atomic_fetch_add(&p1569_fast_samples,1u,__ATOMIC_RELAXED);}
     __atomic_fetch_add(&p1566_wait_all,1u,__ATOMIC_RELAXED);
     __atomic_fetch_add(&p1566_wait_immediate,1u,__ATOMIC_RELAXED);
     return true;
@@ -4380,6 +4398,7 @@ hakios_p1567_wait(uint64_t seq, uint64_t timeout_ns,unsigned *outcome)
 	}
 	nanoseconds_to_absolutetime(timeout_ns, &deadline);
 	deadline += mach_absolute_time();
+    uint64_t begin69=outcome && __atomic_load_n(&p1568_wait_on,__ATOMIC_RELAXED)?mach_absolute_time():0;
 	lck_mtx_lock(&mali_queue_lock);
     bool immediate=mali_done_seq>=seq,slept=false;
 	while (mali_done_seq < seq && timeout_ns != 0 && mach_absolute_time() < deadline) {
@@ -4389,6 +4408,12 @@ hakios_p1567_wait(uint64_t seq, uint64_t timeout_ns,unsigned *outcome)
 	done = mali_done_seq >= seq;
     if(outcome)*outcome=(immediate?1u:0u)|(slept?2u:0u)|(done?4u:0u)|(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE)?8u:0u);
 	lck_mtx_unlock(&mali_queue_lock);
+    if(begin69){
+        __atomic_fetch_add(&p1569_bo[done?4:timeout_ns?2:1],1u,__ATOMIC_RELAXED);
+        if(*outcome&8u)__atomic_fetch_add(&p1569_bo[3],1u,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1569_bo[5],mach_absolute_time()-begin69,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1569_bo[6],1u,__ATOMIC_RELAXED);
+    }
     if(__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED)){
         __atomic_fetch_add(&p1566_wait_all,1,__ATOMIC_RELAXED);
         if(immediate)__atomic_fetch_add(&p1566_wait_immediate,1,__ATOMIC_RELAXED);

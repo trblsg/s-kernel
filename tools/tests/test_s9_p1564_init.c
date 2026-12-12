@@ -37,6 +37,13 @@ int main(void){
  assert(!p1565_wait(2,379900000,380000000)&&!p1565_wait(2,338000000,337999999));
  assert(!p1565_stagger_us(1,"WeatherPoster")&&!p1565_stagger_us(2,"PosterBoard"));
  assert(p1565_stagger_us(2,"ExtragalacticPoster")==70000);
+ assert(p1569_stagger_us(true,2,"CollectionsPoster",337000000)==90000);
+ assert(p1569_stagger_us(true,2,"ExtragalacticPoster",337000000)==630000);
+ assert(!p1569_stagger_us(true,2,"PosterBoard",337000000));
+ assert(!p1569_stagger_us(true,1,"WeatherPoster",35000000));
+ assert(!p1569_stagger_us(false,2,"WeatherPoster",337000000));
+ assert(!p1569_stagger_us(true,2,"ExtragalacticPoster",379900000));
+ assert(!p1569_stagger_us(true,2,"backboardd",337000000));
  assert(p1565_dual_window(1248000,0,1,314999)==1248000);
  assert(p1565_dual_window(1248000,0,1,315000)==1053000);
  assert(p1565_dual_window(1170000,1,1,337897)==962000);

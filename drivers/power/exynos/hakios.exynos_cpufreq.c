@@ -904,6 +904,25 @@ static uint64_t p1567_bounds[2];
 static unsigned p1566_fg[2],p1566_good[2],p1566_rows[8],p1566_streak[2];
 static uint64_t p1566_valid[2],p1566_invalid[2],p1566_applied[2],p1566_bypass[2];
 static unsigned p1566_last[2];
+static uint64_t p1569_rate_reason[2][9],p1569_rate_target[2][3];
+static int p1569_rate_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[720];size_t pos=0;
+    int n=snprintf(out,sizeof(out),"version=1");
+    if(n<0 || (size_t)n>=sizeof(out))return EOVERFLOW;
+    pos=(size_t)n;
+    for(unsigned c=0;c<2;c++)for(unsigned i=0;i<9;i++){
+        n=snprintf(out+pos,sizeof(out)-pos,"%s%llu",i?"/":c?" big=":" little=",(unsigned long long)__atomic_load_n(&p1569_rate_reason[c][i],__ATOMIC_RELAXED));
+        if(n<0 || (size_t)n>=sizeof(out)-pos)return EOVERFLOW;
+        pos+=(size_t)n;
+    }
+    n=snprintf(out+pos,sizeof(out)-pos," targets=%llu/%llu/%llu/%llu/%llu/%llu scope=first_gate_and_requested_direction_not_saving",
+        (unsigned long long)__atomic_load_n(&p1569_rate_target[0][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_rate_target[0][1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_rate_target[0][2],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1569_rate_target[1][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_rate_target[1][1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1569_rate_target[1][2],__ATOMIC_RELAXED));
+    if(n<0 || (size_t)n>=sizeof(out)-pos)return EOVERFLOW;
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1569_rate_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1569_rate_stats,"A","Background rating first refusal and result");
 static int p1566_bg_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     char out[512];unsigned r[8];
@@ -2061,33 +2080,40 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
     /* P1566 changes only the rate input, not the safety/load/parking state.
      * Unknown CPU accounting, any real interactive floor or floor experiment
      * and storage activity retain the existing rate policy. */
+    bool applied69=false;
     if(p1566_on){
         unsigned ci=c==&clusters[1]?1u:0u;
         bool valid=c->online==4 && p1566_good[ci]==c->online;
         bool bounded=c->online==4 && p1567_raw_good[ci]==4 && p1566_good[ci]>0;
         if(bounded && !valid)__atomic_fetch_add(&p1567_bounds[ci],1u,__ATOMIC_RELAXED);
-        bool allow=bounded && gov_policy==2 && c->thermal==0 && temp_fresh(c) &&
-            scion_temp_ok(hakios_exynos_tmu_zone_now_mc(c->tmu_zone),0) &&
-            hakios_display_requested_on()==1 && !interactive(now) && !c->boost_floor &&
-            !__atomic_load_n(&fingers,__ATOMIC_ACQUIRE) &&
-            now>=__atomic_load_n(&p12_late_until,__ATOMIC_ACQUIRE) &&
-            !trial && !p127 && !p1533_busy() && !p1277_auto_blocks() &&
-            hakios_p124_ufs_safe() && !hakios_p124_ufs_busy();
+        // Same ordered short-circuit gates as P1568; classify first refusal.
+        unsigned why69=0;
+        if(!bounded || gov_policy!=2)why69=1;
+        else if(c->thermal!=0 || !temp_fresh(c) || !scion_temp_ok(hakios_exynos_tmu_zone_now_mc(c->tmu_zone),0))why69=2;
+        else if(hakios_display_requested_on()!=1 || interactive(now) || c->boost_floor || __atomic_load_n(&fingers,__ATOMIC_ACQUIRE) ||
+                now<__atomic_load_n(&p12_late_until,__ATOMIC_ACQUIRE))why69=3;
+        else if(!(!trial && !p127 && !p1533_busy() && !p1277_auto_blocks()))why69=4;
+        else if(!(hakios_p124_ufs_safe() && !hakios_p124_ufs_busy()))why69=5;
+        bool allow=!why69;
         unsigned cap=c->levels[level_at_most(c,ci?1066000u:1053000u)];
         if(allow && p1566_fg[ci]<=20u){if(p1566_streak[ci]<3u)p1566_streak[ci]++;}
         else p1566_streak[ci]=0;
+        if(!why69 && p1566_fg[ci]>20u)why69=6;
+        else if(!why69 && p1566_streak[ci]<3u)why69=7;
         allow=allow && p1566_streak[ci]>=3u;
         unsigned bg=p1566_rated(c->load,p1566_fg[ci],c->cur,cap,allow);
         if(valid)__atomic_fetch_add(&p1566_valid[ci],1,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&p1566_invalid[ci],1,__ATOMIC_RELAXED);
         bool applied=bg<rated_load;
-        if(applied){rated_load=bg;__atomic_fetch_add(&p1566_applied[ci],1,__ATOMIC_RELAXED);}
+        if(p1568_on)__atomic_fetch_add(&p1569_rate_reason[ci][why69?why69:(applied?0:8)],1u,__ATOMIC_RELAXED);
+        if(applied){applied69=true;rated_load=bg;__atomic_fetch_add(&p1566_applied[ci],1,__ATOMIC_RELAXED);}
         else __atomic_fetch_add(&p1566_bypass[ci],1,__ATOMIC_RELAXED);
         __atomic_store_n(&p1566_last[ci],(valid?1u<<25:0)|(allow?1u<<24:0)|(c->load<<16)|((bounded?p1566_fg[ci]:c->load)<<8)|rated_load,__ATOMIC_RELAXED);
     }
 	/* The ordinary load governor is never capped by the trial. */
 	target = scion_rate(&c->rate, c->levels, c->n, c->cur, rated_load,
 	    MAX(floor, c->boost_floor), max, window);
+    if(p1568_on && applied69)__atomic_fetch_add(&p1569_rate_target[c==&clusters[1]?1u:0u][target<c->cur?0:target>c->cur?2:1],1u,__ATOMIC_RELAXED);
 	if (target != c->cur) {
 		set_rate(c, target, max);
 	}

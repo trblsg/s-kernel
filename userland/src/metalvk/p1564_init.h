@@ -40,6 +40,14 @@ static inline unsigned p1565_stagger_us(unsigned phase,const char *name){
     unsigned rank=p1565_poster_rank(name);
     return phase==2 && rank>1?(rank-1)*10000u:0;
 }
+/* P1569 paired c68: longer one-shot rank spacing only for late extension cold opens.
+ * Do not delay PosterBoard, early boot or a call crossing the window. */
+static inline unsigned p1569_stagger_us(bool enabled,unsigned phase,const char *name,uint64_t now){
+    unsigned rank=p1565_poster_rank(name);
+    if(!enabled || phase!=2 || rank<2 || now<315000000ull || now>=380000000ull)return 0;
+    unsigned delay=(rank-1)*90000u;
+    return 380000000ull-now>delay?delay:0;
+}
 static inline size_t p1564_forward_room(size_t count,size_t room){
     if(count<room)return room;
     if(count>=SIZE_MAX/sizeof(void *))return 0;
@@ -54,7 +62,8 @@ static inline bool p1564_routine_log(const char *s){
       "p1542-poster-backend:","P1275 typed layout shim ABI=1",
       "the class HakiosMetalDevice is registered","a device for the accelerator port ",
       "P12751 layout early_nil=","P12751 deferred_layout=","the device is opened, at -",
-      "p1564-registration:","p1564-open-coord:","p1564-open-stage:","p1565-open-coord:","p1565-stagger:","p1565-dlopen:"};
+      "p1564-registration:","p1564-open-coord:","p1564-open-stage:","p1565-open-coord:","p1565-stagger:","p1565-dlopen:",
+      "p1569-stagger:","p1569-loader:"};
     if(!s)return false;
     if(!strncmp(s,"P12751 layout source=",21))return strstr(s," ABI=1 reason=installed")!=NULL;
     for(unsigned i=0;i<sizeof(prefixes)/sizeof(prefixes[0]);i++)if(!strncmp(s,prefixes[i],strlen(prefixes[i])))return true;

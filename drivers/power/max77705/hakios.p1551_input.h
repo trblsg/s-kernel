@@ -195,6 +195,16 @@ static void p1551_try(const struct hakios_battery_state *b,bool battery_ok){
     }else if(p1551_stable<3u)p1551_stable++;
     unsigned guard=why|(p1551_stable<3u?256u:0u);
     if(guard!=p1551_guard || p1551_stable==3u)say("p1551-input: guard=%u stable=%u bc=%02x cc=%02x/%02x cnfg12=%02x input_ma=%u\n",guard,p1551_stable,x.i.bc,x.cc0,x.cc1,c12,p1551_ma);
+    // Battery-owned witness, existing reads only; no new source permission.
+    if(hakios_p1568_requested()){
+        static uint64_t last69;static unsigned old69=~0u;
+        if(old69!=guard || !last69 || (x.i.seconds>=last69 && x.i.seconds-last69>=30u)){
+            old69=guard;last69=x.i.seconds;
+            say("p1569-source: at=%llu guard=%u why=%u stable=%u bc=%02x cc=%02x/%02x pd=%02x pd_valid=%u wired=%u path=%u bc_epoch=%llu cc_epoch=%llu irq_epoch=%llu usb=%llu scope=existing_snapshot_no_permission\n",
+                (unsigned long long)mach_absolute_time(),guard,why,p1551_stable,x.i.bc,x.cc0,x.cc1,x.pd0,x.pd_valid,p1552_wired_ok(&x.i,c12_ok,c12),p1552_source_path(&x.i,x.cc_valid,x.cc0,x.cc1),
+                (unsigned long long)x.epoch,(unsigned long long)cc_epoch,(unsigned long long)irq_epoch,(unsigned long long)usb);
+        }
+    }
     p1551_guard=guard;p1551_publish();
     if(why || p1551_stable<3u)return;
     uint64_t at=mach_absolute_time();

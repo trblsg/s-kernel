@@ -1701,6 +1701,10 @@ battery_thread(void *arg, __unused wait_result_t result)
         bool pv=read8(CHARGER,CHG_CNFG_00,&c00)==0 && read8(CHARGER,0xb9,&c02)==0 && read8(CHARGER,0xc0,&c09)==0;
         say("p1568-handoff: at=%llu cv=%u pv=%u cc=%02x/%02x pd=%02x/%02x cnfg=%02x/%02x/%02x scope=before_existing_switch_not_bootloader\n",
             (unsigned long long)mach_absolute_time(),cv,pv,cc[0],cc[1],cc[2],cc[3],c00,c02,c09);
+        uint8_t st[3]={0},c12=0;
+        bool sv=locked_read(MUIC,0x06,st,sizeof(st))==0,c12v=read8(CHARGER,0xc3,&c12)==0;
+        say("p1569-switch-status: phase=before at=%llu status_valid=%u cc_valid=%u c12_valid=%u st1=%02x sysmsg=%02x bc=%02x cc=%02x/%02x pd=%02x/%02x c12=%02x scope=raw_not_permission\n",
+            (unsigned long long)mach_absolute_time(),sv,cv,c12v,st[0],st[1],st[2],cc[0],cc[1],cc[2],cc[3],c12);
     }
 	(void)PE_parse_boot_argn("max77705_diag", &chg_diag, sizeof(chg_diag));
 	if (chg_diag) {
@@ -1721,6 +1725,15 @@ battery_thread(void *arg, __unused wait_result_t result)
 			say("max77705: usb switch: CONTROL1 = 0x09 (D+/D- to the AP's USB): %s (%x)\n", e2 ? "FAILED" : "written", e2);
             if(hakios_p1565_requested())__atomic_store_n(&p1565_boot_switch,(1ull<<32)|e2,__ATOMIC_RELEASE);
             if(hakios_p1564_requested())say("p1564-switch-boot: at=%llu write_result=%x scope=existing_startup_write_not_readback\n",(unsigned long long)mach_absolute_time(),e2);
+            if(hakios_p1568_requested() && board==&battery_boards[0] && pmic_rev_ok && rev==3 && !e2){
+                // Exactly one immediate status sample, before the USB owner starts.
+                // No IRQ latch read, no opcode, no claim that CONTROL1 completed.
+                uint8_t st[3]={0},cc[4]={0},c12=0;
+                bool sv=locked_read(MUIC,0x06,st,sizeof(st))==0,cv=locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
+                bool c12v=read8(CHARGER,0xc3,&c12)==0;
+                say("p1569-switch-status: phase=after_submit at=%llu status_valid=%u cc_valid=%u c12_valid=%u st1=%02x sysmsg=%02x bc=%02x cc=%02x/%02x pd=%02x/%02x c12=%02x scope=raw_not_permission\n",
+                    (unsigned long long)mach_absolute_time(),sv,cv,c12v,st[0],st[1],st[2],cc[0],cc[1],cc[2],cc[3],c12);
+            }
 			if (kernel_thread_start(usbsw_thread, NULL, &thread) == KERN_SUCCESS) {
 				thread_deallocate(thread);
 				usbsw_running = true;
