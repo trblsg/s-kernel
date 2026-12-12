@@ -7,6 +7,11 @@ const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios.mali.cpp');
 const a=c.indexOf('bool hakios_p1568_private_ready(uint64_t seq){'),b=c.indexOf('static int p1568_fast_stats(',a);
 assert(a>=0&&b>a);
+// The extracted fixture supplies its own lock; independently check the real TU's declaration order.
+const lock='static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);';
+const group='static LCK_GRP_DECLARE(mali_lock_group, "hakios-mali");';
+assert.equal(c.split(lock).length,2,'one real queue mutex declaration');
+assert(c.indexOf(group)>=0 && c.indexOf(group)<c.indexOf(lock) && c.indexOf(lock)<a,'P1568 real queue mutex must be declared before fast wait');
 assert(cpp.includes('b->p1568_private_wc=true;')&&cpp.includes('kIOMapWriteCombineCache, (vm_size_t) size, PAGE_SIZE'));
 assert(cpp.includes('kind==0 && b->p1568_private_wc && generation && !b->closing && !fClosing && seq && hakios_p1568_private_ready(seq)'));
 assert(cpp.includes('if (!fast68 && selector == kPanfrostWaitBO && ret == kIOReturnSuccess && seq != 0)'));

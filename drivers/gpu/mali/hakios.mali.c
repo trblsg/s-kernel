@@ -2536,6 +2536,7 @@ static struct {
 static uint32_t mali_trace;
 static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
+static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
 static unsigned p1566_wait_on,p1568_wait_on;
 static uint64_t p1567_bo_kind[3],p1567_bo_immediate[3],p1567_bo_changed,p1567_bo_uncertain;
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
@@ -2601,7 +2602,6 @@ static int p1566_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1566_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1566_wait_stats,"A","Read-only GPU wait and surface flush counters");
 static bool mali_worker_started;
-static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
 extern unsigned hakios_p1543_wake_active(void);
 extern void HakiosMaliP1543Owners(unsigned page,char *out,size_t size);
 extern void HakiosMaliP1543Surface(char *out,size_t size);
