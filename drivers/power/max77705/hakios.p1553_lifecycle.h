@@ -57,4 +57,11 @@ static inline unsigned p1555_irq_reason(bool valid,bool baseline,uint8_t uic,uin
        p1554_water_class(valid,cc,cc1)==1u)return 0;
     return reason;
 }
+/* Vendor CCStat enumeration in max77705.h. Observation only:
+ * 0 no connection, 1 sink, 2 source, 3..7 other, 4 invalid class. */
+static inline unsigned p1565_cc_class(bool valid,uint8_t cc0){
+    if(!valid)return 4u;
+    unsigned state=cc0&7u;
+    return state<=2u?state:3u;
+}
 #endif

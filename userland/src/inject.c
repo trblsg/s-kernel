@@ -2317,9 +2317,9 @@ hakios_init(void)
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
         if(sysctlbyname("kern.bootargs",arguments,&size,NULL,0)==0){
-            p1558_input_on=s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
+            p1558_input_on=s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || s9_has_boot_flag(arguments,"c65=1");
             if(s9_has_boot_flag(arguments,"c57=1") || p1558_input_on)p1557_hook_at=mach_absolute_time();
-            p1556_input_on=s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
+            p1556_input_on=s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || s9_has_boot_flag(arguments,"c65=1");
             p1555_input_on=s9_has_boot_flag(arguments,"c55=1") || p1556_input_on;
             p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;

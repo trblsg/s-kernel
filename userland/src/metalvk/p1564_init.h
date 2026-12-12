@@ -16,6 +16,30 @@ static inline bool p1564_open_window(bool enabled,const char *name,uint64_t us){
 static inline bool p1564_lock_wait(uint64_t began,uint64_t now){
     return now>=began && now-began<400000ull && now<365000000ull;
 }
+/* Exact process names from device traces. No substring matches. */
+static inline unsigned p1565_poster_rank(const char *name){
+    static const char *const names[]={"PosterBoard","CollectionsPoster","PridePosterExtension","EmojiPosterExtension","GradientPosterExtension","WeatherPoster","UnityPosterExtension","ExtragalacticPoster"};
+    if(!name)return 0;
+    for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++)if(!strcmp(name,names[i]))return i+1;
+    return 0;
+}
+static inline unsigned p1565_open_phase(bool enabled,const char *name,uint64_t us){
+    if(!enabled || !p1565_poster_rank(name))return 0;
+    if(us>=20000000ull && us<90000000ull)return 1;
+    if(us>=315000000ull && us<380000000ull)return 2;
+    return 0;
+}
+static inline bool p1565_wait(unsigned phase,uint64_t began,uint64_t now){
+    if(!phase || now<began)return false;
+    return phase==1?(now<90000000ull && now-began<80000ull):
+        phase==2?(now<380000000ull && now-began<400000ull):false;
+}
+/* Small one-shot late stagger for extension cold opens only. Never delay
+ * PosterBoard or early launch check-in. Not a process-wide scheduler. */
+static inline unsigned p1565_stagger_us(unsigned phase,const char *name){
+    unsigned rank=p1565_poster_rank(name);
+    return phase==2 && rank>1?(rank-1)*10000u:0;
+}
 static inline size_t p1564_forward_room(size_t count,size_t room){
     if(count<room)return room;
     if(count>=SIZE_MAX/sizeof(void *))return 0;
@@ -30,7 +54,7 @@ static inline bool p1564_routine_log(const char *s){
       "p1542-poster-backend:","P1275 typed layout shim ABI=1",
       "the class HakiosMetalDevice is registered","a device for the accelerator port ",
       "P12751 layout early_nil=","P12751 deferred_layout=","the device is opened, at -",
-      "p1564-registration:","p1564-open-coord:","p1564-open-stage:"};
+      "p1564-registration:","p1564-open-coord:","p1564-open-stage:","p1565-open-coord:","p1565-stagger:","p1565-dlopen:"};
     if(!s)return false;
     if(!strncmp(s,"P12751 layout source=",21))return strstr(s," ABI=1 reason=installed")!=NULL;
     for(unsigned i=0;i<sizeof(prefixes)/sizeof(prefixes[0]);i++)if(!strncmp(s,prefixes[i],strlen(prefixes[i])))return true;

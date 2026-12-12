@@ -78,12 +78,20 @@
 /* ---- what the plug-in says ------------------------------------------------------------------------------------------------------ */
 
 static int consoleFd = -2, fileFd = -2;
-static bool p1564RegistrationOn(){
+static bool p1565LazyOn(){
     static const bool on=[] {
-        if(!p1564_poster_name(getprogname()))return false;
+        if(!p1565_poster_rank(getprogname()))return false;
         char args[4096]={};size_t n=sizeof(args)-1;
         if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
-        args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0;
+        args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0;
+    }();return on;
+}
+static bool p1564RegistrationOn(){
+    static const bool on=[] {
+        if(!p1565_poster_rank(getprogname()))return false;
+        char args[4096]={};size_t n=sizeof(args)-1;
+        if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
+        args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0 || (p1564_poster_name(getprogname()) && s9_has_boot_flag(args,"c64=1")!=0);
     }();return on;
 }
 
@@ -288,9 +296,17 @@ openDevice(SEL why)
 		snprintf(gWhy, sizeof(gWhy), "this bundle's own path is not known");
 	} else {
 		strlcpy(slash + 1, OPENER, sizeof(path) - (size_t)(slash + 1 - path));
+        unsigned phase65=p1565_open_phase(p1565LazyOn(),getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
+        unsigned delay65=p1565_stagger_us(phase65,getprogname());
+        if(delay65){
+            usleep(delay65);
+            say("p1565-stagger: pid=%d phase=%u requested_us=%u scope=before_dlopen_cold_open",getpid(),phase65,delay65);
+        }
+        uint64_t dl65=phase65?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
 		struct p1274_stage loadStage=p1274_stage_begin();
 		opener=dlopen(path, RTLD_NOW | RTLD_LOCAL);
 		p1274_stage_end(loadStage,2,opener!=NULL);
+        if(dl65)say("p1565-dlopen: pid=%d phase=%u elapsed_us=%llu ok=%u scope=loader_wall",getpid(),phase65,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-dl65)/1000),(unsigned)(opener!=NULL));
 		if (opener == NULL) {
 			snprintf(gWhy, sizeof(gWhy), "%s", dlerror() ?: path);
 		} else {

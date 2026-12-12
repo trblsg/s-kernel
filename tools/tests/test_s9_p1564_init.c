@@ -4,6 +4,8 @@
 #include "../../userland/src/metalvk/p1564_init.h"
 #include "../../userland/src/metalvk/s9_bootarg_flag.h"
 #include "../../userland/src/p1564_upload.h"
+#include "../../drivers/power/hakios.p1563_window.h"
+#include "../../drivers/power/max77705/hakios.p1553_lifecycle.h"
 static void old_row(uint8_t *to,const uint8_t *from,size_t row,size_t used,bool alpha,bool bgra){
  memset(to,0,row);
  if(!alpha)memcpy(to,from,used<row?used:row);
@@ -24,6 +26,24 @@ int main(void){
  assert(p1564_lock_wait(340000000,340399999));
  assert(!p1564_lock_wait(340000000,340400000)&&!p1564_lock_wait(340000000,339999999));
  assert(!p1564_lock_wait(364900000,365000000));
+ assert(p1565_poster_rank("WeatherPoster")==6 && p1565_poster_rank("UnityPosterExtension")==7 && p1565_poster_rank("ExtragalacticPoster")==8);
+ assert(!p1565_poster_rank("WeatherPoster2")&&!p1565_poster_rank("backboardd"));
+ assert(p1565_open_phase(true,"CollectionsPoster",35984000)==1);
+ assert(p1565_open_phase(true,"WeatherPoster",337897000)==2);
+ assert(!p1565_open_phase(true,"PosterBoard",19999999)&&!p1565_open_phase(true,"PosterBoard",90000000));
+ assert(!p1565_open_phase(true,"PosterBoard",314999999)&&!p1565_open_phase(true,"PosterBoard",380000000));
+ assert(p1565_wait(1,36000000,36079999)&&!p1565_wait(1,36000000,36080000));
+ assert(p1565_wait(2,338000000,338399999)&&!p1565_wait(2,338000000,338400000));
+ assert(!p1565_wait(2,379900000,380000000)&&!p1565_wait(2,338000000,337999999));
+ assert(!p1565_stagger_us(1,"WeatherPoster")&&!p1565_stagger_us(2,"PosterBoard"));
+ assert(p1565_stagger_us(2,"ExtragalacticPoster")==70000);
+ assert(p1565_dual_window(1248000,0,1,314999)==1248000);
+ assert(p1565_dual_window(1248000,0,1,315000)==1053000);
+ assert(p1565_dual_window(1170000,1,1,337897)==962000);
+ assert(p1565_dual_window(949000,0,1,337897)==949000);
+ assert(p1565_dual_window(650000,1,1,337897)==650000);
+ assert(p1565_dual_window(0,0,1,380000)==0 && p1565_dual_window(0,0,0,337897)==0);
+ for(unsigned cc=0;cc<256;cc++){unsigned state=cc&7;assert(p1565_cc_class(true,(uint8_t)cc)==(state<=2?state:3));assert(p1565_cc_class(false,(uint8_t)cc)==4);}
  size_t room=0;unsigned allocations=0;
  for(size_t n=0;n<506;n++){size_t next=p1564_forward_room(n,room);assert(next>n);if(next!=room)allocations++;room=next;}
  assert(room==512&&allocations==3&&p1564_forward_room(SIZE_MAX/sizeof(void*),SIZE_MAX/sizeof(void*))==0);
@@ -41,6 +61,6 @@ int main(void){
   p1564_upload_row(actual+8,from,row,used,m&1,m&2);
   assert(!memcmp(actual,expected,sizeof(actual)));
  }
- puts("PASS P1564 exact scope, bounded wait, geometric selector table and byte-for-byte row conversion with canaries");
+ puts("PASS P1565 dual cap, exact eight-process scope, early/late coordination bounds and vendor CCStat; P1564 row equivalence retained");
  return 0;
 }

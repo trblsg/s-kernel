@@ -597,6 +597,9 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			grep -aq 'p1564-registration:' obj/HakiosMetal && grep -aq 'p1564-open-coord:' obj/HakiosMetalVK.dylib || {
 				echo "build.sh: missing P1564 Metal initialization witnesses"; exit 1;
 			}
+			grep -aq 'p1565-dlopen:' obj/HakiosMetal && grep -aq 'p1565-open-coord:' obj/HakiosMetalVK.dylib || {
+				echo "build.sh: missing P1565 Poster coordination witnesses"; exit 1;
+			}
 			cp $V/libmetal2vulkan.dylib obj/
 			# m2v_test and its metallib only where Xcode made them (not on Linux)
 			[ -f $V/m2v_test ] && [ -f $V/m2v_test.metallib ] && cp $V/m2v_test $V/m2v_test.metallib obj/
@@ -667,6 +670,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 				-framework IOKit -framework IOSurface -lobjc $M/libOSMesa.8.dylib -o obj/libhakios.gl.dylib \
 				src/eagl.c src/gl_osmesa.c
 			grep -aq 'p1564-first-upload:' obj/libhakios.gl.dylib || { echo "build.sh: missing P1564 upload witness"; exit 1; }
+			grep -aq 'p1565-mirror-probe:' obj/libhakios.gl.dylib || { echo "build.sh: missing P1565 mirror witness"; exit 1; }
 			$DYN -framework CoreFoundation -framework IOKit $M/libOSMesa.8.dylib -o obj/gl_test src/gl_test.c
 			# ... and what this GPU makes of an unsigned integer turned into a float (src/u2f_test.c)
 			$DYN $M/libOSMesa.8.dylib -o obj/u2f_test src/u2f_test.c

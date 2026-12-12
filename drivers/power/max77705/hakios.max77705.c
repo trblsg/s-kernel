@@ -581,6 +581,8 @@ static bool p1553_irq_drain(bool force,uint8_t *latch){
     return event_ok;
 }
 static void p1553_irq_observe(void){(void)p1553_irq_drain(false,NULL);}
+static unsigned p1565_cc_classes[5],p1565_cc_cdp_no_conn,p1565_cc_coherent_sink;
+static uint64_t p1565_cc_first,p1565_cc_last,p1565_boot_switch;
 static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
@@ -595,10 +597,20 @@ static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     __atomic_store_n(&p1552_cc_at,valid?mach_absolute_time():0,__ATOMIC_RELEASE);
     /* Passive raw-state witness, from the existing sole USB observer.
      * No new I2C, mailbox operation, mask or attach state writes. */
-    static bool profile_known,profile63;
+    static bool profile_known,profile63,profile65;
     static uint64_t last_tuple,last_report;
     static unsigned rows;
-    if(!profile_known){profile63=hakios_p1563_requested()!=0;profile_known=true;}
+    if(!profile_known){profile63=hakios_p1563_requested()!=0;profile65=hakios_p1565_requested()!=0;profile_known=true;}
+    if(profile65 && watch){
+        uint64_t now=mach_absolute_time(),zero=0;
+        (void)__atomic_compare_exchange_n(&p1565_cc_first,&zero,now,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1565_cc_last,now,__ATOMIC_RELAXED);
+        unsigned cls=p1565_cc_class(valid,cc[0]);
+        __atomic_fetch_add(&p1565_cc_classes[cls],1u,__ATOMIC_RELAXED);
+        if(cls==0 && bc==0x82)__atomic_fetch_add(&p1565_cc_cdp_no_conn,1u,__ATOMIC_RELAXED);
+        unsigned pin=cc[0]>>6,rp=(cc[0]>>4)&3u;
+        if(cls==1 && (pin==1 || pin==2) && rp)__atomic_fetch_add(&p1565_cc_coherent_sink,1u,__ATOMIC_RELAXED);
+    }
     if(profile63 && watch && rows<24u){
         uint64_t tuple=(uint64_t)bc|((uint64_t)cc[0]<<8)|((uint64_t)cc[1]<<16)|((uint64_t)cc[2]<<24)|((uint64_t)cc[3]<<32)|((uint64_t)valid<<40);
         uint64_t now=mach_absolute_time(),span=0;
@@ -869,6 +881,16 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
+static int p1565_attach_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned c[5];for(unsigned i=0;i<5;i++)c[i]=__atomic_load_n(&p1565_cc_classes[i],__ATOMIC_RELAXED);
+    uint64_t boot=__atomic_load_n(&p1565_boot_switch,__ATOMIC_ACQUIRE);
+    char out[320];snprintf(out,sizeof(out),"version=1 no_conn=%u sink=%u source=%u other=%u invalid=%u cdp_no_conn=%u coherent_sink=%u first=%llu last=%llu boot_attempted=%u boot_result=%u scope=sample_counts_not_charge_permission",
+        c[0],c[1],c[2],c[3],c[4],__atomic_load_n(&p1565_cc_cdp_no_conn,__ATOMIC_RELAXED),__atomic_load_n(&p1565_cc_coherent_sink,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1565_cc_first,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1565_cc_last,__ATOMIC_RELAXED),(unsigned)(boot>>32),(unsigned)boot);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1565_attach_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1565_attach_stats,"A","Vendor CCStat observation counts");
 static int p1564_switch(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned v=__atomic_load_n(&p1564_ctrl1_result,__ATOMIC_ACQUIRE);
@@ -1677,6 +1699,7 @@ battery_thread(void *arg, __unused wait_result_t result)
 			uint32_t e2 = e1 ? e1 : hakios_hsi2c_message(&bus, 0x25, false, w2, 2, true);
 
 			say("max77705: usb switch: CONTROL1 = 0x09 (D+/D- to the AP's USB): %s (%x)\n", e2 ? "FAILED" : "written", e2);
+            if(hakios_p1565_requested())__atomic_store_n(&p1565_boot_switch,(1ull<<32)|e2,__ATOMIC_RELEASE);
             if(hakios_p1564_requested())say("p1564-switch-boot: at=%llu write_result=%x scope=existing_startup_write_not_readback\n",(unsigned long long)mach_absolute_time(),e2);
 			if (kernel_thread_start(usbsw_thread, NULL, &thread) == KERN_SUCCESS) {
 				thread_deallocate(thread);

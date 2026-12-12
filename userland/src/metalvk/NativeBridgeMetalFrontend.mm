@@ -1246,7 +1246,7 @@ static bool s9P1UserDictionaryOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0;
+  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
  }();
  return enabled;
 }
@@ -1256,7 +1256,7 @@ static bool s9P1560On() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0;
+  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
  }();
  return enabled;
 }
@@ -1273,7 +1273,7 @@ static bool s9P1562PosterOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0;
+  return s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
  }();
  return on;
 }
@@ -3024,12 +3024,20 @@ static void p1564Routine(const char *line){
  if(native_bridge_metal_log_hook)native_bridge_metal_log_hook(line);
  else NSLog(@"%s",line);
 }
+static bool p1565OpenEnabled(){
+ static const bool on=[] {
+  if(!p1565_poster_rank(getprogname()))return false;
+  char args[4096]={};size_t n=sizeof(args)-1;
+  if(sysctlbyname("kern.bootargs",args,&n,nullptr,0)!=0 || n>=sizeof(args))return false;
+  args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0;
+ }();return on;
+}
 static bool p1564OpenEnabled(){
  static const bool on=[] {
   if(!p1564_poster_name(getprogname()))return false;
   char args[4096]={};size_t n=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&n,nullptr,0)!=0 || n>=sizeof(args))return false;
-  args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0;
+  args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
  }();
  return on;
 }
@@ -3040,27 +3048,40 @@ struct P1564OpenRelease {~P1564OpenRelease(){p1275Unlock();p1564Observe=false;}}
 /* Read-only advisory lock on the existing root-owned ICD inode. No
  * shared writable path, no lock-file creation, no forced unlock. */
 static void p1275Coordinate(const char *loader,unsigned flags){
- const bool paired=p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
+ const unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
+ const bool paired=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  if((!(flags&4u) && !paired) || !loader || (strcmp(loader,"/redwood/lib/libvulkan_panfrost.dylib") &&
       strcmp(loader,"/redwood/lib/libvulkan_panfrost_opt.dylib")))return;
  const char *name=getprogname();if(!name)return;
  const char *const eligible[]={"PosterBoard","CollectionsPoster","PridePosterExtension","EmojiPosterExtension","GradientPosterExtension"};
  bool allowed=false;for(const char *p:eligible)if(!strcmp(name,p))allowed=true;
- if(!allowed)return;
- uint64_t start=mach_absolute_time(),began=nowUs();unsigned outcome=3;
- int fd=open(loader,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+ if(!allowed && !phase)return;
+ uint64_t start=mach_absolute_time(),began=nowUs();unsigned outcome=3,step=1;int fault=0;
+ /* The existing signed plugin file is common to stock and opt ICDs.
+  * Never create a lock file or change permissions; inability to open
+  * or validate it is a normal fail-open, not permission to bypass. */
+ const char *lockpath=phase?"/redwood/lib/HakiosMetal.bundle/HakiosMetalVK.dylib":loader;
+ int fd=open(lockpath,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+ if(fd<0)fault=errno;
  if(fd>=0){
   struct stat st={};
-  if(!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && !(st.st_mode&0022)){
+  step=2;int stat_result=fstat(fd,&st);if(stat_result)fault=errno;
+  if(!stat_result && S_ISREG(st.st_mode) && st.st_uid==0 && !(st.st_mode&0022)){
+   step=4;
    for(;;){
-    if(paired ? !p1564_lock_wait(began,nowUs()) : !(p1275_flags()&4u)){outcome=paired?2:4;break;}
-    if(!flock(fd,LOCK_EX|LOCK_NB)){p1275LockFd=fd;fd=-1;outcome=1;p1564Coordinated=paired;break;}
-    if(errno!=EWOULDBLOCK && errno!=EAGAIN && errno!=EINTR)break;
+    if(phase ? !p1565_wait(phase,began,nowUs()) : paired ? !p1564_lock_wait(began,nowUs()) : !(p1275_flags()&4u)){outcome=paired?2:4;break;}
+    if(!flock(fd,LOCK_EX|LOCK_NB)){p1275LockFd=fd;fd=-1;outcome=1;p1564Coordinated=paired;fault=0;break;}
+    fault=errno;
+    if(fault!=EWOULDBLOCK && fault!=EAGAIN && fault!=EINTR)break;
     if(nowUs()-began>=1800000ull){outcome=2;break;}
     usleep(20000);
    }
-  }
+  }else if(!stat_result){step=3;}
   if(fd>=0)close(fd);
+ }
+ if(phase){
+  char line[224];snprintf(line,sizeof(line),"p1565-open-coord: pid=%d phase=%u outcome=%u step=%u errno=%d wait_us=%llu held=%u scope=common_readonly_inode",getpid(),phase,outcome,step,fault,(unsigned long long)(nowUs()-began),(unsigned)p1564Coordinated);
+  p1564Routine(line);
  }
  if(paired){
   char line[192];snprintf(line,sizeof(line),"p1564-open-coord: pid=%d outcome=%u wait_us=%llu held=%u scope=bounded_poster_native_open",getpid(),outcome,(unsigned long long)(nowUs()-began),(unsigned)p1564Coordinated);
@@ -3122,7 +3143,8 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
 static bool openRuntimeDevice(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
  if(gDevice)return true;
  P1564OpenRelease release;
- p1564Observe=p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
+ unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
+ p1564Observe=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  gMissing=missing;gInFlight=[NSMutableSet set];
  struct p1274_stage t=p1274_stage_begin();
  unsigned mode=p1275_mode();unsigned flags=mode?mode-1:0;

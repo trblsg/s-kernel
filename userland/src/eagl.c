@@ -417,7 +417,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on,p1564_upload_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on,p1564_upload_on,p1565_mirror_on;
 static void p1562_route_report(unsigned sid){
     static unsigned reports;
     if(!p1562_route_on || __atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=16u)return;
@@ -1819,6 +1819,86 @@ target_to_surface(struct eagl *e, struct image *image)
  * the library says the mirror is the surface (HAKIOS_GL_MIRROR_FILL in the environment of a
  * library that keeps them in step, gfx's); false: fill it the usual way.
  */
+/* P1565: only inspect an already imported, unwrapped mirror. A few
+ * equal pixels are NOT proof of whole-image coherence. Never substitute
+ * the sampled data for the app texture or enable the Panfrost fast path.
+ * Read the CPU reference on either side of the GPU read, outside the
+ * GPU call, and require unchanged seed and identical reference bytes. */
+static bool p1565_mirror_cpu(IOSurfaceRef s,const size_t *x,const size_t *y,uint8_t out[5][4],uint32_t *seed){
+    if(IOSurfaceLock(s,kIOSurfaceLockReadOnly,NULL)!=0)return false;
+    const uint8_t *base=IOSurfaceGetBaseAddress(s);
+    size_t row=IOSurfaceGetBytesPerRow(s),alloc=IOSurfaceGetAllocSize(s);
+    bool ok=base && row && alloc;
+    *seed=IOSurfaceGetSeed(s);
+    for(unsigned i=0;i<5 && ok;i++){
+        if(x[i]>SIZE_MAX/4 || y[i]>SIZE_MAX/row){ok=false;break;}
+        size_t a=y[i]*row,b=x[i]*4;
+        if(b>row || row-b<4 || a>alloc || b>alloc-a || alloc-a-b<4){ok=false;break;}
+        memcpy(out[i],base+a+b,4);
+    }
+    if(IOSurfaceUnlock(s,kIOSurfaceLockReadOnly,NULL)!=0)ok=false;
+    return ok && IOSurfaceGetSeed(s)==*seed;
+}
+static void p1565_mirror_probe(struct eagl *e,struct image *image){
+    if(!p1565_mirror_on || !image->mirror || image->wrapped || image->invert || image->alpha_first ||
+       image->format!=GL_BGRA || image->type!=GL_UNSIGNED_BYTE || image->plane!=0 ||
+       image->width<2 || image->height<2 || image->bytes<1048576u || image->bytes>16777216u ||
+       !getprogname() || strcmp(getprogname(),"backboardd"))return;
+    uint64_t us=now_us();
+    if(us<20000000ull || us>=90000000ull || e->p12_saved_error)return;
+    const char *renderer=(const char *)glGetString(GL_RENDERER);
+    if(strcmp(hakios_gl_library(),"Mesa, off-screen (OSMesa)") || !renderer || !strstr(renderer,"Panfrost"))return;
+    static unsigned once;
+    if(__atomic_load_n(&once,__ATOMIC_ACQUIRE) || __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return;
+    int mc=0;size_t len=sizeof(mc);
+    unsigned reason=0,matched=0,informative=0;GLenum fbo=0,err=0;
+    uint32_t seed0=0,seed1=0;
+    uint8_t first[5][4]={{0}},last[5][4]={{0}},gpu[5][4]={{0}};
+    size_t w=(size_t)image->width,h=(size_t)image->height;
+    size_t x[5]={0,w-1,0,w-1,w/2},y[5]={0,0,h-1,h-1,h/2};
+    GLint read=0,pack=0,skipx=0,skipy=0,pbo=0,align=0;
+    GLuint probe=0;
+    uint64_t at=mach_absolute_time();
+    if(sysctlbyname("kern.hakios.thermal_max_mc",&mc,&len,NULL,0)!=0 || mc<1000 || mc>=62000){reason=1;goto done;}
+    err=glGetError();
+    if(err){e->p12_saved_error=err;reason=2;goto done;}
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+    glGetIntegerv(GL_PACK_ROW_LENGTH,&pack);
+    glGetIntegerv(0x0D04,&skipx); /* GL_PACK_SKIP_PIXELS */
+    glGetIntegerv(0x0D03,&skipy); /* GL_PACK_SKIP_ROWS */
+    glGetIntegerv(0x88ED,&pbo);  /* GL_PIXEL_PACK_BUFFER_BINDING */
+    glGetIntegerv(GL_PACK_ALIGNMENT,&align);
+    err=glGetError();
+    if(err || pack || skipx || skipy || pbo || (align!=1 && align!=2 && align!=4 && align!=8)){reason=3;goto done;}
+    if(!p1565_mirror_cpu(image->surface,x,y,first,&seed0)){reason=4;goto done;}
+    glGenFramebuffers(1,&probe);
+    if(!probe){err=glGetError();reason=5;goto done;}
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,probe);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,image->mirror,0);
+    fbo=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+    err=glGetError();
+    if(fbo==GL_FRAMEBUFFER_COMPLETE && !err){
+        for(unsigned i=0;i<5;i++){
+            uint8_t pixel[16]={0};
+            glReadPixels((GLint)x[i],(GLint)y[i],1,1,GL_BGRA,GL_UNSIGNED_BYTE,pixel);
+            err=glGetError();if(err)break;
+            memcpy(gpu[i],pixel,4);
+        }
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)read);
+    glDeleteFramebuffers(1,&probe);
+    {GLenum cleanup=glGetError();if(!err)err=cleanup;}
+    if(fbo!=GL_FRAMEBUFFER_COMPLETE || err){reason=6;goto done;}
+    if(!p1565_mirror_cpu(image->surface,x,y,last,&seed1) || seed0!=seed1 || memcmp(first,last,sizeof(first))){reason=7;goto done;}
+    for(unsigned i=0;i<5;i++){
+        if(!memcmp(first[i],gpu[i],4))matched++;
+        if(first[i][0] || first[i][1] || first[i][2] || first[i][3])informative++;
+    }
+    if(matched!=5)reason=8;else if(!informative)reason=9;
+done:
+    say("p1565-mirror-probe: at=%llu sid=%u reason=%u matched=%u informative=%u seed0=%u seed1=%u fbo=%x error=%x mc=%d scope=sampled_read_only_no_fast_path\n",
+        (unsigned long long)at,IOSurfaceGetID(image->surface),reason,matched,informative,seed0,seed1,fbo,err,mc);
+}
 static bool
 mirror_to_texture(struct eagl *e, struct image *image)
 {
@@ -1829,6 +1909,7 @@ mirror_to_texture(struct eagl *e, struct image *image)
 		fill = strstr(hakios_gl_library(), "gfx") != NULL;
 	}
 	if (!fill || image->mirror == 0) {
+        if(!fill)p1565_mirror_probe(e,image);
 		return false;
 	}
 	glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(GL_BGRA, GL_BGRA), image->width, image->height, 0, GL_BGRA,
@@ -6304,14 +6385,16 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1");
-        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
-        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
+        p1565_mirror_on=s9_has_boot_flag(arguments,"c65=1");
+        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || s9_has_boot_flag(arguments,"c65=1");
+        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || s9_has_boot_flag(arguments,"c65=1");
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1") || s9_has_boot_flag(arguments,"c65=1");
         p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;
             p1552_render_on=p1552_render_on && p1550_render_on;
             p1564_upload_on=p1564_upload_on && p1552_render_on;
+            p1565_mirror_on=p1565_mirror_on && p1564_upload_on;
         if(p1550_render_on)say("p1550-render: enabled=1 full_digest=1 no_new_sampling=1\n");
         if(p1550_render_on && p1551_render_on)say("p1551-render: exact original hash loop restored; duplicate query avoidance retained\n");
         if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");
