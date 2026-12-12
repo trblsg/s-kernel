@@ -158,6 +158,11 @@
 #include "hakios.p12781_active.h"
 #include "hakios.p12713_floor.h"
 #include "hakios.thermal_provider.h"
+#include "hakios.p1563_window.h"
+extern void hakios_p1566_account_enable(void);
+extern bool hakios_p1566_account_read(unsigned cpu,uint64_t *ticks);
+extern void hakios_p1566_shadow_config(uint32_t bigmask,bool boosted);
+extern uint64_t hakios_p1566_shadow_count(unsigned which,bool diff);
 #include "hakios.p12714_policy.h"
 #include "hakios.p152_policy.h"
 #include "hakios.p1546_policy.h"
@@ -882,6 +887,27 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, gov_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     policy_sysctl, "I", "the governor's policy: 1 as first, 3 scion, 2 scion without parking, 4 that with frame pacing (gov_policy=)");
 
 static uint64_t idle_before[MAX_CPUS];
+static bool p1566_on,p1566_prev_valid[MAX_CPUS];
+static uint64_t p1566_prev_low[MAX_CPUS];
+static unsigned p1566_fg[2],p1566_good[2],p1566_rows[8],p1566_streak[2];
+static uint64_t p1566_valid[2],p1566_invalid[2],p1566_applied[2],p1566_bypass[2];
+static unsigned p1566_last[2];
+static int p1566_bg_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[512];unsigned r[8];
+    for(unsigned i=0;i<8;i++)r[i]=__atomic_load_n(&p1566_rows[i],__ATOMIC_RELAXED);
+    snprintf(out,sizeof(out),"version=1 lit=%x big=%x valid=%llu/%llu invalid=%llu/%llu applied=%llu/%llu bypass=%llu/%llu cores=%x/%x/%x/%x/%x/%x/%x/%x shadow=%llu/%llu/%llu/%llu scope=independent_packed_total_fg_valid",
+        __atomic_load_n(&p1566_last[0],__ATOMIC_RELAXED),__atomic_load_n(&p1566_last[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_valid[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_valid[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_invalid[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_invalid[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_applied[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_applied[1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_bypass[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_bypass[1],__ATOMIC_RELAXED),
+        r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],
+        (unsigned long long)hakios_p1566_shadow_count(0,false),(unsigned long long)hakios_p1566_shadow_count(0,true),
+        (unsigned long long)hakios_p1566_shadow_count(1,false),(unsigned long long)hakios_p1566_shadow_count(1,true));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1566_bg_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1566_bg_stats,"A","Read-only background accounting and governor decisions");
 static uint64_t p142_idle_seq,p142_idle_at,p142_idle_ticks[8];
 static unsigned p142_idle_valid;
 static int p127142_cpu_idle(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
@@ -1809,6 +1835,8 @@ measure(uint64_t span)
 	const ml_topology_info_t *topology = ml_get_topology_info();
 
 	clusters[0].load = clusters[1].load = 0;
+    p1566_fg[0]=p1566_fg[1]=p1566_good[0]=p1566_good[1]=0;
+    if(p1566_on)for(unsigned j=0;j<8;j++)__atomic_store_n(&p1566_rows[j],0u,__ATOMIC_RELAXED);
 	clusters[0].online = clusters[1].online = 0;
 	clusters[0].sum_now = clusters[1].sum_now = 0;
 	memset(clusters[1].core_load, 0, sizeof(clusters[1].core_load));
@@ -1823,14 +1851,17 @@ measure(uint64_t span)
 		 * running. Keep its last idle count, so the window it comes back in does not look busy either.
 		 */
 		if (i < 32 && (hakios_cpu_exit_mask & (1u << i)) != 0) {
+            p1566_prev_valid[i]=false;
 			if (ml_cpu_idle_time((int)i, &idle)) {
 				idle_before[i] = idle;
 			}
 			continue;
 		}
 		if (!ml_cpu_idle_time((int)i, &idle)) {
+            p1566_prev_valid[i]=false;
 			continue;
 		}
+        bool idle_ok=idle>=idle_before[i] && idle-idle_before[i]<=span;
 		busy = span > idle - idle_before[i] ? span - (idle - idle_before[i]) : 0;
 		idle_before[i] = idle;
 		if (idle != 0) {
@@ -1841,6 +1872,16 @@ measure(uint64_t span)
 			continue;
 		}
 		c->online++;
+        if(p1566_on){
+            unsigned ci=c==&clusters[1]?1u:0u,fg=0,total=(unsigned)(100*busy/span);
+            uint64_t low=0;
+            bool ok=topology->cpus[i].cpu_id==i && hakios_p1566_account_read(i,&low);
+            bool valid=ok && idle_ok && p1566_prev_valid[i] && p1566_fg_pct(span,busy,p1566_prev_low[i],low,&fg);
+            p1566_prev_valid[i]=ok;
+            p1566_prev_low[i]=low;
+            if(valid){p1566_good[ci]++;p1566_fg[ci]=MAX(p1566_fg[ci],fg);}
+            if(i<8)__atomic_store_n(&p1566_rows[i],(valid?0x10000u:0u)|(total<<8)|(valid?fg:total),__ATOMIC_RELAXED);
+        }
 		c->load = MAX(c->load, (uint32_t)(100 * busy / span));
 		c->sum_now += (uint32_t)(100 * busy / span);
 		if (c == &clusters[1]) {
@@ -1956,6 +1997,31 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
 	    if(p127_floor_safe(p127)){floor=p127_floor_khz(p127);hakios_p127_metric(3,0,1);}
 	    else hakios_p127_metric(3,1,1);
 	}
+    /* P1566 changes only the rate input, not the safety/load/parking state.
+     * Unknown CPU accounting, any real interactive floor or floor experiment
+     * and storage activity retain the existing rate policy. */
+    if(p1566_on){
+        unsigned ci=c==&clusters[1]?1u:0u;
+        bool valid=c->online==4 && p1566_good[ci]==c->online;
+        bool allow=valid && gov_policy==2 && c->thermal==0 && temp_fresh(c) &&
+            scion_temp_ok(hakios_exynos_tmu_zone_now_mc(c->tmu_zone),0) &&
+            hakios_display_requested_on()==1 && !interactive(now) && !c->boost_floor &&
+            !__atomic_load_n(&fingers,__ATOMIC_ACQUIRE) &&
+            now>=__atomic_load_n(&p12_late_until,__ATOMIC_ACQUIRE) &&
+            !trial && !p127 && !p1533_busy() && !p1277_auto_blocks() &&
+            hakios_p124_ufs_safe() && !hakios_p124_ufs_busy();
+        unsigned cap=c->levels[level_at_most(c,ci?1066000u:1053000u)];
+        if(allow && p1566_fg[ci]<=20u){if(p1566_streak[ci]<3u)p1566_streak[ci]++;}
+        else p1566_streak[ci]=0;
+        allow=allow && p1566_streak[ci]>=3u;
+        unsigned bg=p1566_rated(c->load,p1566_fg[ci],c->cur,cap,allow);
+        if(valid)__atomic_fetch_add(&p1566_valid[ci],1,__ATOMIC_RELAXED);
+        else __atomic_fetch_add(&p1566_invalid[ci],1,__ATOMIC_RELAXED);
+        bool applied=bg<rated_load;
+        if(applied){rated_load=bg;__atomic_fetch_add(&p1566_applied[ci],1,__ATOMIC_RELAXED);}
+        else __atomic_fetch_add(&p1566_bypass[ci],1,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1566_last[ci],(valid?1u<<25:0)|(allow?1u<<24:0)|(c->load<<16)|((valid?p1566_fg[ci]:c->load)<<8)|rated_load,__ATOMIC_RELAXED);
+    }
 	/* The ordinary load governor is never capped by the trial. */
 	target = scion_rate(&c->rate, c->levels, c->n, c->cur, rated_load,
 	    MAX(floor, c->boost_floor), max, window);
@@ -1977,6 +2043,7 @@ decide(struct cluster *c, uint64_t now, uint32_t window)
 		c->sat++;
 	}
 	c->boost_floor = boost_floor(c, now);
+    if(p1566_on && (gov_policy!=2 || c->online!=4 || !c->cur))p1566_streak[c==&clusters[1]?1:0]=0;
 	if (c->online == 0 || c->cur == 0) {
 		return;
 	}
@@ -2681,6 +2748,17 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
 	log_every = second * log_seconds;
 	p1277_psci_query_once(); /* optional read-only capability SMC, no suspend */
+    p1566_on=hakios_p1566_requested()!=0;
+    uint32_t p1566_bigmask=0;
+    if(p1566_on){
+        const ml_topology_info_t *top=ml_get_topology_info();
+        for(unsigned i=0;i<top->num_cpus && i<MAX_CPUS;i++){
+            unsigned id=top->cpus[i].cpu_id;
+            if(id<32 && ((top->cpus[i].phys_id>>8)&0xff)==clusters[1].affinity)p1566_bigmask|=1u<<id;
+        }
+        hakios_p1566_shadow_config(p1566_bigmask,false);
+        hakios_p1566_account_enable();
+    }
 	measure(1);     /* the idle times so far, and which cores have been idle: the first window starts here */
 	for (;;) {
 		uint64_t now, ns, deadline, span_ms;
@@ -2768,6 +2846,19 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		decide(&clusters[0], now, (uint32_t)span_ms);
         if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].cur>=1053000u)p1533_tick(mach_absolute_time());
 		decide(&clusters[1], now, (uint32_t)span_ms);
+        if(p1566_on){
+            hakios_p1566_shadow_config(p1566_bigmask,
+                hakios_display_requested_on()==1 && interactive(now) && clusters[1].boost_floor &&
+                temp_fresh(&clusters[1]) && !clusters[1].thermal && ceiling_now(&clusters[1])>=1469000u);
+            static uint64_t last66;uint64_t bootns=0;absolutetime_to_nanoseconds(now,&bootns);
+            if(bootns>=320ull*NSEC_PER_SEC && bootns<350ull*NSEC_PER_SEC && (!last66 || now-last66>=second)){
+                last66=now;
+                say("p1566-bg: at=%llu lit=%x big=%x applied=%llu/%llu cores=%x/%x/%x/%x/%x/%x/%x/%x scope=total_fg_rated_not_qos_api\n",
+                    (unsigned long long)now,__atomic_load_n(&p1566_last[0],__ATOMIC_RELAXED),__atomic_load_n(&p1566_last[1],__ATOMIC_RELAXED),
+                    (unsigned long long)__atomic_load_n(&p1566_applied[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_applied[1],__ATOMIC_RELAXED),
+                    __atomic_load_n(&p1566_rows[0],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[1],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[2],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[3],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[4],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[5],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[6],__ATOMIC_RELAXED),__atomic_load_n(&p1566_rows[7],__ATOMIC_RELAXED));
+            }
+        }
         p1550_floor_auto_tick(mach_absolute_time());
         p1541_auto_tick(mach_absolute_time());
 		if(p1274_pending_finish){unsigned reason=p1274_pending_finish;p1274_pending_finish=0;p1274_finish(reason,mach_absolute_time());}

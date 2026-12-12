@@ -34,8 +34,9 @@ struct eagl {unsigned p12_saved_error;};
 #define kIOSurfaceLockReadOnly 1
 static bool p1565_mirror_on=true;
 static unsigned mode,locked,reads,created,deleted,logs,error,read_binding=19;
-static unsigned reason_seen,matched_seen,info_seen;
-static uint64_t now_us(void){return 36000000;}
+static unsigned reason_seen,matched_seen,info_seen,deferred,thermal_reads;
+static uint64_t mock_us=36000000;
+static uint64_t now_us(void){return mock_us;}
 static uint64_t mach_absolute_time(void){return 936000000;}
 static const char *mock_progname(void){return "backboardd";}
 #define getprogname mock_progname
@@ -43,7 +44,7 @@ static const char *hakios_gl_library(void){return "Mesa, off-screen (OSMesa)";}
 static const unsigned char *glGetString(GLenum e){assert(e==GL_RENDERER);return (const unsigned char *)"Mali-G72 (Panfrost)";}
 static int sysctlbyname(const char *n,void *out,size_t *len,void *in,size_t inlen){
  assert(!strcmp(n,"kern.hakios.thermal_max_mc")&&*len==sizeof(int)&&!in&&!inlen);
- *(int*)out=mode==5?65000:58000;return 0;
+ thermal_reads++;*(int*)out=mode==5?65000:58000;return 0;
 }
 static int IOSurfaceLock(IOSurfaceRef s,unsigned flag,void *seed){assert(s==&surf&&flag==1&&!seed&&!locked);if(mode==8)return 1;locked=1;return 0;}
 static int IOSurfaceUnlock(IOSurfaceRef s,unsigned flag,void *seed){assert(s==&surf&&flag==1&&!seed&&locked);locked=0;return 0;}
@@ -72,7 +73,8 @@ static void glReadPixels(GLint x,GLint y,int w,int h,GLenum f,GLenum t,void *out
 static void glDeleteFramebuffers(int n,GLuint *p){assert(n==1&&*p==77&&read_binding==19);deleted++;}
 static void say(const char *fmt,...){
  char line[512];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
- assert(sscanf(strstr(line,"reason="),"reason=%u matched=%u informative=%u",&reason_seen,&matched_seen,&info_seen)==3);
+ if(strstr(line,"p1566-mirror-defer:")){deferred++;return;}
+ assert(strstr(line,"reason=")&&sscanf(strstr(line,"reason="),"reason=%u matched=%u informative=%u",&reason_seen,&matched_seen,&info_seen)==3);
  logs++;
 }
 `+s.slice(a,b)+`
@@ -86,6 +88,13 @@ int main(int argc,char **argv){
  p1565_mirror_probe(&e,&im);p1565_mirror_probe(&e,&im);
  assert(!locked&&read_binding==19&&created==deleted);
  if(mode==7){assert(!logs&&!reads&&!created);return 0;}
+ if(mode==5){
+  assert(deferred==1 && thermal_reads==1 && !logs && !reads && !created);
+  mock_us+=1000000;mode=0;p1565_mirror_probe(&e,&im);assert(thermal_reads==1 && !reads);
+  mock_us+=1000000;p1565_mirror_probe(&e,&im);assert(thermal_reads==2 && reads==5 && logs==1 && matched_seen==5);
+  mock_us+=2000000;p1565_mirror_probe(&e,&im);assert(thermal_reads==2 && reads==5 && logs==1);
+  puts("PASS P1566 hot defer preserves ticket, rate limit, one actual sample");return 0;
+ }
  assert(logs==1);
  unsigned expected[]={0,8,7,6,3,1,2,0,4,9,6,4};
  assert(mode<sizeof(expected)/sizeof(expected[0])&&reason_seen==expected[mode]);

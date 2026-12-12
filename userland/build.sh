@@ -381,6 +381,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		$DYN -framework IOKit -o obj/mali_test src/mali_test.c
 		# which processes take the processors, every few seconds (src/cputop.c; rc.jobs.cputop)
 		$DYN -o obj/cputop src/cputop.c
+		grep -aq 'p1566-priority:' obj/cputop || { echo 'build.sh: missing P1566 priority witness'; exit 1; }
 		# S9: opt-in PID-level PosterBoard/backboardd CPU+memory sampler (poster_probe=1).
 		$DYN -o obj/poster_cost src/poster_cost.c
 		# Optional WidgetKit scheduling experiment; disabled unless widget_nice=N boot argument is set.
@@ -671,6 +672,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 				src/eagl.c src/gl_osmesa.c
 			grep -aq 'p1564-first-upload:' obj/libhakios.gl.dylib || { echo "build.sh: missing P1564 upload witness"; exit 1; }
 			grep -aq 'p1565-mirror-probe:' obj/libhakios.gl.dylib || { echo "build.sh: missing P1565 mirror witness"; exit 1; }
+			grep -aq 'p1566-mirror-defer:' obj/libhakios.gl.dylib || { echo 'build.sh: missing P1566 mirror defer witness'; exit 1; }
 			$DYN -framework CoreFoundation -framework IOKit $M/libOSMesa.8.dylib -o obj/gl_test src/gl_test.c
 			# ... and what this GPU makes of an unsigned integer turned into a float (src/u2f_test.c)
 			$DYN $M/libOSMesa.8.dylib -o obj/u2f_test src/u2f_test.c

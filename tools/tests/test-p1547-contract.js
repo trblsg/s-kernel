@@ -37,6 +37,13 @@ assert(m.includes('p1565_open_phase(p1565OpenEnabled()')&&m.includes('p1565_wait
 assert(lazy.indexOf('unsigned delay65=p1565_stagger_us')<lazy.indexOf('opener=dlopen(path, RTLD_NOW | RTLD_LOCAL)') && lazy.includes('p1565-dlopen:'));
 const gl65=r('userland/src/eagl.c');
 assert(gl65.includes('if(!fill)p1565_mirror_probe(e,image);')&&gl65.includes('scope=sampled_read_only_no_fast_path')&&gl65.includes('seed0!=seed1 || memcmp(first,last,sizeof(first))'));
+assert(t.includes('if(present66){if(present65 || efficient66!=1)return 0;'));
+const g66=r('drivers/power/exynos/hakios.exynos_cpufreq.c'),p66=r('xnu/files/processor.c');
+assert(g66.includes('p1566_fg_pct(span,busy,p1566_prev_low[i],low,&fg)')&&g66.includes('p1566_good[ci]==c->online')&&g66.includes('p1566_streak[ci]>=3u'));
+assert(p66.includes('hakios_p1566_remote_priority')&&p66.includes('hakios_p1566_placement_shadow'));
+assert(gl65.indexOf('p1566-mirror-defer:')<gl65.indexOf('if(__atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return;',gl65.indexOf('static void p1565_mirror_probe(')));
+assert(r('xnu/fork.sh').includes('p1566-scheduler.mjs'));
+console.log('PASS P1566 accounting, guarded background governor, shadow-only placement and thermal-before-ticket mirror');
 console.log('PASS P1565 bounded dual cap, common read-only lock and mirror qualification only');
 console.log('PASS P1564 paired profile, bounded Poster initialization and one-sink routine logs');
 console.log('PASS P1563 scheduled Poster observation and paired profile');

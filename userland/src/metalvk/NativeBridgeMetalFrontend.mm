@@ -1246,7 +1246,7 @@ static bool s9P1UserDictionaryOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
+  return s9_has_boot_flag(args,"p1_userdict=1")!=0 || s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
  }();
  return enabled;
 }
@@ -1256,7 +1256,7 @@ static bool s9P1560On() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
+  return s9_has_boot_flag(args,"c60=1")!=0 || s9_has_boot_flag(args,"c61=1")!=0 || s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
  }();
  return enabled;
 }
@@ -1273,7 +1273,7 @@ static bool s9P1562PosterOn() {
   char args[4096]={};size_t len=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&len,nullptr,0)!=0)return false;
   args[std::min(len,sizeof(args)-1)]=0;
-  return s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
+  return s9_has_boot_flag(args,"c62=1")!=0 || s9_has_boot_flag(args,"c63=1")!=0 || s9_has_boot_flag(args,"c64=1")!=0 || (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
  }();
  return on;
 }
@@ -3029,7 +3029,7 @@ static bool p1565OpenEnabled(){
   if(!p1565_poster_rank(getprogname()))return false;
   char args[4096]={};size_t n=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&n,nullptr,0)!=0 || n>=sizeof(args))return false;
-  args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0;
+  args[n]=0;return (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
  }();return on;
 }
 static bool p1564OpenEnabled(){
@@ -3037,7 +3037,7 @@ static bool p1564OpenEnabled(){
   if(!p1564_poster_name(getprogname()))return false;
   char args[4096]={};size_t n=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&n,nullptr,0)!=0 || n>=sizeof(args))return false;
-  args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0 || s9_has_boot_flag(args,"c65=1")!=0;
+  args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0 || (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
  }();
  return on;
 }

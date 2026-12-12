@@ -2536,6 +2536,26 @@ static struct {
 static uint32_t mali_trace;
 static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
+static unsigned p1566_wait_on;
+static uint64_t p1566_wait_all,p1566_wait_immediate,p1566_wait_slept,p1566_wait_failed,p1566_waitbo,p1566_waitbo_zero,p1566_waitbo_failed,p1566_waitbo_flush;
+void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
+void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed){
+    if(!__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED))return;
+    __atomic_fetch_add(&p1566_waitbo,1,__ATOMIC_RELAXED);
+    if(!seq)__atomic_fetch_add(&p1566_waitbo_zero,1,__ATOMIC_RELAXED);
+    if(!success)__atomic_fetch_add(&p1566_waitbo_failed,1,__ATOMIC_RELAXED);
+    if(flushed)__atomic_fetch_add(&p1566_waitbo_flush,1,__ATOMIC_RELAXED);
+}
+static int p1566_wait_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 all=%llu immediate=%llu slept=%llu failed=%llu waitbo=%llu seq0=%llu bo_failed=%llu surface_flush=%llu scope=all_waits_and_bo_subset_not_cpu_visibility",
+        (unsigned long long)__atomic_load_n(&p1566_wait_all,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_wait_immediate,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_wait_slept,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_wait_failed,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_waitbo,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_waitbo_zero,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1566_waitbo_failed,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1566_waitbo_flush,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1566_wait_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1566_wait_stats,"A","Read-only GPU wait and surface flush counters");
 static bool mali_worker_started;
 static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
 extern unsigned hakios_p1543_wake_active(void);
@@ -4316,11 +4336,19 @@ hakios_mali_wait(uint64_t seq, uint64_t timeout_ns)
 	nanoseconds_to_absolutetime(timeout_ns, &deadline);
 	deadline += mach_absolute_time();
 	lck_mtx_lock(&mali_queue_lock);
+    bool immediate=mali_done_seq>=seq,slept=false;
 	while (mali_done_seq < seq && timeout_ns != 0 && mach_absolute_time() < deadline) {
+        slept=true;
 		lck_mtx_sleep_deadline(&mali_queue_lock, LCK_SLEEP_DEFAULT, (event_t)&mali_done_seq, THREAD_UNINT, deadline);
 	}
 	done = mali_done_seq >= seq;
 	lck_mtx_unlock(&mali_queue_lock);
+    if(__atomic_load_n(&p1566_wait_on,__ATOMIC_RELAXED)){
+        __atomic_fetch_add(&p1566_wait_all,1,__ATOMIC_RELAXED);
+        if(immediate)__atomic_fetch_add(&p1566_wait_immediate,1,__ATOMIC_RELAXED);
+        if(slept)__atomic_fetch_add(&p1566_wait_slept,1,__ATOMIC_RELAXED);
+        if(!done)__atomic_fetch_add(&p1566_wait_failed,1,__ATOMIC_RELAXED);
+    }
 	return done;
 }
 
@@ -4429,6 +4457,7 @@ hakios_mali_init(void)
 	(void)PE_parse_boot_argn("mali_mhz", &mali_mhz, sizeof(mali_mhz));
 	(void)PE_parse_boot_argn("mali_acpm", &mali_acpm, sizeof(mali_acpm));
 	(void)PE_parse_boot_argn("mali_gov", &mali_gov, sizeof(mali_gov));
+    __atomic_store_n(&p1566_wait_on,hakios_p1566_requested()!=0,__ATOMIC_RELAXED);
 	(void)PE_parse_boot_argn("p122", &p122_enabled, sizeof(p122_enabled));
 	if(p122_enabled!=1)p122_enabled=0;
 	/* p12_gpu_boot_auto=1: Arm the existing guarded P9 automatic G3D screen-OFF gate after GPU initialization. */

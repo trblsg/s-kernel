@@ -433,9 +433,94 @@ processor_state_update_running_cluster_shared_rsrc(processor_t processor, thread
 
 #endif /* CONFIG_SCHED_EDGE */
 
+/* P1566: scheduler-state residency, adapted from Viva 0194.
+ * No allocation, logging, blocking or policy mutation on this path.
+ * A contested writer permanently disqualifies this CPU's observation.
+ * Reader never waits for a scheduler writer. */
+static unsigned p1566_account_on;
+static uint64_t p1566_shadow_mask;
+static uint64_t p1566_shadow_seen[2],p1566_shadow_diff[2];
+void hakios_p1566_shadow_config(uint32_t bigmask,bool boosted);
+void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri);
+uint64_t hakios_p1566_shadow_count(unsigned which,bool diff);
+void hakios_p1566_shadow_config(uint32_t bigmask,bool boosted){
+    __atomic_store_n(&p1566_shadow_mask,(uint64_t)bigmask|(boosted?1ull<<32:0),__ATOMIC_RELEASE);
+}
+uint64_t hakios_p1566_shadow_count(unsigned which,bool diff){
+    if(which>1)return 0;
+    return __atomic_load_n(diff?&p1566_shadow_diff[which]:&p1566_shadow_seen[which],__ATOMIC_RELAXED);
+}
+void hakios_p1566_placement_shadow(uint64_t idle,unsigned selected,int pri){
+    if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED) || selected>=32 || !(idle&(1ull<<selected)))return;
+    uint64_t config=__atomic_load_n(&p1566_shadow_mask,__ATOMIC_ACQUIRE);
+    uint32_t big=(uint32_t)config;
+    if(!big)return;
+    unsigned which;
+    uint32_t wanted;
+    if(pri>IDLEPRI && pri<=MAXPRI_THROTTLE){which=0;wanted=(uint32_t)idle&~big;}
+    else if(pri>=BASEPRI_USER_INITIATED && (config>>32)){which=1;wanted=(uint32_t)idle&big;}
+    else return;
+    if(!wanted)return;
+    __atomic_fetch_add(&p1566_shadow_seen[which],1,__ATOMIC_RELAXED);
+    if(!(wanted&(1u<<selected)))__atomic_fetch_add(&p1566_shadow_diff[which],1,__ATOMIC_RELAXED);
+}
+struct p1566_account { uint64_t seq,total,since; unsigned low,known,bad; };
+static struct p1566_account p1566_accounts[MAX_SCHED_CPUS];
+void hakios_p1566_account_enable(void);
+bool hakios_p1566_account_read(unsigned cpu,uint64_t *ticks);
+void hakios_p1566_remote_priority(processor_t processor);
+void hakios_p1566_account_enable(void)
+{
+    __atomic_store_n(&p1566_account_on,1u,__ATOMIC_RELEASE);
+}
+static void p1566_account_switch(processor_t processor,bool low)
+{
+    if(!__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED))return;
+    unsigned cpu=(unsigned)processor->cpu_id;
+    if(cpu>=MAX_SCHED_CPUS)return;
+    struct p1566_account *s=&p1566_accounts[cpu];
+    if(__atomic_load_n(&s->bad,__ATOMIC_RELAXED))return;
+    uint64_t q=__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST);
+    if((q&1u) || !__atomic_compare_exchange_n(&s->seq,&q,q+1,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){
+        __atomic_store_n(&s->bad,1u,__ATOMIC_SEQ_CST);return;
+    }
+    uint64_t now=mach_absolute_time(),since=__atomic_load_n(&s->since,__ATOMIC_RELAXED);
+    uint64_t total=__atomic_load_n(&s->total,__ATOMIC_RELAXED);
+    if(since && (now<since || ( __atomic_load_n(&s->low,__ATOMIC_RELAXED) && UINT64_MAX-total<now-since))){
+        __atomic_store_n(&s->bad,1u,__ATOMIC_SEQ_CST);
+    }else if(since && __atomic_load_n(&s->low,__ATOMIC_RELAXED)){
+        __atomic_store_n(&s->total,total+now-since,__ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&s->since,now,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->low,(unsigned)low,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->known,1u,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->seq,q+2,__ATOMIC_SEQ_CST);
+}
+/* A remote active thread's priority can change before the AST check.
+ * Count that interval as foreground until a local state update proves low. */
+void hakios_p1566_remote_priority(processor_t processor)
+{
+    p1566_account_switch(processor,false);
+}
+bool hakios_p1566_account_read(unsigned cpu,uint64_t *ticks)
+{
+    if(!ticks || cpu>=MAX_SCHED_CPUS || !__atomic_load_n(&p1566_account_on,__ATOMIC_ACQUIRE))return false;
+    struct p1566_account *s=&p1566_accounts[cpu];
+    uint64_t q=__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST);
+    if((q&1u) || __atomic_load_n(&s->bad,__ATOMIC_SEQ_CST) || !__atomic_load_n(&s->known,__ATOMIC_RELAXED))return false;
+    uint64_t total=__atomic_load_n(&s->total,__ATOMIC_RELAXED),since=__atomic_load_n(&s->since,__ATOMIC_RELAXED);
+    unsigned low=__atomic_load_n(&s->low,__ATOMIC_RELAXED);
+    uint64_t now=mach_absolute_time();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if(__atomic_load_n(&s->seq,__ATOMIC_SEQ_CST)!=q || __atomic_load_n(&s->bad,__ATOMIC_SEQ_CST) || !since || now<since)return false;
+    if(low && UINT64_MAX-total<now-since)return false;
+    *ticks=total+(low?now-since:0);return true;
+}
+
 void
 processor_state_update_idle(processor_t processor)
 {
+    p1566_account_switch(processor,false);
 	processor->current_pri = IDLEPRI;
 	processor->current_sfi_class = SFI_CLASS_KERNEL;
 	processor->current_recommended_pset_type = PSET_SMP;
@@ -458,6 +543,10 @@ processor_state_update_idle(processor_t processor)
 void
 processor_state_update_from_thread(processor_t processor, thread_t thread, boolean_t pset_lock_held)
 {
+    if(__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED)){
+        bool local=processor==current_processor() && processor->active_thread==thread;
+        p1566_account_switch(processor,local && !(thread->state & TH_IDLE) && thread->sched_pri>IDLEPRI && thread->sched_pri<=MAXPRI_THROTTLE);
+    }
 	processor->current_pri = thread->sched_pri;
 	processor->current_sfi_class = thread->sfi_class;
 	processor->current_recommended_pset_type = recommended_pset_type(thread);
@@ -487,6 +576,10 @@ void
 processor_state_update_explicit(processor_t processor, int pri, sfi_class_id_t sfi_class,
     pset_cluster_type_t pset_type, perfcontrol_class_t perfctl_class, thread_urgency_t urgency, __unused sched_bucket_t bucket)
 {
+    if(__atomic_load_n(&p1566_account_on,__ATOMIC_RELAXED)){
+        /* Explicit dispatch/priority hints need not denote a running thread. */
+        p1566_account_switch(processor,false);
+    }
 	processor->current_pri = pri;
 	processor->current_sfi_class = sfi_class;
 	processor->current_recommended_pset_type = pset_type;

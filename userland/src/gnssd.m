@@ -1516,8 +1516,8 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
-        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5)){p1563_gnss_on=p[2]=='3' || p[2]=='4' || p[2]=='5';p1562_gnss_on=p[2]=='2' || p1563_gnss_on;p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5)) || !strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
+        if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5))){p1563_gnss_on=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6';p1562_gnss_on=p[2]=='2' || p1563_gnss_on;p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
         if(!strncmp(p,"c58=1",5))p1558_status_on=true;
     }

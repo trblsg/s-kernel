@@ -83,7 +83,7 @@ static bool p1565LazyOn(){
         if(!p1565_poster_rank(getprogname()))return false;
         char args[4096]={};size_t n=sizeof(args)-1;
         if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
-        args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0;
+        args[n]=0;return (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0);
     }();return on;
 }
 static bool p1564RegistrationOn(){
@@ -91,7 +91,7 @@ static bool p1564RegistrationOn(){
         if(!p1565_poster_rank(getprogname()))return false;
         char args[4096]={};size_t n=sizeof(args)-1;
         if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
-        args[n]=0;return s9_has_boot_flag(args,"c65=1")!=0 || (p1564_poster_name(getprogname()) && s9_has_boot_flag(args,"c64=1")!=0);
+        args[n]=0;return (s9_has_boot_flag(args,"c65=1")!=0 || s9_has_boot_flag(args,"c66=1")!=0) || (p1564_poster_name(getprogname()) && s9_has_boot_flag(args,"c64=1")!=0);
     }();return on;
 }
 

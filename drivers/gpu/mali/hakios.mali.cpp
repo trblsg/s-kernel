@@ -74,6 +74,7 @@ void hakios_mali_room(void);
 bool hakios_mali_refused(uint32_t owner);
 void hakios_mali_forget(uint32_t owner);
 bool hakios_mali_wait(uint64_t seq, uint64_t timeout_ns);
+void hakios_p1566_waitbo_observe(uint64_t seq,bool success,bool flushed);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 void HakiosMaliReap(void);
@@ -1273,15 +1274,17 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 			}
 		}
 		ret = seq == 0 || hakios_mali_wait(seq, timeout > 0 ? (uint64_t) timeout : 0) ? kIOReturnSuccess : kIOReturnTimeout;
+        bool flushed=false;
 		if (selector == kPanfrostWaitBO && ret == kIOReturnSuccess && seq != 0) {
 			/* the program is about to read what the GPU wrote: a surface's lines invalidated (flushSurface) */
 			IOLockLock(gMaliLock);
 			b = buffer(r.wait.handle);
 			if (b != NULL && b->surface != NULL) {
-				flushSurface(b->surface);
+				flushSurface(b->surface);flushed=true;
 			}
 			IOLockUnlock(gMaliLock);
 		}
+        if(selector==kPanfrostWaitBO)hakios_p1566_waitbo_observe(seq,ret==kIOReturnSuccess,flushed);
 		if (args->structureOutput != NULL && args->structureOutputSize >= size) {
 			memcpy(args->structureOutput, &r, size);
 			args->structureOutputSize = (uint32_t) size;

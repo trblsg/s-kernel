@@ -60,7 +60,7 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
-static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on;
+static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on,p1566_cpu_on;
 static unsigned p1557_prev_look,p1557_retry_looks;
 static bool p1557_pair_fresh(int pid,uint64_t at,unsigned look,uint32_t numer,uint32_t denom){
     return p1553_prev_unique && p1552_prev_n && p1552_prev_at &&
@@ -72,7 +72,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1565_cpu_on=p[1]=='6' && p[2]=='5';p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5');p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5');p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5)) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1566_cpu_on=p[1]=='6' && p[2]=='6';p1565_cpu_on=p[1]=='6' && (p[2]=='5' || p[2]=='6');p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6');p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6');p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || p[2]=='7' || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
@@ -118,6 +118,26 @@ static void p1552_threads(int pid,uint64_t at){
     memcpy(p1552_prev,p1552_cur,read*sizeof(p1552_cur[0]));p1552_prev_n=read;p1552_prev_at=at;p1552_prev_pid=pid;
 }
 
+/* Bounded effective-priority snapshots in the already scheduled
+ * process sampling window. Raw libproc cumulative time, not QoS class
+ * or proof of the priority throughout an interval. */
+static void p1566_priority_snapshot(int pid,uint64_t at,unsigned which){
+    static unsigned looks[2];
+    if(which>1 || pid<=0 || looks[which]>=2)return;
+    looks[which]++;
+    uint64_t ids[16]={0};int bytes=proc_pidinfo(pid,28,0,ids,sizeof(ids));
+    unsigned count=bytes>0 && bytes<=(int)sizeof(ids) && bytes%(int)sizeof(ids[0])==0?(unsigned)bytes/sizeof(ids[0]):0;
+    unsigned read=0,low=0,mid=0,high=0;
+    for(unsigned i=0;i<count;i++){
+        struct p1552_threadinfo t={0};
+        if(!ids[i] || proc_pidinfo(pid,15,ids[i],&t,sizeof(t))!=(int)sizeof(t))continue;
+        read++;if(t.curpri<=4)low++;else if(t.curpri<31)mid++;else high++;
+        printf("p1566-priority: at=%llu pid=%d tid=%llu current=%d base=%d run=%d user_raw=%llu sys_raw=%llu scope=point_priority\n",
+            (unsigned long long)at,pid,(unsigned long long)ids[i],t.curpri,t.priority,t.run_state,(unsigned long long)t.user,(unsigned long long)t.system);
+    }
+    printf("p1566-priority-summary: at=%llu pid=%d look=%u read=%u low=%u mid=%u high=%u truncated=%u scope=thread_counts_not_cpu_share\n",
+        (unsigned long long)at,pid,looks[which],read,low,mid,high,bytes>=(int)sizeof(ids));
+}
 #define MAX_PROCS       2048
 #define SHOWN           10
 
@@ -320,7 +340,7 @@ main(int argc, char **argv)
 			double span = (double)(at - before);
 			printf("cputop: %llu s: %.0f%% in all:", (unsigned long long)((at - start) * timebase.numer / timebase.denom / 1000000000ull),
 			    span > 0 ? 100.0 * (double)all / span : 0);
-            int p1552_backboard=0;double p1562_poster_percent=0;
+            int p1552_backboard=0,p1566_poster=0,p1566_running=0;double p1562_poster_percent=0;
 			for (int i = 0; i < n && shown < SHOWN; i++) {
 				char name[64] = "?";
 				double percent = span > 0 ? 100.0 * (double)shares[i].time / span : 0;
@@ -331,6 +351,7 @@ main(int argc, char **argv)
 				proc_name(shares[i].pid, name, sizeof(name));
                 if(p1562_cpu_on && (strstr(name,"Poster") || !strcmp(name,"PosterBoard")))p1562_poster_percent+=percent;
                 if(p1552 && !strcmp(name,"backboardd"))p1552_backboard=shares[i].pid;
+                if(p1566_cpu_on && percent>=10.0){if(!strcmp(name,"PosterBoard"))p1566_poster=shares[i].pid;else if(!strcmp(name,"runningboardd"))p1566_running=shares[i].pid;}
 				printf(" %s[%d] %.0f%%", name, shares[i].pid, percent);
 				shown++;
 			}
@@ -358,6 +379,10 @@ main(int argc, char **argv)
                     else printf("p1560-burst: at=%llu span_ticks=%llu total_ticks=%llu left=%u hottest=%d scope=process_cpu_not_wakeups\n",
                         (unsigned long long)at,(unsigned long long)(at-before),(unsigned long long)all,p1560_fast_left,mc);
                 }
+            }
+            if(p1566_cpu_on && p1560_fast_left && (p1566_poster || p1566_running) && span>0){
+                uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
+                if(boot_s>=330 && boot_s<345){int mc=p141_read_int("kern.hakios.thermal_max_mc");if(mc>=1000 && mc<64000){p1566_priority_snapshot(p1566_poster,at,0);p1566_priority_snapshot(p1566_running,at,1);}}
             }
             bool p1552_sampled=false;
             if(p1552 && !p1560_fast_left && p1552_looks<8u && look>=p1552_next_look && p1552_backboard && span>0 && (double)all/span<=0.30 &&
