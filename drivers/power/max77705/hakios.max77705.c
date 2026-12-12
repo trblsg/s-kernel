@@ -712,6 +712,13 @@ SYSCTL_PROC(_kern_hakios,OID_AUTO,p1557_cc_handoff,CTLTYPE_STRING|CTLFLAG_RD|CTL
  * exact initial historical event. Never clear the current quarantine.
  * Any new CC/PD/UIC event or failed drain permanently ends this audit. */
 static unsigned p1558_audit_reason;
+static unsigned p1564_ctrl1_result; /* bit16 attempted, low16 signed readback */
+static bool p1564_ctrl1_admit(unsigned cursor,unsigned request){
+    uint64_t w=__atomic_load_n(&p1557_cc_result,__ATOMIC_ACQUIRE);
+    return hakios_p1564_requested() && request==3u && cursor==4u && (w>>48)==1u &&
+        (uint16_t)w<=255u && (uint16_t)(w>>16)<=255u && (uint16_t)(w>>32)<=255u &&
+        !__atomic_load_n(&p1564_ctrl1_result,__ATOMIC_ACQUIRE);
+}
 static bool p1558_history_ok(void){
     if(!__atomic_load_n(&p1554_irq_ready[0],__ATOMIC_ACQUIRE) ||
        __atomic_load_n(&p1554_irq_count,__ATOMIC_ACQUIRE)!=1u)return false;
@@ -803,7 +810,8 @@ static bool p1561_drain(unsigned *cursor,bool sent,uint8_t *irq,unsigned request
     return true;
 }
 static int p1561_cc_read(uint8_t opcode,unsigned *cursor,unsigned request){
-    if(opcode!=0x0b && opcode!=0x0d && opcode!=0x0f)return -1;
+    if(opcode!=0x0b && opcode!=0x0d && opcode!=0x0f &&
+       !(opcode==OPCODE_CTRL1_R && p1564_ctrl1_admit(*cursor,request)))return -1;
     uint8_t irq[3]={0},answer[2]={0};
     if(!p1561_live(*cursor,request) || !p1561_drain(cursor,false,irq,request))return -2;
     uint8_t w1[2]={OPCODE_WRITE,opcode},w2[2]={OPCODE_WRITE_END,0};
@@ -844,6 +852,14 @@ static void p1558_cc_controls(bool bc_ok,uint8_t bc){
     if(b>=0)c=txn?p1561_cc_read(0x0f,&cursor,request):p1558_cc_read(0x0f);
     __atomic_store_n(&p1557_cc_result,(1ull<<48)|(uint16_t)a|((uint64_t)(uint16_t)b<<16)|((uint64_t)(uint16_t)c<<32),__ATOMIC_RELEASE);
     say("p1558-cc-controls: request=%u ccctrl1=%d ccctrl2=%d ccctrl3=%d scope=diagnostic_not_permission\n",request,a,b,c);
+    /* One post-audit CONTROL1 read, only after all three fresh retained
+     * completions, on non-quarantined request3. It confirms the data
+     * switch after startup, not CC attach or permission to raise current. */
+    if(txn && p1564_ctrl1_admit(cursor,request)){
+        int v=p1561_cc_read(OPCODE_CTRL1_R,&cursor,request);
+        __atomic_store_n(&p1564_ctrl1_result,0x10000u|(uint16_t)v,__ATOMIC_RELEASE);
+        say("p1564-switch-read: result=%d cursor=%u scope=post_audit_control1_not_attach\n",v,cursor);
+    }
 }
 static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
@@ -853,7 +869,14 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
-/* p1559_cc_battery is defined with its owning state in hakios.p1551_input.h. */
+static int p1564_switch(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned v=__atomic_load_n(&p1564_ctrl1_result,__ATOMIC_ACQUIRE);
+    char out[128];snprintf(out,sizeof(out),"version=1 attempted=%u control1=%d scope=post_audit_data_switch_not_attach",v>>16,(int)(int16_t)v);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1564_switch,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1564_switch,"A","Read-only CONTROL1 diagnostic");
+ /* p1559_cc_battery is defined with its owning state in hakios.p1551_input.h. */
 static void
 usbsw_thread(__unused void *arg, __unused wait_result_t result)
 {
@@ -1654,6 +1677,7 @@ battery_thread(void *arg, __unused wait_result_t result)
 			uint32_t e2 = e1 ? e1 : hakios_hsi2c_message(&bus, 0x25, false, w2, 2, true);
 
 			say("max77705: usb switch: CONTROL1 = 0x09 (D+/D- to the AP's USB): %s (%x)\n", e2 ? "FAILED" : "written", e2);
+            if(hakios_p1564_requested())say("p1564-switch-boot: at=%llu write_result=%x scope=existing_startup_write_not_readback\n",(unsigned long long)mach_absolute_time(),e2);
 			if (kernel_thread_start(usbsw_thread, NULL, &thread) == KERN_SUCCESS) {
 				thread_deallocate(thread);
 				usbsw_running = true;

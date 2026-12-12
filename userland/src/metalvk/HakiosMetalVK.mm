@@ -62,6 +62,9 @@
 #include "../hakios_metal_shown.h"
 #include "../p1274_user.h"
 #include "p12751_layout_abi.h"
+#include "s9_bootarg_flag.h"
+#include "p1564_init.h"
+#include <sys/sysctl.h>
 #include "../p12752_sampler.h"
 
 #if __has_feature(objc_arc)
@@ -75,6 +78,14 @@
 /* ---- what the plug-in says ------------------------------------------------------------------------------------------------------ */
 
 static int consoleFd = -2, fileFd = -2;
+static bool p1564RegistrationOn(){
+    static const bool on=[] {
+        if(!p1564_poster_name(getprogname()))return false;
+        char args[4096]={};size_t n=sizeof(args)-1;
+        if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
+        args[n]=0;return s9_has_boot_flag(args,"c64=1")!=0;
+    }();return on;
+}
 
 static void
 sayLine(const char *text)
@@ -96,6 +107,11 @@ sayLine(const char *text)
 	if (consoleFd == -2) {
 		consoleFd = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 	}
+    /* Preserve every line on console. Skip duplicate storage/NSLog only
+     * for exact routine rows and a complete successful console write. */
+    if(p1564RegistrationOn() && p1564_routine_log(text) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n){
+        pthread_mutex_unlock(&lock);return;
+    }
 	if (fileFd == -2) {
 		fileFd = open(LOG_FILE, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
 		/* the first process to write it may be root's: every process the device is shown to may add to it */
@@ -143,6 +159,9 @@ static id gDevice;                      /* the process's one device object, kept
 static uint64_t gRegistryID;
 static SEL *gForwarded;                 /* the selectors of _MTLDevice's that the class forwards until the device is open */
 static unsigned gForwardedCount;
+static size_t p1564ForwardCapacity;
+static unsigned p1564ForwardAllocations,p1564ProtocolVisits,p1564ProtocolDuplicates;
+static Protocol *__unsafe_unretained p1564Protocols[64];
 static char gWhy[512];                  /* why the device could not be opened, or what was opened */
 
 static uint64_t
@@ -608,11 +627,22 @@ forwardOne(SEL selector)
 		return;         /* none to forward, or the class has a method of its own for it (an answer, or forwarded already) */
 	}
 	if (class_addMethod(gClass, selector, (IMP)_objc_msgForward, method_getTypeEncoding(inherited))) {
+        if(p1564RegistrationOn()){
+            size_t room=p1564_forward_room(gForwardedCount,p1564ForwardCapacity);
+            if(room && room==p1564ForwardCapacity){gForwarded[gForwardedCount++]=selector;return;}
+            if(room){
+                SEL *grown=(SEL *)realloc(gForwarded,room*sizeof(SEL));
+                p1564ForwardAllocations++;
+                if(grown){gForwarded=grown;p1564ForwardCapacity=room;gForwarded[gForwardedCount++]=selector;return;}
+            }
+            /* The legacy single-entry allocation remains the OOM fallback. */
+        }
 		SEL *grown = (SEL *)realloc(gForwarded, (gForwardedCount + 1) * sizeof(SEL));
 
 		if (grown != NULL) {
 			gForwarded = grown;
 			gForwarded[gForwardedCount++] = selector;
+            if(p1564RegistrationOn()){p1564ForwardCapacity=gForwardedCount;p1564ForwardAllocations++;}
 		}
 	}
 }
@@ -657,6 +687,13 @@ forwardProtocol(Protocol *protocol)
 	if (protocol == NULL || strcmp(protocol_getName(protocol), "NSObject") == 0) {
 		return;
 	}
+    if(p1564RegistrationOn()){
+        for(unsigned n=0;n<p1564ProtocolVisits;n++)if(p1564Protocols[n]==protocol){p1564ProtocolDuplicates++;return;}
+        /* If the bounded set fills, traverse normally, never omit an
+         * unrecorded protocol or any required/optional method. */
+        if(p1564ProtocolVisits<sizeof(p1564Protocols)/sizeof(p1564Protocols[0]))
+            p1564Protocols[p1564ProtocolVisits++]=protocol;
+    }
 	for (int required = 0; required < 2; required++) {
 		struct objc_method_description *methods = protocol_copyMethodDescriptionList(protocol, required, YES, &count);
 
@@ -705,11 +742,13 @@ registerDevice(void)
 	if ((spi = objc_getProtocol("MTLDeviceSPI")) != NULL) {
 		class_addProtocol(gClass, spi);
 	}
+    uint64_t p1564_reg_at=p1564RegistrationOn()?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
 	forwardProtocol(@protocol(MTLDevice));
 	forwardProtocol(spi);
 	forwardBaseMethods();
 	if(p1275_user_boot()){@autoreleasepool {p1275_install_layout_shim();}}
 	objc_registerClassPair(gClass);
+    if(p1564_reg_at)say("p1564-registration: pid=%d selectors=%u allocations=%u protocols=%u duplicate_protocols=%u elapsed_us=%llu scope=registration_after_protocol_setup",getpid(),gForwardedCount,p1564ForwardAllocations,p1564ProtocolVisits,p1564ProtocolDuplicates,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-p1564_reg_at)/1000));
 	p12752_start_sampler(0);
 	if(p1275_user_boot())say("P1275 typed layout shim ABI=%u",p1275_layout_installed?1:0);
 	say("the class HakiosMetalDevice is registered (Metal on Vulkan, opened at first use; %u of _MTLDevice's methods forwarded "

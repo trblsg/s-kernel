@@ -82,6 +82,7 @@
 #include <unistd.h>
 
 #include "hakios.gl.h"
+#include "p1564_upload.h"
 #include "gl_stage_stats.h"   /* opt-in glstage=1: host-side GLES/scanout timing buckets */
 #include "s9_p4_frame_stats.h" /* runtime P4: passive frame/input evidence, no frame skipping */
 #include "s9_p5_frame_lab.h"  /* P5: bounded frame origin/proxy + wake burst (no new GL calls) */
@@ -416,7 +417,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on,p1564_upload_on;
 static void p1562_route_report(unsigned sid){
     static unsigned reports;
     if(!p1562_route_on || __atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=16u)return;
@@ -1602,12 +1603,16 @@ surface_to_texture(struct eagl *e, struct image *image)
 	if(p1279_gl_on)e->p1279.lock_us+=now_us()-p9at;
     p9at=p1279_gl_on?now_us():0;
     base = planar ? IOSurfaceGetBaseAddressOfPlane(surface, image->plane) : IOSurfaceGetBaseAddress(surface);
-	if ((image->invert || alpha_first) && (flipped = calloc(row, (size_t)image->height)) != NULL) {
+    bool p1564_scratch=p1564_upload_on && base && image->height>0 && image->width>0 &&
+        p1564_upload_span(row,(size_t)image->height,(size_t)image->width,pixel);
+	if ((image->invert || alpha_first) &&
+        (flipped = p1564_scratch?malloc(row*(size_t)image->height):calloc(row,(size_t)image->height)) != NULL) {
 		for (GLsizei y = 0; y < image->height; y++) {
 			const uint8_t *from = base + row * (size_t)(image->invert ? image->height - 1 - y : y);
 			uint8_t *to = flipped + row * (size_t)y;
 			size_t used = (size_t)image->width * pixel;     /* (the last row may end where its pixels do) */
 
+            if(p1564_scratch){p1564_upload_row(to,from,row,used,alpha_first,image->format==GL_BGRA);continue;}
 			if (!alpha_first) {
 				memcpy(to, from, used < row ? used : row);
 				continue;
@@ -1622,7 +1627,8 @@ surface_to_texture(struct eagl *e, struct image *image)
 		}
 		base = flipped;
 	}
-    if(p1279_gl_on)e->p1279.convert_us+=now_us()-p9at;
+    uint64_t p1564_convert=p1279_gl_on?now_us()-p9at:0;
+    if(p1279_gl_on)e->p1279.convert_us+=p1564_convert;
     uint64_t upload_span=0;
     bool adaptive_upload=e->p11_mode==2 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
     bool exact_upload=e->p11_mode==1 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
@@ -1644,12 +1650,20 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row);
     if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     e->p1552_unpack_elided+=2u*((unsigned)same_row+(unsigned)same_alignment);
+    bool p1564_report=false;
+    uint64_t p1564_elapsed=0;
     p9at=p1279_gl_on?now_us():0;
 	glTexImage2D(image->to, 0, (GLint)internal_format(image->internal, image->format), image->width, image->height, 0,
 	    image->format, image->type, base);
     if(p1279_gl_on){
         uint64_t elapsed=now_us()-p9at;
         e->p1279.teximage_us+=elapsed;e->p1279.upload_n++;e->p1279.upload_bytes+=row*(size_t)image->height;
+        if(p1564_upload_on && !image->p13_uploaded && (image->bytes>=1048576u || flipped)){
+            static unsigned p1564_upload_rows[2];
+            unsigned late=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)>=310000000000ull;
+            p1564_report=__atomic_fetch_add(&p1564_upload_rows[late],1u,__ATOMIC_RELAXED)<8u;
+            p1564_elapsed=elapsed;
+        }
         if(!image->p13_uploaded){e->p1279.p13_first_n++;e->p1279.p13_first_us+=elapsed;}
         else{e->p1279.p13_refill_n++;e->p1279.p13_refill_us+=elapsed;}
         image->p13_uploaded=true; /* first call, not a new correctness proof */
@@ -1699,7 +1713,12 @@ surface_to_texture(struct eagl *e, struct image *image)
 		}
 	}
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    bool p1564_used_scratch=p1564_scratch && flipped!=NULL;
 	free(flipped);
+    if(p1564_report)say("p1564-first-upload: at=%llu sid=%u w=%d h=%d row=%zu bytes=%zu wrapped=%u mirror=%u invert=%u alpha=%u scratch=%u convert_us=%llu teximage_us=%llu scope=first_call_not_gpu_completion\n",
+        (unsigned long long)mach_absolute_time(),IOSurfaceGetID(surface),image->width,image->height,row,row*(size_t)image->height,
+        (unsigned)image->wrapped,(unsigned)(image->mirror!=0),(unsigned)image->invert,(unsigned)alpha_first,
+        (unsigned)p1564_used_scratch,(unsigned long long)p1564_convert,(unsigned long long)p1564_elapsed);
     if(p1279_gl_on && image->seed!=seed)image->p12710_baseline_stale=true;
 	image->seed = seed;
 	e->uploads++;
@@ -6285,12 +6304,14 @@ install(void)
         p1279_gl_on=p122_enabled && s9_has_boot_flag(arguments,"p1279=1");
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
-        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1");
-        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1");
+        p1564_upload_on=s9_has_boot_flag(arguments,"c64=1");
+        p1562_route_on=s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
+        p1552_render_on=s9_has_boot_flag(arguments,"c52=1") || s9_has_boot_flag(arguments,"c53=1") || s9_has_boot_flag(arguments,"c54=1") || s9_has_boot_flag(arguments,"c55=1") || s9_has_boot_flag(arguments,"c56=1") || s9_has_boot_flag(arguments,"c57=1") || s9_has_boot_flag(arguments,"c58=1") || s9_has_boot_flag(arguments,"c59=1") || s9_has_boot_flag(arguments,"c60=1") || s9_has_boot_flag(arguments,"c61=1") || s9_has_boot_flag(arguments,"c62=1") || s9_has_boot_flag(arguments,"c63=1") || s9_has_boot_flag(arguments,"c64=1");
         p1551_render_on=s9_has_boot_flag(arguments,"c51=1") || p1552_render_on;
         p1550_render_on=p1279_gl_on && (s9_has_boot_flag(arguments,"c50=1") || p1551_render_on) &&
             sysctlbyname("kern.hakios.p1550_profile",&integrated,&integrated_size,NULL,0)==0 && integrated==1;
             p1552_render_on=p1552_render_on && p1550_render_on;
+            p1564_upload_on=p1564_upload_on && p1552_render_on;
         if(p1550_render_on)say("p1550-render: enabled=1 full_digest=1 no_new_sampling=1\n");
         if(p1550_render_on && p1551_render_on)say("p1551-render: exact original hash loop restored; duplicate query avoidance retained\n");
         if(p1543_wake_on)say("p1543-gl: enabled=1 scope=completed_frames\n");

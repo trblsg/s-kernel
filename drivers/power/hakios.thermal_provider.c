@@ -290,7 +290,8 @@ void hakios_p1546_mark_ready(void){
 }
 /* The charger worker can run before the first TMU publication. Parse the
  * same paired boot contract rather than depending on thermal enable order. */
-static bool p1563_flag(void){unsigned v=0;return PE_parse_boot_argn("c63",&v,sizeof(v)) && v==1;}
+static bool p1564_flag(void){unsigned v=0;return PE_parse_boot_argn("c64",&v,sizeof(v)) && v==1;}
+static bool p1563_flag(void){unsigned v=0;return (PE_parse_boot_argn("c63",&v,sizeof(v)) && v==1) || p1564_flag();}
 static bool p1562_flag(void){unsigned v=0;return (PE_parse_boot_argn("c62",&v,sizeof(v)) && v==1) || p1563_flag();}
 static bool p1561_flag(void){unsigned v=0;return (PE_parse_boot_argn("c61",&v,sizeof(v)) && v==1) || p1562_flag();}
 static bool p1560_flag(void){unsigned v=0;return (PE_parse_boot_argn("c60",&v,sizeof(v)) && v==1) || p1561_flag();}
@@ -315,6 +316,8 @@ unsigned hakios_p1548_requested(void){
     unsigned efficient61=0;bool present61=PE_parse_boot_argn("c61",&efficient61,sizeof(efficient61));
     unsigned efficient62=0;bool present62=PE_parse_boot_argn("c62",&efficient62,sizeof(efficient62));
     unsigned efficient63=0;bool present63=PE_parse_boot_argn("c63",&efficient63,sizeof(efficient63));
+    unsigned efficient64=0;bool present64=PE_parse_boot_argn("c64",&efficient64,sizeof(efficient64));
+    if(present64){if(present63 || efficient64!=1)return 0;present63=true;efficient63=1;}
     if(present63){if(present62 || efficient63!=1)return 0;present62=true;efficient62=1;}
     if(present62){if(present61 || efficient62!=1)return 0;present61=true;efficient61=1;}
     if(present61){if(present60 || efficient61!=1)return 0;present60=true;efficient60=1;}
@@ -373,6 +376,7 @@ unsigned hakios_p1560_requested(void){return hakios_p1559_requested() && p1560_f
 unsigned hakios_p1561_requested(void){return hakios_p1560_requested() && p1561_flag();}
 unsigned hakios_p1562_requested(void){return hakios_p1561_requested() && p1562_flag();}
 unsigned hakios_p1563_requested(void){return hakios_p1562_requested() && p1563_flag();}
+unsigned hakios_p1564_requested(void){return hakios_p1563_requested() && p1564_flag();}
 /* Called only for an unrecovered ARM64 user abort, before exception_triage.
  * Keep BSD proc.h and process APIs in this BSD translation unit: including
  * proc.h in sleh.c collides with OSFMK libsa daddr_t/dev_t and clock_t. */
@@ -409,6 +413,7 @@ void hakios_p12714_enable(void){
     unsigned efficient61=0;next_present=PE_parse_boot_argn("c61",&efficient61,sizeof(efficient61)) || next_present;
     unsigned efficient62=0;next_present=PE_parse_boot_argn("c62",&efficient62,sizeof(efficient62)) || next_present;
     unsigned efficient63=0;next_present=PE_parse_boot_argn("c63",&efficient63,sizeof(efficient63)) || next_present;
+    unsigned efficient64=0;next_present=PE_parse_boot_argn("c64",&efficient64,sizeof(efficient64)) || next_present;
     bool next_ok=next_present && hakios_p1548_requested();
     if(((!next_present && (old!=efficiency) && ((old && cool==1) || (efficiency && active==1))) || next_ok) &&
        PE_parse_boot_argn("p1279",&profile,sizeof(profile)) && profile==1 &&
@@ -725,6 +730,10 @@ static int p1563_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1563_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1563_revision,"I","Rev15.2.43 poster window");
 static int p1563_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1563_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1563_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1563_profile,"I","Poster window profile");
+static int p1564_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1564;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1564_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1564_revision,"I","Rev15.2.44 upload init");
+static int p1564_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1564_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1564_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1564_profile,"I","Upload init profile");
 static int p1554_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     int v=1554;return SYSCTL_OUT(req,&v,sizeof(v));

@@ -24,6 +24,7 @@ console.log('PASS P1559 actual include order and battery sysctl ownership');
 const lifecycle=r('drivers/power/max77705/hakios.p1553_lifecycle.h');
 assert(lifecycle.includes('return !valid || (uic&0x7fu) || cc || pd;'));
 const txn=c.slice(c.indexOf('static bool p1561_live('),c.indexOf('static void p1558_cc_controls('));
+assert(c.includes('opcode==OPCODE_CTRL1_R && p1564_ctrl1_admit(*cursor,request)') && c.includes('request==3u && cursor==4u') && c.includes('p1564-switch-read:'));
 assert(txn.includes('if(!irq[0] || irq[0]==0x80)return n==*cursor && p1561_live(n,request);'));
 assert(txn.includes('if(!(sent && irq[0]==0x84))return false;'));
 assert(txn.includes('r->seq!=n || !r->baseline || !r->valid || !r->latch_ok || r->reason || r->water'));

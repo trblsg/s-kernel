@@ -778,6 +778,13 @@ static void p1541_auto_tick(uint64_t now){
         lck_mtx_unlock(&p1277_auto_lock);return;
     }
     unsigned live=p1533_guard(1,now,true);
+    /* c64 avoids queuing a new pulse immediately after native I/O.
+     * This is only additional admission, never a hold on the I/O path.
+     * The existing actual ACTIVE 300ms and fresh flush guards remain. */
+    if(hakios_p1564_requested()){
+        uint64_t last=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE);
+        if(last && (now<last || now-last<p1274_ticks_ms(300)))live|=8192u;
+    }
     if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s) && !p1554_retry_demand(1,s))live|=256u;
     bool due=now>=p1541_auto_next && !live;
     if(now>=p1541_auto_next && !due)p1542_auto_note(live,now);

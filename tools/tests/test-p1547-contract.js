@@ -27,6 +27,12 @@ assert(cpu.includes('p1561_cpu_on && !(p1552_looks%2u)')&&cpu.includes('age_s>=(
 assert(cpu.includes('p1562_cpu_on?p1562_poster_percent>=18.0')&&cpu.includes('p1562-poster-burst:'));
 assert(t.includes('if(present63){if(present62 || efficient63!=1)return 0;'));
 assert(cpu.includes('boot_s>=320 && boot_s<350') && cpu.includes('p1563-poster-window:'));
+assert(t.includes('if(present64){if(present63 || efficient64!=1)return 0;'));
+const lazy=r('userland/src/metalvk/HakiosMetalVK.mm');
+assert(lazy.includes('p1564_forward_room(gForwardedCount,p1564ForwardCapacity)') && lazy.includes('p1564Protocols[n]==protocol'));
+assert(lazy.includes('p1564_routine_log(text) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n'));
+assert(m.includes('p1564_lock_wait(began,nowUs())')&&m.includes('stage==7 && !p1564Coordinated')&&m.includes('P1564OpenRelease release'));
+console.log('PASS P1564 paired profile, bounded Poster initialization and one-sink routine logs');
 console.log('PASS P1563 scheduled Poster observation and paired profile');
 console.log('PASS P1562 scoped Poster diagnostics and dedicated process sampler');
 console.log('PASS P1560 existing dictionary SPI, paired profile and bounded process sampler');
