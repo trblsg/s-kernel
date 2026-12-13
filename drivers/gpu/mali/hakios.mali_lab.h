@@ -188,6 +188,32 @@ static int p1574_lifetime_stats(__unused struct sysctl_oid *o,__unused void *a,_
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1574_lifetime_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1574_lifetime_stats,"A","P1574 BO lifetime split");
+extern uint64_t HakiosMaliP1575Hot(unsigned i);
+extern uint64_t hakios_p1575_profile_evidence(unsigned i);
+static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[896];snprintf(out,sizeof(out),"version=1 ready=%llu profile=%llu init_parse_ns=%llu create_gate_calls=%llu create_gate_ns=%llu close_gate_calls=%llu close_gate_ns=%llu dispose_gate_calls=%llu dispose_gate_ns=%llu reclaim_calls=%llu reclaim_us=%llu dispose_calls=%llu dispose_us=%llu deferred=%llu create_calls=%llu create_total_us=%llu close_calls=%llu close_total_us=%llu scope=immutable_profile_not_live_safety",
+        (unsigned long long)hakios_p1575_profile_evidence(0),
+        (unsigned long long)hakios_p1575_profile_evidence(1),
+        (unsigned long long)hakios_p1575_profile_evidence(2),
+        (unsigned long long)HakiosMaliP1575Hot(0),
+        (unsigned long long)HakiosMaliP1575Hot(1),
+        (unsigned long long)HakiosMaliP1575Hot(2),
+        (unsigned long long)HakiosMaliP1575Hot(3),
+        (unsigned long long)HakiosMaliP1575Hot(4),
+        (unsigned long long)HakiosMaliP1575Hot(5),
+        (unsigned long long)HakiosMaliP1575Hot(6),
+        (unsigned long long)HakiosMaliP1575Hot(7),
+        (unsigned long long)HakiosMaliP1575Hot(8),
+        (unsigned long long)HakiosMaliP1575Hot(9),
+        (unsigned long long)HakiosMaliP1575Hot(10),
+        (unsigned long long)HakiosMaliP1575Hot(11),
+        (unsigned long long)HakiosMaliP1575Hot(12),
+        (unsigned long long)HakiosMaliP1575Hot(13),
+        (unsigned long long)HakiosMaliP1575Hot(14));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 static int p1547_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;

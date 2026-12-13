@@ -255,7 +255,7 @@ main(int argc, char **argv)
     const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
-    unsigned p1574_budget[3]={50,50,50};bool p1571_watch=false;
+    unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};uint64_t p1575_last_second=UINT64_MAX;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
 		if(audio_enabled)audio_tick();
@@ -386,13 +386,19 @@ main(int argc, char **argv)
              * at 346s, before its 378s burst. No extra work when hot. */
             if(p1571_cpu_on && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
-                if(boot_s>=300 && boot_s<450 && p1574_budget[(boot_s-300)/50]){
+                if(boot_s>=300 && boot_s<450){
                     unsigned slot74=(unsigned)((boot_s-300)/50);
                     int mc=p141_read_int("kern.hakios.thermal_max_mc");
                     if(mc>=1000 && mc<67000){
-                        p1571_watch=true;p1574_budget[slot74]--;
-                        printf("p1574-burst: at=%llu boot_s=%llu span_ticks=%llu total_ticks=%llu poster_pct=%.1f left=%u hottest=%d scope=three_independent_50s_reserves\n",
-                            (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1574_budget[slot74],mc);
+                        p1571_watch=true;
+                        bool regular75=p1575_last_second!=boot_s && p1574_budget[slot74];
+                        bool event75=!regular75 && p1575_event_budget[slot74] && p1562_poster_percent>=18.0;
+                        if(regular75 || event75){
+                            if(regular75){p1575_last_second=boot_s;p1574_budget[slot74]--;}
+                            else p1575_event_budget[slot74]--;
+                            printf("p1575-burst: at=%llu boot_s=%llu span_ticks=%llu total_ticks=%llu poster_pct=%.1f left=%u event_left=%u event=%u hottest=%d scope=per_second_plus_event_reserve\n",
+                                (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1574_budget[slot74],p1575_event_budget[slot74],(unsigned)event75,mc);
+                        }
                     }
                 }
             }

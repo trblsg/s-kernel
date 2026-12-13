@@ -2591,6 +2591,20 @@ static unsigned mali_queue_head, mali_queue_count;
 static uint64_t mali_queued_seq, mali_done_seq;
 static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
 static unsigned p1566_wait_on,p1568_wait_on;
+/* The complete original boot-only predicate is evaluated before the
+ * Mali worker publishes its IOService. Not a live safety grant. */
+static uint64_t p1575_profile_ns;
+static unsigned p1575_profile_ready;
+unsigned hakios_p1575_mali_profile(void);
+unsigned hakios_p1575_mali_profile(void){
+    return __atomic_load_n(&p1575_profile_ready,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&p1568_wait_on,__ATOMIC_RELAXED);
+}
+uint64_t hakios_p1575_profile_evidence(unsigned i);
+uint64_t hakios_p1575_profile_evidence(unsigned i){
+    if(!__atomic_load_n(&p1575_profile_ready,__ATOMIC_ACQUIRE))return 0;
+    return i==0?1:i==1?hakios_p1575_mali_profile():i==2?p1575_profile_ns:0;
+}
 static uint64_t p1567_bo_kind[3],p1567_bo_immediate[3],p1567_bo_changed,p1567_bo_uncertain;
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same);
 void hakios_p1567_waitbo_detail(unsigned kind,unsigned outcome,bool same){
@@ -4585,7 +4599,10 @@ hakios_mali_init(void)
 	(void)PE_parse_boot_argn("mali_acpm", &mali_acpm, sizeof(mali_acpm));
 	(void)PE_parse_boot_argn("mali_gov", &mali_gov, sizeof(mali_gov));
     __atomic_store_n(&p1566_wait_on,hakios_p1566_requested()!=0,__ATOMIC_RELAXED);
+    uint64_t profile75=mach_absolute_time();
     __atomic_store_n(&p1568_wait_on,hakios_p1568_requested()!=0,__ATOMIC_RELAXED);
+    absolutetime_to_nanoseconds(mach_absolute_time()-profile75,&p1575_profile_ns);
+    __atomic_store_n(&p1575_profile_ready,1u,__ATOMIC_RELEASE);
 	(void)PE_parse_boot_argn("p122", &p122_enabled, sizeof(p122_enabled));
 	if(p122_enabled!=1)p122_enabled=0;
 	/* p12_gpu_boot_auto=1: Arm the existing guarded P9 automatic G3D screen-OFF gate after GPU initialization. */

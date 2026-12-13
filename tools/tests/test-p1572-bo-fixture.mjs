@@ -63,7 +63,7 @@ using IOReturn=int;using vm_size_t=uint64_t;
 static int kernel_task;
 static bool profile73mock=true,alloc_fail_mock=false;
 static unsigned releases,trace_count;
-static unsigned hakios_p1568_requested(){return profile73mock;}
+static unsigned hakios_p1575_mali_profile(){return profile73mock;}
 static uint64_t round_page_64(uint64_t n){return (n+PAGE_SIZE-1)&~(uint64_t)(PAGE_SIZE-1);}
 static void hakios_keep(const char *,...){trace_count++;}
 static void hakios_mali_tag(uint64_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned){}

@@ -65,7 +65,7 @@ bool hakios_mali_parameter(uint32_t which, uint64_t * value);
 uint64_t hakios_mali_address(uint64_t size, bool executable);
 bool hakios_mali_map(uint64_t gpu, uint64_t phys);
 bool hakios_mali_map_private_batch(uint64_t gpu,uint64_t phys,unsigned pages);
-unsigned hakios_p1568_requested(void);
+unsigned hakios_p1575_mali_profile(void);
 bool hakios_mali_map_read_only(uint64_t gpu, uint64_t phys);
 void hakios_mali_mapped(void);
 void hakios_mali_unmap(uint64_t gpu, uint64_t size);
@@ -358,8 +358,20 @@ static uint64_t p1574_lifetime[18];
 extern "C" uint64_t HakiosMaliP1574Lifetime(unsigned i){return i<18?__atomic_load_n(&p1574_lifetime[i],__ATOMIC_RELAXED):0;}
 static void p1574_add(unsigned i,uint64_t n){__atomic_fetch_add(&p1574_lifetime[i],n,__ATOMIC_RELAXED);}
 static uint64_t p1574_us(uint64_t start){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);return ns/1000;}
+static uint64_t p1575_hot[15];
+extern "C" uint64_t HakiosMaliP1575Hot(unsigned i){return i<15?__atomic_load_n(&p1575_hot[i],__ATOMIC_RELAXED):0;}
+static void p1575_add(unsigned i,uint64_t n){__atomic_fetch_add(&p1575_hot[i],n,__ATOMIC_RELAXED);}
+static bool p1575_gate(unsigned slot){
+    uint64_t start=mach_absolute_time();
+    bool enabled=hakios_p1575_mali_profile()!=0;
+    if(enabled){
+        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+        p1575_add(slot,1);p1575_add(slot+1,ns);
+    }
+    return enabled;
+}
 static bool p11_dispose(struct mali_buffer *b){
-    bool trace=hakios_p1568_requested()!=0;
+    bool trace=p1575_gate(4);
     bool priv=trace && b->p1568_private_wc && !b->user && !b->surface;
     uint64_t start=trace?mach_absolute_time():0,stats[2]={0};
     bool ok=priv?hakios_mali_unmap_private_checked(b->address,b->size,stats):hakios_mali_unmap_checked(b->address,b->size);
@@ -624,7 +636,14 @@ HakiosMaliUserClient::freeBuffer(struct mali_buffer * b)
 {
     if(b->deferred_owner)return;
     b->closing=true;
-    if(hakios_mali_reclaim_safe(b->last_seq) && p11_dispose(b))return;
+    bool trace75=hakios_p1575_mali_profile()!=0;
+    uint64_t start75=trace75?mach_absolute_time():0;
+    bool safe75=hakios_mali_reclaim_safe(b->last_seq);
+    if(trace75){p1575_add(6,1);p1575_add(7,p1574_us(start75));start75=mach_absolute_time();}
+    bool disposed75=safe75 && p11_dispose(b);
+    if(trace75 && safe75){p1575_add(8,1);p1575_add(9,p1574_us(start75));}
+    if(disposed75)return;
+    if(trace75)p1575_add(10,1);
     /* Keep the slot reserved and retain the owner even across clientClose.
      * No wait while holding the global lock, no unsafe timeout unmap. */
     retain();
@@ -726,7 +745,8 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 	if (size == 0 || size > MALI_BUFFER_MAX) {
 		return kIOReturnBadArgument;
 	}
-    bool profile73=hakios_p1568_requested()!=0;
+    uint64_t entire75=mach_absolute_time();
+    bool profile73=p1575_gate(0);
     bool batch72=profile73 && !(request->flags&kMaliBufferReadOnly);
     p1573_add(&p1573_bo[0],1);
     p1573_add(&p1573_bo[1],profile73);
@@ -744,6 +764,7 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
 	    kIOMapWriteCombineCache, (vm_size_t) size, PAGE_SIZE);
 	if (memory == NULL) {
+        if(profile73){p1575_add(11,1);p1575_add(12,p1574_us(entire75));}
         p1573_add(&p1573_bo[7],1);
 		IOLog("HakiosMali: no memory for a buffer of %llu bytes\n", size);
 		return kIOReturnNoMemory;
@@ -786,12 +807,14 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
         (unsigned long long)stats72[3],(unsigned long long)stats72[4],(unsigned)(b!=NULL));
 	if (b == NULL) {
 		memory->release();
+        if(profile73){p1575_add(11,1);p1575_add(12,p1574_us(entire75));}
 		return kIOReturnNoMemory;
 	}
 	b->memory = memory;
     b->p1568_private_wc=true; // exact createBO allocation, never imported pages
 	request->offset = b->address;
 	hakios_mali_tag(b->address, 1, 0, 0, 0, 0, 0);
+    if(profile73){p1575_add(11,1);p1575_add(12,p1574_us(entire75));}
 	return kIOReturnSuccess;
 }
 
@@ -1211,12 +1234,13 @@ HakiosMaliUserClient::submit(struct drm_panfrost_submit * request)
 IOReturn
 HakiosMaliUserClient::closeBuffer(uint32_t handle)
 {
-    bool trace73=hakios_p1568_requested()!=0;
+    uint64_t entire75=mach_absolute_time();
+    bool trace73=p1575_gate(2);
     uint64_t stage73=trace73?mach_absolute_time():0;
     IOLockLock(gMaliLock);
     if(trace73){p1573_add(&p1573_close[0],1);p1573_add(&p1573_close[1],p1573_elapsed(stage73));}
     struct mali_buffer *b=buffer(handle);
-    if(!b){IOLockUnlock(gMaliLock);return kIOReturnNotFound;}
+    if(!b){IOLockUnlock(gMaliLock);if(trace73){p1575_add(13,1);p1575_add(14,p1574_us(entire75));}return kIOReturnNotFound;}
     b->closing=true;
     uint64_t seq=b->last_seq,gen=b->generation;
     IOLockUnlock(gMaliLock);
@@ -1234,7 +1258,7 @@ HakiosMaliUserClient::closeBuffer(uint32_t handle)
     IOLockUnlock(gMaliLock);
     if(trace73){p1573_add(&p1573_close[5],p1573_elapsed(stage73));stage73=mach_absolute_time();}
     HakiosMaliReap();
-    if(trace73)p1573_add(&p1573_close[6],p1573_elapsed(stage73));
+    if(trace73){p1573_add(&p1573_close[6],p1573_elapsed(stage73));p1575_add(13,1);p1575_add(14,p1574_us(entire75));}
     return kIOReturnSuccess;
 }
 

@@ -65,6 +65,46 @@ fn first(stage:u32)->Observer {
 fn begin(observer:Observer,stage:u32){if let Some(f)=observer{f(stage,1,0);}}
 fn end(observer:Observer,stage:u32,ok:bool){if let Some(f)=observer{f(stage,0,ok as u32);}}
 static ENUM_EXT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CREATE_INSTANCE75: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ENUM_PHYSICAL75: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static CREATE_DEVICE75: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/* Observe actual Vulkan calls, not just the proc-address lookup.
+ * Keep the exact original pointer, and only wrap a matching identity.
+ * No change to arguments, call count, returned VkResult or device policy. */
+unsafe extern "system" fn create_instance75(info:*const ash::vk::InstanceCreateInfo<'_>,alloc:*const ash::vk::AllocationCallbacks<'_>,out:*mut ash::vk::Instance)->ash::vk::Result{
+    let ptr=CREATE_INSTANCE75.load(Ordering::Acquire);
+    if ptr.is_null(){return ash::vk::Result::ERROR_INITIALIZATION_FAILED;}
+    let f:ash::vk::PFN_vkCreateInstance=unsafe{std::mem::transmute(ptr)};
+    let obs=first(23);begin(obs,23);
+    let rc=unsafe{f(info,alloc,out)};end(obs,23,rc.as_raw()>=0);rc
+}
+unsafe extern "system" fn enum_physical75(instance:ash::vk::Instance,count:*mut u32,out:*mut ash::vk::PhysicalDevice)->ash::vk::Result{
+    let ptr=ENUM_PHYSICAL75.load(Ordering::Acquire);
+    if ptr.is_null(){return ash::vk::Result::ERROR_INITIALIZATION_FAILED;}
+    let f:ash::vk::PFN_vkEnumeratePhysicalDevices=unsafe{std::mem::transmute(ptr)};
+    let obs=first(24);begin(obs,24);
+    let rc=unsafe{f(instance,count,out)};end(obs,24,rc.as_raw()>=0);rc
+}
+unsafe extern "system" fn create_device75(physical:ash::vk::PhysicalDevice,info:*const ash::vk::DeviceCreateInfo<'_>,alloc:*const ash::vk::AllocationCallbacks<'_>,out:*mut ash::vk::Device)->ash::vk::Result{
+    let ptr=CREATE_DEVICE75.load(Ordering::Acquire);
+    if ptr.is_null(){return ash::vk::Result::ERROR_INITIALIZATION_FAILED;}
+    let f:ash::vk::PFN_vkCreateDevice=unsafe{std::mem::transmute(ptr)};
+    let obs=first(25);begin(obs,25);
+    let rc=unsafe{f(physical,info,alloc,out)};end(obs,25,rc.as_raw()>=0);rc
+}
+fn wrap_create75(symbol:&CStr,raw:VoidFunction)->VoidFunction{
+    if !OBSERVER.with(|v|v.get().is_some()){return raw;}
+    let Some(original)=raw else{return raw};
+    let (slot,replacement):(&AtomicPtr<c_void>,VoidFunction)=match symbol.to_bytes(){
+        b"vkCreateInstance"=>{let f:ash::vk::PFN_vkCreateInstance=create_instance75;(&CREATE_INSTANCE75,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkEnumeratePhysicalDevices"=>{let f:ash::vk::PFN_vkEnumeratePhysicalDevices=enum_physical75;(&ENUM_PHYSICAL75,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkCreateDevice"=>{let f:ash::vk::PFN_vkCreateDevice=create_device75;(&CREATE_DEVICE75,Some(unsafe{std::mem::transmute(f)}))},
+        _=>return raw,
+    };
+    let ptr=original as *mut c_void;
+    let old=slot.compare_exchange(std::ptr::null_mut(),ptr,Ordering::AcqRel,Ordering::Acquire);
+    if old.is_ok() || old==Err(ptr){replacement}else{raw}
+}
 /* Exact Vulkan ABI, only installed for the instance-extension enumeration
  * entry returned by the selected driver. No synthetic Vulkan calls. */
 unsafe extern "system" fn observe_enum_ext(layer:*const c_char,count:*mut u32,props:*mut ash::vk::ExtensionProperties)->ash::vk::Result {
@@ -108,7 +148,7 @@ pub unsafe extern "system" fn vkGetInstanceProcAddr(instance: *mut c_void, name:
             }
         }
     }
-    wrapped
+    wrap_create75(symbol,wrapped)
 }
 
 fn last_dl_error() -> String {

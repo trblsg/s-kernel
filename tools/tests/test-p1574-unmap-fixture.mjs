@@ -10,7 +10,7 @@ const legacy=cut(c,'static void\nunmap_pages(', '/* P1574: same leaf');
 const span=cut(c,'static void\np1574_unmap_private_pages(', '/* PLL_G3D');
 const checked=cut(c,'static bool\np1574_unmap_checked(', '/*\n * After entries change');
 assert(cpp.includes('trace && b->p1568_private_wc && !b->user && !b->surface'));
-assert(cpp.includes('hakios_mali_reclaim_safe(b->last_seq) && p11_dispose(b)'));
+assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);') && cpp.includes('bool disposed75=safe75 && p11_dispose(b);'));
 const dispose=cut(cpp,'static uint64_t p1574_lifetime[','void HakiosMaliReap(void)');
 fs.writeFileSync(process.argv[2],`
 #include <cassert>
@@ -45,7 +45,7 @@ static unsigned pt_transcfg(){return 0;}
 static bool as0_update(uint64_t,unsigned){assert(mali_job_lock&&mali_lock);updates++;return update_ok;}
 static void g3d_lab_trip(unsigned n){assert(n==4);trips++;}
 static bool mali_va_free(unsigned *,uint64_t,uint64_t){freed++;return true;}
-static unsigned hakios_p1568_requested(){return 1;}
+static unsigned hakios_p1575_mali_profile(){return 1;}
 static uint64_t mach_absolute_time(){return ++now;}
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n){*n=t*1000;}
 struct Memory {void complete(){complete_calls++;}void release(){releases++;}};
@@ -60,7 +60,7 @@ static void reset(){
  flushes=cleared=locks=updates=freed=trips=complete_calls=releases=drops=0;
  p11_dma_uncertain=0;g3d_awake=on=update_ok=true;pt_top=top;
  g3d_lab_gpu_safe=true;p1272_live=1;
- memset(p1574_lifetime,0,sizeof(p1574_lifetime));
+ memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));
 }
 int main(){
  reset();uint64_t stats[2]={};uint64_t addr=508ull*4096;

@@ -64,6 +64,22 @@ static std::atomic<uint64_t> gPasses,gDraws,gPassPixels,gDispatches,gBlits,gBigg
 // Where the time goes on the CPU side of the bridge: pipeline, library and function creation (count, total and slowest, in microseconds), and the
 // last commits with what each held and how long the GPU took (commit to completion).
 static uint64_t nowUs() {return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;}
+static bool p1575Collections(){
+ static const bool on=[] {
+  const char *name=getprogname();if(!name || strcmp(name,"CollectionsPoster"))return false;
+  char args[4096]={};size_t n=sizeof(args)-1;
+  return sysctlbyname("kern.bootargs",args,&n,nullptr,0)==0 && n<sizeof(args) && s9_has_boot_flag(args,"c68=1");
+ }();return on;
+}
+static void p1575NativeRow(const char *line){
+ if(native_bridge_metal_log_hook)native_bridge_metal_log_hook(line);else NSLog(@"%s",line);
+}
+static std::atomic<unsigned> p1575SamplerIds,p1575FirstWork[3];
+static void p1575Work(unsigned kind,const char *what){
+ if(p1575Collections() && !p1575FirstWork[kind].exchange(1)){
+  char line[192];snprintf(line,sizeof(line),"p1575-vt-work: pid=%d at=%llu kind=%s scope=first_resource_request_not_gpu_execution",getpid(),(unsigned long long)mach_absolute_time(),what);p1575NativeRow(line);
+ }
+}
 struct Timed {std::atomic<uint64_t> count{0},total{0},slowest{0};
  void add(uint64_t began){const uint64_t took=nowUs()-began;count++;total+=took;uint64_t seen=slowest.load();while(took>seen && !slowest.compare_exchange_weak(seen,took)){}}};
 static Timed gTimePipeline,gTimeLibrary,gTimeFunction,gTimeEncodeToCommit;
@@ -1181,9 +1197,22 @@ static NBFunction *p1547_fn_keep(NBLibrary *library,NSData *key,NBFunction *cand
 @end
 @interface NBSampler : NBObject
 @property(nonatomic) NmbSampler *handle;
+@property(nonatomic) unsigned p1575Id;
+@property(nonatomic) uint64_t p1575Born;
+- (void)p1575Bind:(uint32_t)stage;
 @end
-@implementation NBSampler
-- (void)dealloc {nmb_sampler_release(_handle);}
+@implementation NBSampler{
+ unsigned _p1575Binds;
+}
+- (void)p1575Bind:(uint32_t)stage {
+ if(!_p1575Id)return;
+ unsigned n=__atomic_add_fetch(&_p1575Binds,1u,__ATOMIC_RELAXED);
+ if(n==1){char line[192];snprintf(line,sizeof(line),"p1575-vt-sampler: pid=%d id=%u event=bind stage=%u age_us=%llu scope=encoder_request",getpid(),_p1575Id,stage,(unsigned long long)(nowUs()-_p1575Born));p1575NativeRow(line);}
+}
+- (void)dealloc {
+ if(_p1575Id){char line[192];snprintf(line,sizeof(line),"p1575-vt-sampler: pid=%d id=%u event=release binds=%u age_us=%llu scope=frontend_object",getpid(),_p1575Id,__atomic_load_n(&_p1575Binds,__ATOMIC_RELAXED),(unsigned long long)(nowUs()-_p1575Born));p1575NativeRow(line);}
+ nmb_sampler_release(_handle);
+}
 - (NSUInteger)pixelFormat {return MTLPixelFormatInvalid;}   // SPI: a sampler built from a plain descriptor names no format
 @end
 @interface NBDepthStencil : NBObject
@@ -1434,6 +1463,7 @@ static MTLBarrierScope barrierScopeOf(const id<MTLResource> __unsafe_unretained 
 }
 - (void)sampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(uint32_t)stage {
  if(sampler && ![(id)sampler isKindOfClass:[NBSampler class]]){[_commandBuffer refuse:@"foreign sampler"];return;}
+ if(sampler)[(NBSampler *)sampler p1575Bind:stage];
  [self check:nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index) what:"setSamplerState"];
 }
 - (void)bytes:(const void *)bytes length:(NSUInteger)length index:(NSUInteger)index stage:(uint32_t)stage {
@@ -1446,6 +1476,7 @@ static MTLBarrierScope barrierScopeOf(const id<MTLResource> __unsafe_unretained 
 }
 - (void)sampler:(id<MTLSamplerState>)sampler min:(float)lo max:(float)hi index:(NSUInteger)index stage:(uint32_t)stage {
  if(sampler && ![(id)sampler isKindOfClass:[NBSampler class]]){[_commandBuffer refuse:@"foreign sampler"];return;}
+ if(sampler)[(NBSampler *)sampler p1575Bind:stage];
  [self check:nmb_encoder_set_sampler_lod(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,lo,hi,(uint32_t)index) what:"setSamplerState:lodMinClamp:lodMaxClamp:"];
 }
 // A buffer of this frontend, kept alive by the command buffer; anything else fails the command buffer.
@@ -2570,6 +2601,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  NBFence *fence=[NBFence new];fence.handle=handle;return (id<MTLFence>)fence;
 }
 - (id<MTLCommandQueue>)newCommandQueue {
+ p1575Work(0,"queue");
  struct p1274_stage t=p1274_stage_begin();
  NmbQueue *handle=nmb_queue_new(gDevice);p1274_stage_end(t,6,handle!=nullptr);if(!handle)return nil;
  NBQueue *queue=[NBQueue new];queue.handle=handle;return (id<MTLCommandQueue>)queue;
@@ -2701,6 +2733,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+ p1575Work(1,"texture");
  P141Scope p1543_texture(4);
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new(gDevice,&descriptor);noteFormat((uint32_t)descriptor.format,handle!=nullptr);
@@ -2710,6 +2743,7 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
 // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
+ p1575Work(2,"iosurface_texture");
  P141Scope p1543_texture(5);
  // A planar surface (Apple's lossless-compressed BGRA spelling has one plane, video formats two) is imported whole; the texture starts at
  // the plane's own address and rows. Only a plain surface has no planes, and then only plane 0 exists.
@@ -2922,9 +2956,12 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d {
  NmbSamplerDescriptor s={(uint64_t)d.minFilter,(uint64_t)d.magFilter,(uint64_t)d.mipFilter,(uint64_t)d.sAddressMode,(uint64_t)d.tAddressMode,(uint64_t)d.rAddressMode,
      (uint64_t)d.borderColor,(uint64_t)d.normalizedCoordinates,d.maxAnisotropy,(uint64_t)d.compareFunction,(uint64_t)d.lodAverage,d.lodMinClamp,d.lodMaxClamp};
+ unsigned id75=p1575Collections()?++p1575SamplerIds:0;if(id75>16)id75=0;
+ uint64_t began75=id75?nowUs():0;
  NmbSampler *handle=nmb_sampler_new(gDevice,&s);
+ if(id75){char line[256];snprintf(line,sizeof(line),"p1575-vt-sampler: pid=%d id=%u event=create us=%llu ok=%u min=%llu mag=%llu mip=%llu normalized=%llu aniso=%llu",getpid(),id75,(unsigned long long)(nowUs()-began75),(unsigned)(handle!=nullptr),(unsigned long long)s.min_filter,(unsigned long long)s.mag_filter,(unsigned long long)s.mip_filter,(unsigned long long)s.normalized,(unsigned long long)s.max_anisotropy);p1575NativeRow(line);}
  if(!handle){NBLOG(@"native-metal: sampler refused: %@",lastError());return nil;}
- NBSampler *sampler=[NBSampler new];sampler.handle=handle;return (id<MTLSamplerState>)sampler;
+ NBSampler *sampler=[NBSampler new];sampler.handle=handle;sampler.p1575Id=id75;sampler.p1575Born=began75;return (id<MTLSamplerState>)sampler;
 }
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)d {
  auto face=[](MTLStencilDescriptor *s)->NmbStencil {
@@ -3126,8 +3163,18 @@ static void p12751_stage_observe(unsigned stage,bool begin,bool success){
  }
 }
 static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
+ if(stage>=23 && stage<=25){
+  // Exact Vulkan create/enumerate calls, first occurrence only.
+  static thread_local uint64_t start75[3];
+  if(begin)start75[stage-23]=nowUs();
+  else if(start75[stage-23]){
+   char line[192];snprintf(line,sizeof(line),"p1575-native-icd: pid=%d stage=%u elapsed_us=%llu ok=%u scope=actual_vulkan_call",getpid(),stage,(unsigned long long)(nowUs()-start75[stage-23]),success);p1575NativeRow(line);
+   start75[stage-23]=0;
+  }
+  return;
+ }
  if(stage<7 || stage>22 || stage==20 || stage==21)return;
- if(p1564Observe && (stage==7 || stage==8 || stage==11 || stage==13 || stage==19)){
+ if(p1564Observe && (stage==7 || stage==8 || stage==11 || stage==13 || stage==19 || (p1571OpenEnabled() && stage>=9))){
   if(begin)p1564Stages[stage]=nowUs();
   else if(p1564Stages[stage]){
    char line[192];snprintf(line,sizeof(line),"p1564-open-stage: pid=%d stage=%u elapsed_us=%llu ok=%u scope=native_open_wall",getpid(),stage,(unsigned long long)(nowUs()-p1564Stages[stage]),success);
@@ -3171,7 +3218,8 @@ static bool openRuntimeDevice(const char *loader,const char *cache,uint64_t regi
   gDevice=nmb_device_open_observed_mode(loader,cache,p1274OpenObserver,flags|16u);
  }else{
   if(p1564Observe)p1275Coordinate(loader,0);
-  gDevice=(t.at || p1564Observe)?nmb_device_open_observed(loader,cache,p1274OpenObserver):nmb_device_open(loader,cache);
+  if(p1564Observe && p1571OpenEnabled())gDevice=nmb_device_open_observed_mode(loader,cache,p1274OpenObserver,16u);
+  else gDevice=(t.at || p1564Observe)?nmb_device_open_observed(loader,cache,p1274OpenObserver):nmb_device_open(loader,cache);
  }
  p1275Unlock();p1275Detailed=false;p12751Detailed=false;p1564Observe=false;
  p1274_stage_end(t,5,gDevice!=nullptr);
@@ -3228,9 +3276,12 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
 extern "C" bool native_bridge_metal_adopt(id object,const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
  if(gDeviceObject)return gDeviceObject==object;
  if(!object || !openRuntimeDevice(loader,cache,registryID,missing))return false;
+ bool trace75=p1571OpenEnabled();uint64_t stage75=trace75?nowUs():0;
  installDeviceMethods(object_getClass(object));
+ uint64_t methods75=trace75?nowUs():0;
  gDeviceObject=object;
  fillBaseLimits(object);
+ if(trace75){char line[192];snprintf(line,sizeof(line),"p1575-native-adopt: pid=%d methods_us=%llu limits_us=%llu scope=post_stage8",getpid(),(unsigned long long)(methods75-stage75),(unsigned long long)(nowUs()-methods75));p1575NativeRow(line);}
  watchDrawablePresents();
  p141_watchDrawables();
  return true;
