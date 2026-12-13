@@ -16,6 +16,11 @@ assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);')&&cpp.i
 const cpu=read('userland/src/cputop.c');
 const budget=cut(cpu,'                        bool regular75=','                            printf("p1575-burst:');
 const native=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),icd=read('tools/metal/bridge/icd.rs');
+// The actual include must precede the first use in the translation unit.
+const header='#include "s9_bootarg_flag.h"';
+assert(native.indexOf(header)>=0 && native.indexOf(header)<native.indexOf('s9_has_boot_flag('),'boot matcher must be declared before first use');
+const collections=cut(native,'static bool p1575Collections(){','static void p1575NativeRow(');
+const bootHeader=read('userland/src/metalvk/s9_bootarg_flag.h');
 for(const t of ['p1575-vt-sampler:','event=release binds=','p1575Bind:stage','p1575-vt-work:','p1575-native-adopt:','p1575-native-icd:','nmb_device_open_observed_mode(loader,cache,p1274OpenObserver,16u)'])assert(native.includes(t),t);
 for(const t of ['PFN_vkCreateInstance','PFN_vkEnumeratePhysicalDevices','PFN_vkCreateDevice','first(23)','first(24)','first(25)','old==Err(ptr)','wrap_create75(symbol,wrapped)'])assert(icd.includes(t),t);
 fs.writeFileSync(process.argv[2],`
@@ -29,7 +34,15 @@ static bool original;
 static uint64_t mach_absolute_time(){return ++now;}
 static void absolutetime_to_nanoseconds(uint64_t v,uint64_t *out){*out=v*1000;}
 static unsigned hakios_p1568_requested(){parser_calls++;now+=1000;return original;}
-`+cache+hot+`
+`+bootHeader+`
+static const char *mock_proc="CollectionsPoster",*mock_args="c68=1";
+static const char *getprogname(){return mock_proc;}
+static int sysctlbyname(const char *,void *out,size_t *n,void *,size_t){
+ size_t len=strlen(mock_args)+1;
+ if(len>*n)return -1;
+ memcpy(out,mock_args,len);*n=len;return 0;
+}
+`+collections+cache+hot+`
 static void init(){p1566_wait_on=0;`+init+`}
 static unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};
 static uint64_t p1575_last_second=UINT64_MAX;
@@ -41,6 +54,8 @@ static unsigned emit(uint64_t boot_s,double p1562_poster_percent){
  return 0;
 }
 int main(){
+ assert(p1575Collections());
+ assert(!s9_has_boot_flag("c68=10 xc68=1","c68=1"));
  assert(!hakios_p1575_mali_profile()&&!hakios_p1575_profile_evidence(0));
  original=false;init();assert(parser_calls==1&&hakios_p1575_profile_evidence(0)==1&&!hakios_p1575_mali_profile());
  for(unsigned i=0;i<100;i++)assert(!p1575_gate(0));

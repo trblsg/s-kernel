@@ -41,6 +41,7 @@
 #include "../p1274_user.h"
 #include "p12751_layout_abi.h"
 #include "p1564_init.h"
+#include "s9_bootarg_flag.h"
 #import <QuartzCore/CAMetalLayer.h>
 
 extern "C" void sys_dcache_flush(void *start, size_t length);
@@ -1268,8 +1269,6 @@ static void notified(void *context,uint64_t value) {
 // P1 opt-in Metal SPI: QuartzCore's PridePoster reads -userDictionary on
 // each command buffer. Without it the extension aborts and launchd retries.
 // P1560 inherits the existing per-command-buffer SPI without extra boot bytes.
-#include "s9_bootarg_flag.h"
-#include <sys/sysctl.h>
 static bool s9P1UserDictionaryOn() {
  static const bool enabled=[] {
   char args[4096]={};size_t len=sizeof(args)-1;
