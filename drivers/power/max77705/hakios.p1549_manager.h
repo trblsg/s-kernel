@@ -14,9 +14,11 @@ static uint64_t p1549_last_kick;
 static uint64_t p1567_wdt_report_s;
 static unsigned p1567_wdt_report_key;
 static bool p1567_wdt_reported;
+static struct p1570_buck p1570_buck_state;
+static uint64_t p1570_buck_pub;
 struct p1549_snapshot {
     struct p142_charge_in i;
-    uint8_t cc0,cc1,c12,pd0;
+    uint8_t cc0,cc1,c12,pd0,pd1;
     bool cc_valid,c12_valid,pd_valid;
     uint64_t epoch;
 };
@@ -44,7 +46,7 @@ static struct p1549_snapshot p1549_read(const struct hakios_battery_state *b,boo
     if(hakios_p1568_requested()){
         uint8_t cp[4]={0};
         x.cc_valid=x.pd_valid=locked_read(MUIC,0x0a,cp,sizeof(cp))==0;
-        x.cc0=cp[0];x.cc1=cp[1];x.pd0=cp[2];
+        x.cc0=cp[0];x.cc1=cp[1];x.pd0=cp[2];x.pd1=cp[3];
         x.c12_valid=read8(CHARGER,0xc3,&x.c12)==0;
     }else x.cc_valid=read8(MUIC,0x0a,&x.cc0)==0 && read8(MUIC,0x0b,&x.cc1)==0;
     i->temp_valid=battery_ok && b->present && last_adc>=0;
@@ -80,6 +82,14 @@ static bool p1549_after(const struct p1549_snapshot *a,const struct p1549_snapsh
     return chg<=4u || ((p->action==P1549_CHARGE_OFF || p->action==P1549_INPUT_DOWN || p->action==P1549_CHARGE_DOWN || p1549_st.owned_off) &&
         (j->c00&15u)==4u && chg==8u);
 }
+static bool p1570_physical_snapshot(const struct p1549_state *s,const struct p1549_snapshot *x){
+    return p1570_buck_physical(s,&x->i,x->cc_valid,x->pd_valid,x->c12_valid,x->cc0,x->cc1,x->pd0,x->pd1,x->c12);
+}
+static bool p1570_same_source(const struct p1549_snapshot *a,const struct p1549_snapshot *b,uint64_t usb,uint64_t gen){
+    return a->epoch && a->epoch==b->epoch && a->pd_valid && b->pd_valid && a->pd0==b->pd0 && a->pd1==b->pd1 &&
+        a->c12_valid && b->c12_valid && a->c12==b->c12 && usb==hakios_p1551_usb_identity() &&
+        gen && gen==p1570_hard_generation();
+}
 static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
     uint64_t at=mach_absolute_time();
     struct p1549_snapshot x=p1549_read(b,battery_ok);
@@ -87,6 +97,13 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
     p1549_st.protect68=hakios_p1568_requested() && p1552_wired_ok(&x.i,x.c12_valid,x.c12);
     p1549_st.wdt_block68=hakios_p1568_requested() && p1568_wdt_pd_block(x.pd_valid,x.cc0,x.cc1,x.pd0);
     struct p1549_plan p=p1549_step(&p1549_st,&x.i,x.cc_valid,x.cc0,x.cc1,x.epoch,due);
+    bool profile70=hakios_p1568_requested()!=0, fallback70=false;
+    uint64_t gen70=profile70?p1570_hard_generation():0,usb70=profile70?hakios_p1551_usb_identity():0;
+    struct p1570_buck *b70=&p1570_buck_state;
+    if(profile70){
+        p1570_buck_sample(b70,&p1549_st,&x.i,p1570_physical_snapshot(&p1549_st,&x),x.epoch,usb70,gen70,p1549_last_kick);
+        fallback70=p1570_buck_plan(b70,&p1549_st,&x.i,p1570_physical_snapshot(&p1549_st,&x),x.epoch,usb70,gen70,p1549_last_kick,due,&p);
+    }
     unsigned result=0;
     uint64_t kick_before=p1549_last_kick;
     if(p.action){
@@ -97,8 +114,10 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
         copy.protect68=hakios_p1568_requested() && p1552_wired_ok(&before.i,before.c12_valid,before.c12);
         copy.wdt_block68=hakios_p1568_requested() && p1568_wdt_pd_block(before.pd_valid,before.cc0,before.cc1,before.pd0);
         struct p1549_plan check=p1549_step(&copy,&before.i,before.cc_valid,before.cc0,before.cc1,before.epoch,due);
+        bool check70=fallback70 && p1570_same_source(&x,&before,usb70,gen70) &&
+            p1570_buck_plan(b70,&copy,&before.i,p1570_physical_snapshot(&copy,&before),before.epoch,usb70,gen70,p1549_last_kick,due,&check);
         uint64_t elapsed=0;absolutetime_to_nanoseconds(mach_absolute_time()-at,&elapsed);
-        if(elapsed>500000000ull || !p1549_same(&x,&before) || check.action!=p.action ||
+        if(elapsed>500000000ull || !p1549_same(&x,&before) || (fallback70 && (!check70 || !p1570_same_source(&x,&before,usb70,gen70))) || check.action!=p.action ||
            check.reg!=p.reg || check.want!=p.want || !p1549_write_allowed(&before.i,&p) ||
            (p.action!=P1549_WDT && !before.epoch) ||
            p1549_epoch(before.i.bc)!=before.epoch ||
@@ -108,12 +127,17 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
             /* Preserve a terminal observation from the recheck even when no write occurred. */
             if(copy.terminal)p1549_st.terminal=true;
         }else{
+            if(fallback70 && p.action==P1549_CHARGE_OFF)b70->attempted=true;
             p1549_writes++;
             if(charger_write(p.reg,p.want)){
                 p1549_errors++;p1549_st.io_fault=true;x.i.valid=false;result=2;
             }else{
                 struct p1549_snapshot after=p1549_read(b,battery_ok);
+                uint64_t post70=0;if(fallback70)absolutetime_to_nanoseconds(mach_absolute_time()-at,&post70);
                 if(!p1549_after(&before,&after,&p) ||
+                   (fallback70 && (post70>500000000ull || !p1570_same_source(&before,&after,usb70,gen70) ||
+                     !p1570_physical_snapshot(&p1549_st,&after) || after.i.c00!=0x14u ||
+                     (p.action==P1549_WDT && (after.i.dtls01&15u)!=8u))) ||
                    (hakios_p1568_requested() && (!after.pd_valid || before.pd0!=after.pd0)) ||
                    ((p.guard&P1549_BAD_CC) && p.action>P1549_WDT && hakios_p1568_requested() && (!after.c12_valid || before.c12!=after.c12))){
                     p1549_errors++;p1549_st.io_fault=true;x.i.valid=false;result=3;
@@ -121,18 +145,33 @@ static void p1549_manage(const struct hakios_battery_state *b,bool battery_ok){
                     p1549_verified++;result=4;
                     if(p.action==P1549_WDT){
                         p1549_kicks++;p1549_last_kick=after.i.seconds;
-                        if(p1549_st.integrated && after.cc0==0x71u && after.cc1==8u)__atomic_fetch_add(&p1550_cc_retained,1,__ATOMIC_RELAXED);
+                        if(fallback70)b70->kicks++;
+                        else if(profile70 && after.cc0==0 && after.cc1==8 && after.pd_valid && !after.pd0 &&
+                                after.pd1==7 && after.c12_valid && after.c12==0x60 && after.i.bc==0x82 && after.i.host &&
+                                !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))
+                            p1570_buck_clean(b70,after.epoch,hakios_p1551_usb_identity(),after.i.seconds);
+                        if(!fallback70 && p1549_st.integrated && after.cc0==0x71u && after.cc1==8u)__atomic_fetch_add(&p1550_cc_retained,1,__ATOMIC_RELAXED);
                         if(p1549_st.integrated && after.epoch && after.i.bc==0x82 && after.i.host &&
                            after.cc0==0 && after.cc1==8 && p1548_inherited_limit(&after.i))
                             p1549_st.legacy_wdt_epoch=after.epoch;
                     }
                     else if(p.action==P1549_CHARGE_OFF){
                         p1549_offs++;p1549_st.owned_off=true;p1549_st.off_epoch=after.epoch;
+                        if(fallback70){b70->owned=true;b70->off_s=after.i.seconds;}
                     }else p1549_downs++;
                     x=after;
                 }
             }
         }
+    }
+    if(profile70){
+        if(fallback70 && result!=4)b70->retired=true;
+        uint64_t pub70=(uint64_t)b70->streak|((uint64_t)b70->attempted<<8)|((uint64_t)b70->owned<<9)|
+            ((uint64_t)b70->retired<<10)|((uint64_t)b70->kicks<<16);
+        uint64_t old70=__atomic_exchange_n(&p1570_buck_pub,pub70,__ATOMIC_ACQ_REL);
+        if(old70!=pub70 || fallback70)say("p1570-buck: at=%llu gen=%llu streak=%u attempted=%u owned=%u retired=%u kicks=%u action=%u result=%u mode=%02x state=%u pd=%02x/%02x input_ma=%u scope=nearfull_buck_only_not_pd_recovery\n",
+            (unsigned long long)at,(unsigned long long)gen70,b70->streak,b70->attempted,b70->owned,b70->retired,b70->kicks,
+            fallback70?p.action:0u,fallback70?result:0u,x.i.c00,x.i.dtls01&15u,x.pd0,x.pd1,p142_input_ma(x.i.c09));
     }
     if(hakios_p1568_requested() && p.action>P1549_WDT && (p.guard&P1549_BAD_CC))
         say("p1568-protect: at=%llu action=%u result=%u reg=%02x want=%02x input_ma=%u charge_ma=%u cc=%02x/%02x pd=%02x c12=%02x scope=lower_only_verified_if_result4\n",
@@ -217,4 +256,13 @@ static int p1550_charger_stats(__unused struct sysctl_oid *o,__unused void *a,__
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1550_charger_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1550_charger_stats,"A","Restricted contradictory CC maintenance");
+static int p1570_buck_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v=__atomic_load_n(&p1570_buck_pub,__ATOMIC_ACQUIRE);
+    char out[224];snprintf(out,sizeof(out),"version=1 streak=%u attempted=%u owned=%u retired=%u kicks=%u hard_gen=%llu scope=nearfull_buck_only_not_pd_recovery",
+        (unsigned)(v&255u),(unsigned)((v>>8)&1u),(unsigned)((v>>9)&1u),(unsigned)((v>>10)&1u),(unsigned)(v>>16),
+        (unsigned long long)p1570_hard_generation());
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1570_buck_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1570_buck_stats,"A","Bounded near-full buck-only containment");
 #endif

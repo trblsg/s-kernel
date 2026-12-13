@@ -417,7 +417,7 @@ static uint32_t p6_ca_cached,p6_phase_cached; /* P6.5 independent observer; 60-f
 static uint32_t p66_mode_cached,p67_mode_cached,p611_mode_cached,p612_mode_cached; /* runtime read-only; 60-frame refresh */
 static int glstage_on;                       /* boot-arg glstage=1: 60-frame timing aggregates */
 static int glcost_on;                        /* boot-arg glcost=1: per-slot CPU wall timing */
-static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on,p1564_upload_on,p1565_mirror_on;
+static bool p1279_gl_on,p1543_wake_on,p1550_render_on,p1551_render_on,p1552_render_on,p1562_route_on,p1564_upload_on,p1565_mirror_on,p1570_upload_on;
 static void p1562_route_report(unsigned sid){
     static unsigned reports;
     if(!p1562_route_on || __atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)>=16u)return;
@@ -1629,6 +1629,8 @@ surface_to_texture(struct eagl *e, struct image *image)
 	}
     uint64_t p1564_convert=p1279_gl_on?now_us()-p9at:0;
     if(p1279_gl_on)e->p1279.convert_us+=p1564_convert;
+    bool sample70=p1570_upload_on && p1279_gl_on && !image->p13_uploaded && image->bytes>=1048576u;
+    uint64_t stage70=sample70?now_us():0,shadow70=0,unpack70=0,unlock70=0;
     uint64_t upload_span=0;
     bool adaptive_upload=e->p11_mode==2 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
     bool exact_upload=e->p11_mode==1 && base && !planar && !flipped && p11_eligible(e,image,&upload_span);
@@ -1636,6 +1638,7 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(adaptive_upload || exact_upload)glGetIntegerv(0x88EF /* GL_PIXEL_UNPACK_BUFFER_BINDING */, &unpack_buffer);
     if(!planar && !flipped && !unpack_buffer)base=p11_shadow_capture(e,image,base);
     else if(image->p11_shadow){p11_shadow_release(image);image->p11_force_refresh=true;}
+    if(sample70){uint64_t end70=now_us();shadow70=end70-stage70;stage70=end70;}
 	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
     GLint wanted_row=(GLint)(row/pixel);
@@ -1650,6 +1653,7 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(!same_row)glPixelStorei(GL_UNPACK_ROW_LENGTH, wanted_row);
     if(!same_alignment)glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     e->p1552_unpack_elided+=2u*((unsigned)same_row+(unsigned)same_alignment);
+    if(sample70)unpack70=now_us()-stage70;
     bool p1564_report=false;
     uint64_t p1564_elapsed=0;
     p9at=p1279_gl_on?now_us():0;
@@ -1712,13 +1716,19 @@ surface_to_texture(struct eagl *e, struct image *image)
 			say("gl-at:     a table; sixteen of its entries, first to last:%s\n", entries);
 		}
 	}
+    if(sample70)stage70=now_us();
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    if(sample70)unlock70=now_us()-stage70;
     bool p1564_used_scratch=p1564_scratch && flipped!=NULL;
+    bool shadow_copy70=sample70 && image->p11_shadow && base==image->p11_shadow;
 	free(flipped);
     if(p1564_report)say("p1564-first-upload: at=%llu sid=%u w=%d h=%d row=%zu bytes=%zu wrapped=%u mirror=%u invert=%u alpha=%u scratch=%u convert_us=%llu teximage_us=%llu scope=first_call_not_gpu_completion\n",
         (unsigned long long)mach_absolute_time(),IOSurfaceGetID(surface),image->width,image->height,row,row*(size_t)image->height,
         (unsigned)image->wrapped,(unsigned)(image->mirror!=0),(unsigned)image->invert,(unsigned)alpha_first,
         (unsigned)p1564_used_scratch,(unsigned long long)p1564_convert,(unsigned long long)p1564_elapsed);
+    if(sample70 && p1564_report)say("p1570-upload: sid=%u tex=%u shadow_us=%llu unpack_us=%llu upload_us=%llu unlock_us=%llu shadow_copy=%u pbo=%d mirror=%u wrapped=%u scope=client_wall_not_backend_or_gpu_completion\n",
+        IOSurfaceGetID(surface),image->texture,(unsigned long long)shadow70,(unsigned long long)unpack70,
+        (unsigned long long)p1564_elapsed,(unsigned long long)unlock70,(unsigned)shadow_copy70,unpack_buffer,(unsigned)(image->mirror!=0),(unsigned)image->wrapped);
     if(p1279_gl_on && image->seed!=seed)image->p12710_baseline_stale=true;
 	image->seed = seed;
 	e->uploads++;
@@ -6399,6 +6409,7 @@ install(void)
         p1543_wake_on=p1279_gl_on && s9_has_boot_flag(arguments,"w43=1");
         int integrated=0;size_t integrated_size=sizeof(integrated);
         p1569_mirror_on=s9_has_boot_flag(arguments,"c68=1");
+        p1570_upload_on=p1569_mirror_on;
         p1567_mirror_on=(s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"));
         p1565_mirror_on=(s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));
         p1564_upload_on=s9_has_boot_flag(arguments,"c64=1") || (s9_has_boot_flag(arguments,"c65=1") || (s9_has_boot_flag(arguments,"c66=1") || (s9_has_boot_flag(arguments,"c67=1") || s9_has_boot_flag(arguments,"c68=1"))));

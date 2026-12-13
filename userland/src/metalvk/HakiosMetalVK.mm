@@ -91,7 +91,7 @@ static bool p1565LazyOn(){
 // Same immutable inode as native open, but release before calling the
 // runtime opener: never nest the two advisory locks.
 static int p1569LoaderLock(unsigned phase,const char *name,uint64_t began){
-    if(phase!=2 || p1565_poster_rank(name)<2)return -1;
+    if((phase!=1 && phase!=2) || p1565_poster_rank(name)<2 || !p1565_wait(phase,began,began))return -1;
     int fd=open("/redwood/lib/HakiosMetal.bundle/HakiosMetalVK.dylib",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return -1;
     struct stat st={};
@@ -320,21 +320,24 @@ openDevice(SEL why)
         bool on69=sysctlbyname("kern.bootargs",args69,&n69,NULL,0)==0 && n69<sizeof(args69) && s9_has_boot_flag(args69,"c68=1");
         unsigned delay69=p1569_stagger_us(on69,phase65,getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
         if(on69 && phase65==2)delay65=delay69;
+        unsigned delay70=p1570_early_stagger_us(on69,phase65,getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
+        if(delay70)delay65=delay70;
         if(delay65){
             uint64_t stagger69=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             usleep(delay65);
+            if(delay70)say("p1570-early-stagger: pid=%d requested_us=%u actual_us=%llu scope=extension_cold_open_only",getpid(),delay70,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
             if(delay69)say("p1569-stagger: pid=%d requested_us=%u actual_us=%llu scope=late_extension_cold_open_not_process_launch",getpid(),delay69,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
             say("p1565-stagger: pid=%d phase=%u requested_us=%u scope=before_dlopen_cold_open",getpid(),phase65,delay65);
         }
         uint64_t dl65=phase65?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
 		struct p1274_stage loadStage=p1274_stage_begin();
         uint64_t lockStart69=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;
-        bool coordinate69=on69 && phase65==2 && p1565_poster_rank(getprogname())>1;
+        bool coordinate69=on69 && (phase65==1 || phase65==2) && p1565_poster_rank(getprogname())>1;
         int lock69=coordinate69?p1569LoaderLock(phase65,getprogname(),lockStart69):-1;
         uint64_t loadStart69=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;
 		opener=dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if(lock69>=0)close(lock69); // before dlsym/runtime opener; never recursive
-        if(coordinate69)say("p1569-loader: pid=%d held=%u wait_us=%llu load_us=%llu ok=%u scope=bounded_loader_only",getpid(),(unsigned)(lock69>=0),(unsigned long long)(loadStart69-lockStart69),(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000-loadStart69),(unsigned)(opener!=NULL));
+        if(coordinate69)say(phase65==1?"p1570-early-loader: pid=%d held=%u wait_us=%llu load_us=%llu ok=%u scope=bounded_loader_only":"p1569-loader: pid=%d held=%u wait_us=%llu load_us=%llu ok=%u scope=bounded_loader_only",getpid(),(unsigned)(lock69>=0),(unsigned long long)(loadStart69-lockStart69),(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000-loadStart69),(unsigned)(opener!=NULL));
 		p1274_stage_end(loadStage,2,opener!=NULL);
         if(dl65)say("p1565-dlopen: pid=%d phase=%u elapsed_us=%llu ok=%u scope=loader_wall",getpid(),phase65,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-dl65)/1000),(unsigned)(opener!=NULL));
 		if (opener == NULL) {

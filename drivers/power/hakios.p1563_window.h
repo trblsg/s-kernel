@@ -8,6 +8,12 @@ static inline unsigned p1563_big_window(unsigned existing,unsigned big,unsigned 
     if(!big || !enabled || ms<325000u || ms>=365000u)return existing;
     return !existing || existing>962000u?962000u:existing;
 }
+/* P1570 early cold-start heat: lower-only BIG ceiling, no LITTLE
+ * floor change, no new OPP. Keep the existing late window separately. */
+static inline unsigned p1570_early_cap(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
+    if(!enabled || !big || ms<20000u || ms>=60000u)return existing;
+    return !existing || existing>1261000u?1261000u:existing;
+}
 /* c65 intersects both caps at late boot; the LITTLE ceiling is the
  * existing stock restore OPP, never below it on account of this policy. */
 static inline unsigned p1565_dual_window(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){

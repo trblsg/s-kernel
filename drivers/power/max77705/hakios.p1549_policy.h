@@ -116,6 +116,79 @@ static inline bool p1568_protect_ok(const struct p1549_state *s,const struct p14
         (i->dtls01&15u)<=4u && i->temp_valid && i->temp>=0 && i->temp<4500 &&
         i->uv>=3000000 && i->uv<=4350000 && p142_float_mv(i->c04)<=4350u;
 }
+/* P1570: one bounded near-full buck-only containment lease, NOT sink PD
+ * recovery. Exact previously healthy CDP session + sole-owner hard-reset
+ * generation, independent charger physical evidence, no source grant.
+ * Never kick in charging mode on PD19; never turn CHG back on. */
+struct p1570_buck {
+    uint64_t epoch,usb,clean_s,gen,first_s,last_s,off_s;
+    unsigned streak,kicks;
+    bool attempted,owned,retired;
+};
+static inline bool p1570_hard_tuple(bool valid,bool baseline,bool blocked,uint8_t uic,uint8_t cc,uint8_t pd,uint8_t sysmsg,
+        uint8_t c0,uint8_t c1,uint8_t p0,uint8_t p1){
+    return valid && baseline && !blocked && uic==0x04u && cc==0 && pd==0x80u && sysmsg==5u &&
+        c0==0x71u && c1==8u && p0==0x19u && p1==7u;
+}
+static inline void p1570_buck_clean(struct p1570_buck *b,uint64_t epoch,uint64_t usb,uint64_t now){
+    if(!b->attempted && !b->retired && !b->gen && epoch && (usb&1u) && now){
+        b->epoch=epoch;b->usb=usb;b->clean_s=now;
+    }
+}
+static inline bool p1570_buck_physical(const struct p1549_state *s,const struct p142_charge_in *i,
+        bool cv,bool pv,bool c12v,uint8_t c0,uint8_t c1,uint8_t pd0,uint8_t pd1,uint8_t c12){
+    return s->attached && s->integrated && s->wdt_block68 && !s->terminal && !s->io_fault && !s->expired && !s->hot && !s->cold && !s->input_epoch &&
+        cv && pv && c12v && c0==0x71u && c1==8u && pd0==0x19u && pd1==7u && c12==0x60u &&
+        i->host && i->bc==0x82u && i->st1==0x2fu && p1549_base(i) &&
+        (i->ok&0xecu)==0xccu && i->dtls00==0xe0u && i->dtls02==0 &&
+        i->c09==0x12u && i->c02==0x49u && i->c04==0x13u && (i->c06&~3u)==0x0cu &&
+        i->temp_valid && i->temp>=1000 && i->temp<=3900 &&
+        i->soc>=9800 && i->soc<=10100 && i->uv>=4100000 && i->uv<=4350000;
+}
+static inline bool p1570_buck_same(const struct p1570_buck *b,uint64_t epoch,uint64_t usb,uint64_t gen){
+    return !b->retired && b->clean_s && epoch && epoch==b->epoch && usb==b->usb && (usb&1u) && gen && (!b->gen || gen==b->gen);
+}
+static inline void p1570_buck_sample(struct p1570_buck *b,const struct p1549_state *s,const struct p142_charge_in *i,
+        bool physical,uint64_t epoch,uint64_t usb,uint64_t gen,uint64_t lastkick){
+    if(b->retired)return;
+    if(b->owned){
+        if(!physical || !p1570_buck_same(b,epoch,usb,gen) || !s->owned_off || s->off_epoch!=epoch ||
+           i->c00!=0x14u || i->seconds<b->off_s || i->seconds-b->off_s>=360u || b->kicks>=18u ||
+           ((i->dtls01&15u)!=8u && (i->seconds-b->off_s>10u || (i->dtls01&15u)>4u)))b->retired=true;
+        return;
+    }
+    if(b->attempted)return;
+    if(b->gen && !p1570_buck_same(b,epoch,usb,gen)){b->retired=true;return;}
+    bool ok=physical && p1570_buck_same(b,epoch,usb,gen) && lastkick==b->clean_s &&
+        i->seconds>=lastkick && i->seconds-lastkick<=60u && i->c00==0x15u &&
+        (i->dtls01&15u)<=4u && (i->ok&0xdcu)==0xdcu;
+    if(!ok){b->streak=0;b->first_s=b->last_s=0;return;}
+    if(b->last_s && i->seconds==b->last_s)return; // one battery sample, not the transaction recheck
+    if(!b->last_s || i->seconds<b->last_s || i->seconds-b->last_s<4u || i->seconds-b->last_s>6u){
+        b->streak=1;b->first_s=i->seconds;
+    }else if(b->streak<3u)b->streak++;
+    b->gen=gen;b->last_s=i->seconds;
+}
+/* Overlay only a NONE plan. Ordinary protective downshifts take priority.
+ * Caller independently validates the same plan and complete raw witness
+ * before and after the transaction. No grant after expiry or fault. */
+static inline bool p1570_buck_plan(const struct p1570_buck *b,const struct p1549_state *s,
+        const struct p142_charge_in *i,bool physical,uint64_t epoch,uint64_t usb,uint64_t gen,
+        uint64_t lastkick,bool due,struct p1549_plan *p){
+    if(p->action || !physical || !p1570_buck_same(b,epoch,usb,gen) || b->gen!=gen)return false;
+    if(!b->attempted && b->streak>=3u && i->seconds>=b->first_s && i->seconds-b->first_s>=8u &&
+       i->seconds>=b->last_s && i->seconds-b->last_s<=1u && lastkick==b->clean_s &&
+       i->seconds>=lastkick && i->seconds-lastkick<=60u && i->c00==0x15u &&
+       (i->dtls01&15u)<=4u && (i->ok&0xdcu)==0xdcu){
+        p->action=P1549_CHARGE_OFF;p->reg=0xb7;p->want=0x14;
+    }else if(b->attempted && b->owned && due && s->owned_off && s->off_epoch==epoch && i->c00==0x14u &&
+             (i->dtls01&15u)==8u && i->seconds>=b->off_s && i->seconds-b->off_s<360u &&
+             b->kicks<18u && lastkick && i->seconds>=lastkick && i->seconds-lastkick<75u){
+        p->action=P1549_WDT;p->reg=0xbd;p->want=(i->c06&~3u)|1u;
+    }else return false;
+    p->guard|=P1549_BAD_CC;p->bc_candidate_ma=0;p->source_stable=0;
+    return true;
+}
 static inline struct p1549_plan p1549_step(struct p1549_state *s,const struct p142_charge_in *i,
         bool cc_valid,uint8_t cc0,uint8_t cc1,uint64_t epoch,bool due_wdt){
     struct p1549_plan p={.guard=P1549_NO_RAISE,.source=p142_source_of(i->bc)};

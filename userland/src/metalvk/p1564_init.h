@@ -48,6 +48,14 @@ static inline unsigned p1569_stagger_us(bool enabled,unsigned phase,const char *
     unsigned delay=(rank-1)*90000u;
     return 380000000ull-now>delay?delay:0;
 }
+/* Early extension cold-open only; bounded below the existing 80ms
+ * coordination budget. No SpringBoard, PosterBoard or critical service delay. */
+static inline unsigned p1570_early_stagger_us(bool enabled,unsigned phase,const char *name,uint64_t now){
+    unsigned rank=p1565_poster_rank(name);
+    if(!enabled || phase!=1 || rank<2 || now<20000000ull || now>=90000000ull)return 0;
+    unsigned delay=(rank-1)*10000u;
+    return 90000000ull-now>delay?delay:0;
+}
 static inline size_t p1564_forward_room(size_t count,size_t room){
     if(count<room)return room;
     if(count>=SIZE_MAX/sizeof(void *))return 0;
@@ -63,7 +71,7 @@ static inline bool p1564_routine_log(const char *s){
       "the class HakiosMetalDevice is registered","a device for the accelerator port ",
       "P12751 layout early_nil=","P12751 deferred_layout=","the device is opened, at -",
       "p1564-registration:","p1564-open-coord:","p1564-open-stage:","p1565-open-coord:","p1565-stagger:","p1565-dlopen:",
-      "p1569-stagger:","p1569-loader:"};
+      "p1569-stagger:","p1569-loader:","p1570-early-stagger:","p1570-early-loader:"};
     if(!s)return false;
     if(!strncmp(s,"P12751 layout source=",21))return strstr(s," ABI=1 reason=installed")!=NULL;
     for(unsigned i=0;i<sizeof(prefixes)/sizeof(prefixes[0]);i++)if(!strncmp(s,prefixes[i],strlen(prefixes[i])))return true;

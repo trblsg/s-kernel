@@ -92,6 +92,7 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 SYSCTL_DECL(_kern_hakios);
 #include "hakios.p127142_charge.h"
 #include "hakios.p1548_charge.h"
+#include "hakios.p1549_policy.h"
 #include "hakios.thermal_provider.h"
 #include <sys/hakios.exynos_soc.h>
 #include <sys/hakios.log.h>
@@ -496,6 +497,21 @@ static uint64_t p1552_cc_word,p1552_cc_at;
  * is the only latch reader; battery worker consumes cached generations. */
 static unsigned p1553_irq_enable,p1553_irq_identity,p1553_irq_block;
 static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
+/* USB worker owns this immutable-generation witness; a later event or
+ * failed drain invalidates it permanently. It never clears IRQ block. */
+static uint64_t p1570_hard_gen;
+static uint64_t p1570_hard_generation(void){
+    uint64_t g=__atomic_load_n(&p1570_hard_gen,__ATOMIC_ACQUIRE);
+    if(!g || !__atomic_load_n(&p1553_irq_identity,__ATOMIC_ACQUIRE) ||
+       !__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE))return 0;
+    uint64_t w=__atomic_load_n(&p1553_irq_word,__ATOMIC_ACQUIRE);
+    uint64_t at=__atomic_load_n(&p1553_irq_at,__ATOMIC_ACQUIRE),now=mach_absolute_time(),ns=0;
+    if(!at || now<at || !(w&(1ull<<24)) || (w>>25)!=g ||
+       w!=__atomic_load_n(&p1553_irq_word,__ATOMIC_ACQUIRE) ||
+       g!=__atomic_load_n(&p1570_hard_gen,__ATOMIC_ACQUIRE))return 0;
+    absolutetime_to_nanoseconds(now-at,&ns);
+    return ns<=1500000000ull?g:0;
+}
 /* First twelve observations plus dedicated first block/POR/hardreset/read
  * error slots. Single USB worker publishes immutable rows. No I2C in sysctl. */
 struct p1554_irq_row {uint64_t at;unsigned seq,reason,baseline,valid,latch_ok,water;uint8_t irq[3],a[3],cc[4];};
@@ -554,10 +570,14 @@ static bool p1553_irq_drain(bool force,uint8_t *latch){
      * drained. This is intentionally read-to-clear, not a sysctl. */
     bool ok=locked_read(MUIC,0x02,irq,sizeof(irq))==0;
     bool changed=p1553_irq_changes(ok,irq[0],irq[1],irq[2]);
-    bool event_ok=ok;
+    bool event_ok=ok,hard70=false;
+    if(changed)__atomic_store_n(&p1570_hard_gen,0,__ATOMIC_RELEASE);
     if(changed && ok){
         event_ok=locked_read(MUIC,0x06,a,sizeof(a))==0 && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
         unsigned reason=hakios_p1555_requested()?p1555_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2],cc[0],cc[1]):p1554_irq_reason(event_ok,baseline,irq[0],irq[1],irq[2],a[1],cc[2]);
+        hard70=hakios_p1568_requested() && !hardreset_events && !por_events && reason==4u &&
+            p1570_hard_tuple(event_ok,baseline,__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE)!=0,
+                irq[0],irq[1],irq[2],a[1],cc[0],cc[1],cc[2],cc[3]) && a[0]==0x2fu && a[2]==0x82u;
         if(reason)__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
         bool por=event_ok && (irq[0]&0x40u) && a[1]==5;
         bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
@@ -577,11 +597,16 @@ static bool p1553_irq_drain(bool force,uint8_t *latch){
     uint64_t raw=(old&0xffffffu)|irq[0]|((uint64_t)irq[1]<<8)|((uint64_t)irq[2]<<16);
     __atomic_store_n(&p1553_irq_word,(gen<<25)|((uint64_t)event_ok<<24)|raw,__ATOMIC_RELEASE);
     __atomic_store_n(&p1553_irq_at,event_ok?mach_absolute_time():0,__ATOMIC_RELEASE);
+    if(hard70){
+        __atomic_store_n(&p1570_hard_gen,gen,__ATOMIC_RELEASE);
+        say("p1570-hard-event: at=%llu gen=%llu scope=exact_first_sink_hardreset_not_source_permission\n",
+            (unsigned long long)mach_absolute_time(),(unsigned long long)gen);
+    }
     if(latch)memcpy(latch,irq,3);
     return event_ok;
 }
 static void p1553_irq_observe(void){(void)p1553_irq_drain(false,NULL);}
-static unsigned p1565_cc_classes[5],p1565_cc_cdp_no_conn,p1565_cc_coherent_sink;
+static unsigned p1565_cc_classes[5],p1565_cc_cdp_no_conn,p1565_cc_coherent_sink,p1570_cc_clean_sink;
 static uint64_t p1565_cc_first,p1565_cc_last,p1565_boot_switch;
 static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
@@ -621,6 +646,8 @@ static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
         if(cls==0 && bc==0x82)__atomic_fetch_add(&p1565_cc_cdp_no_conn,1u,__ATOMIC_RELAXED);
         unsigned pin=cc[0]>>6,rp=(cc[0]>>4)&3u;
         if(cls==1 && (pin==1 || pin==2) && rp)__atomic_fetch_add(&p1565_cc_coherent_sink,1u,__ATOMIC_RELAXED);
+        if(valid && p1548_rp_ma(cc[0],cc[1]) && !(cc[0]&8u) && !(cc[3]&0x90u))
+            __atomic_fetch_add(&p1570_cc_clean_sink,1u,__ATOMIC_RELAXED);
     }
     if(profile63 && watch && rows<24u){
         uint64_t tuple=(uint64_t)bc|((uint64_t)cc[0]<<8)|((uint64_t)cc[1]<<16)|((uint64_t)cc[2]<<24)|((uint64_t)cc[3]<<32)|((uint64_t)valid<<40);
@@ -896,8 +923,8 @@ static int p1565_attach_stats(__unused struct sysctl_oid *o,__unused void *a,__u
     if(req->newptr)return EPERM;
     unsigned c[5];for(unsigned i=0;i<5;i++)c[i]=__atomic_load_n(&p1565_cc_classes[i],__ATOMIC_RELAXED);
     uint64_t boot=__atomic_load_n(&p1565_boot_switch,__ATOMIC_ACQUIRE);
-    char out[320];snprintf(out,sizeof(out),"version=1 no_conn=%u sink=%u source=%u other=%u invalid=%u cdp_no_conn=%u coherent_sink=%u first=%llu last=%llu boot_attempted=%u boot_result=%u scope=sample_counts_not_charge_permission",
-        c[0],c[1],c[2],c[3],c[4],__atomic_load_n(&p1565_cc_cdp_no_conn,__ATOMIC_RELAXED),__atomic_load_n(&p1565_cc_coherent_sink,__ATOMIC_RELAXED),
+    char out[384];snprintf(out,sizeof(out),"version=1 no_conn=%u sink=%u source=%u other=%u invalid=%u cdp_no_conn=%u coherent_sink=%u clean_sink=%u first=%llu last=%llu boot_attempted=%u boot_result=%u scope=sample_counts_not_charge_permission",
+        c[0],c[1],c[2],c[3],c[4],__atomic_load_n(&p1565_cc_cdp_no_conn,__ATOMIC_RELAXED),__atomic_load_n(&p1565_cc_coherent_sink,__ATOMIC_RELAXED),__atomic_load_n(&p1570_cc_clean_sink,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1565_cc_first,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1565_cc_last,__ATOMIC_RELAXED),(unsigned)(boot>>32),(unsigned)boot);
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }

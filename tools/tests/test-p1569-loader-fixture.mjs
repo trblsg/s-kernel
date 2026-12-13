@@ -66,6 +66,11 @@ int main(){
  reset();busy=100;assert(p1569LoaderLock(2,"WeatherPoster",clock_us)==-1&&tries==40&&closed==1&&clock_us==337400000ull);
  reset();clock_us=379990000ull;busy=100;assert(p1569LoaderLock(2,"WeatherPoster",clock_us)==-1&&tries==1&&closed==1);
  reset();hard_error=true;assert(p1569LoaderLock(2,"WeatherPoster",clock_us)==-1&&tries==1&&closed==1);
+ assert(p1570_early_stagger_us(true,1,"WeatherPoster",35000000ull)==50000);
+ assert(!p1570_early_stagger_us(true,1,"PosterBoard",35000000ull));
+ assert(!p1570_early_stagger_us(true,1,"WeatherPoster",89990000ull));
+ reset();clock_us=35000000ull;fd=p1569LoaderLock(1,"WeatherPoster",clock_us);assert(fd==3&&tries==1);close(fd);
+ reset();clock_us=35000000ull;busy=100;assert(p1569LoaderLock(1,"WeatherPoster",clock_us)==-1&&tries==8&&closed==1&&clock_us==35080000ull);
  puts("PASS P1569 actual loader lock helper: scope, immutable inode, bounded wait and fail-open");
 }
 `);

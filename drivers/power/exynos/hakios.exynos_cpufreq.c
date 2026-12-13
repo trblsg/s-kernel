@@ -923,6 +923,17 @@ static int p1569_rate_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1569_rate_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1569_rate_stats,"A","Background rating first refusal and result");
+static uint64_t p1570_rate_compare[2][4];
+static int p1570_rate_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[288];snprintf(out,sizeof(out),"version=1 little=%llu/%llu/%llu/%llu big=%llu/%llu/%llu/%llu scope=one_window_target_vs_unrated_not_watts",
+        (unsigned long long)__atomic_load_n(&p1570_rate_compare[0][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1570_rate_compare[0][1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1570_rate_compare[0][2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1570_rate_compare[0][3],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1570_rate_compare[1][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1570_rate_compare[1][1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1570_rate_compare[1][2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1570_rate_compare[1][3],__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1570_rate_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1570_rate_stats,"A","Counterfactual rate target on copied governor state");
 static int p1566_bg_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     char out[512];unsigned r[8];
@@ -2081,6 +2092,7 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
      * Unknown CPU accounting, any real interactive floor or floor experiment
      * and storage activity retain the existing rate policy. */
     bool applied69=false;
+    uint32_t baseline70=rated_load;
     if(p1566_on){
         unsigned ci=c==&clusters[1]?1u:0u;
         bool valid=c->online==4 && p1566_good[ci]==c->online;
@@ -2110,10 +2122,20 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
         else __atomic_fetch_add(&p1566_bypass[ci],1,__ATOMIC_RELAXED);
         __atomic_store_n(&p1566_last[ci],(valid?1u<<25:0)|(allow?1u<<24:0)|(c->load<<16)|((bounded?p1566_fg[ci]:c->load)<<8)|rated_load,__ATOMIC_RELAXED);
     }
+    /* One-window counterfactual only: preserve the real governor state,
+     * same effective floor/ceiling and prior P12 rating. */
+    uint32_t raw70=0;struct scion_rate copy70={0};
+    if(p1568_on && applied69){copy70=c->rate;raw70=scion_rate(&copy70,c->levels,c->n,c->cur,baseline70,MAX(floor,c->boost_floor),max,window);}
 	/* The ordinary load governor is never capped by the trial. */
 	target = scion_rate(&c->rate, c->levels, c->n, c->cur, rated_load,
 	    MAX(floor, c->boost_floor), max, window);
-    if(p1568_on && applied69)__atomic_fetch_add(&p1569_rate_target[c==&clusters[1]?1u:0u][target<c->cur?0:target>c->cur?2:1],1u,__ATOMIC_RELAXED);
+    if(p1568_on && applied69){
+        unsigned ci70=c==&clusters[1]?1u:0u;
+        __atomic_fetch_add(&p1569_rate_target[ci70][target<c->cur?0:target>c->cur?2:1],1u,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1570_rate_compare[ci70][target<raw70?0u:target>raw70?2u:1u],1u,__ATOMIC_RELAXED);
+        if(target==raw70 && (copy70.low_ms!=c->rate.low_ms || copy70.peak!=c->rate.peak))
+            __atomic_fetch_add(&p1570_rate_compare[ci70][3],1u,__ATOMIC_RELAXED);
+    }
 	if (target != c->cur) {
 		set_rate(c, target, max);
 	}

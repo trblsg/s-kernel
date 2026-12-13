@@ -678,6 +678,13 @@ set_state(NSString *s, NSString *error)
 		say("state: %s%s%s\n", s.UTF8String, error ? ": " : "", error ? error.UTF8String : "");
 		slog("state: %s%s%s", s.UTF8String, error ? ": " : "", error ? error.UTF8String : "");
 	}
+    if(p1567_gnss_on && ((error!=nil)!=(last_error!=nil) || (error && ![error isEqualToString:last_error]))){
+        static unsigned rows70;
+        if(rows70<24u){
+            rows70++;
+            say("p1570-gnss-error: running=%u state=%s reason=%.160s scope=changed_error_not_restart\n",(unsigned)running,s.UTF8String,error?error.UTF8String:"cleared");
+        }
+    }
 	state = s;
 	last_error = error;
 }

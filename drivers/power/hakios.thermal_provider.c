@@ -260,12 +260,12 @@ static uint64_t p152_read(void){
     return w;
 }
 unsigned hakios_p152_state(void){return (unsigned)((p152_read()>>8)&7u);}
-static unsigned p1563_window_enabled,p1563_window_prev,p1565_window_enabled;
+static unsigned p1563_window_enabled,p1563_window_prev,p1565_window_enabled,p1570_window_enabled,p1570_window_prev;
 unsigned hakios_p152_cpu_cap(unsigned big){
     unsigned existing=p152_cpu_limit(hakios_p152_state(),big);
     if(!__atomic_load_n(&p1563_window_enabled,__ATOMIC_ACQUIRE))return existing;
     uint64_t ms=p152_ms();
-    return p1565_dual_window(p1563_big_window(existing,big,1,ms),big,__atomic_load_n(&p1565_window_enabled,__ATOMIC_ACQUIRE),ms);
+    return p1565_dual_window(p1563_big_window(p1570_early_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms),big,1,ms),big,__atomic_load_n(&p1565_window_enabled,__ATOMIC_ACQUIRE),ms);
 }
 unsigned hakios_p152_gpu_cap(void){return (unsigned)((p152_read()>>12)&7u);}
 unsigned hakios_p152_ready(void){
@@ -450,6 +450,7 @@ void hakios_p12714_enable(void){
         if(hakios_p1552_requested())__atomic_store_n(&p1552_enabled,1,__ATOMIC_RELEASE);
         if(hakios_p1563_requested())__atomic_store_n(&p1563_window_enabled,1,__ATOMIC_RELEASE);
         if(hakios_p1565_requested())__atomic_store_n(&p1565_window_enabled,1,__ATOMIC_RELEASE);
+        if(hakios_p1568_requested())__atomic_store_n(&p1570_window_enabled,1,__ATOMIC_RELEASE);
     }
     __atomic_store_n(&p14_enabled,1,__ATOMIC_RELEASE);
 }
@@ -518,6 +519,8 @@ unsigned hakios_p12714_sample(int big,int lit,int gpu,int hottest){
     uint64_t w=((ns/1000000)<<16)|((uint64_t)p152_heat.valid<<15)|
         ((uint64_t)p152_heat.gpu<<12)|((uint64_t)p152_heat.state<<8)|fps;
     __atomic_store_n(&p152_word,w,__ATOMIC_RELEASE);
+    unsigned early70=p1570_early_cap(0,1,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ns/1000000);
+    if(early70!=p1570_window_prev){p1570_window_prev=early70;printf("p1570-early-cap: uptime_ms=%llu cap_khz=%u scope=lower_only_big_cold_start\n",(unsigned long long)(ns/1000000),early70);}
     unsigned window=p1563_big_window(0,1,__atomic_load_n(&p1563_window_enabled,__ATOMIC_ACQUIRE),ns/1000000);
     if(window!=p1563_window_prev){p1563_window_prev=window;printf("p1563-big-window: uptime_ms=%llu cap_khz=%u scope=lower_only_global_big_experiment\n",(unsigned long long)(ns/1000000),window);}
     __atomic_fetch_add(&p152_samples,1,__ATOMIC_RELAXED);
@@ -773,6 +776,8 @@ static int p1568_profile(__unused struct sysctl_oid *o,__unused void *a,__unused
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1568_profile,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1568_profile,"I","Charger protect profile");
 static int p1569_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1569;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1569_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1569_revision,"I","P1569 paired cold-open containment");
+static int p1570_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1570;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1570_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1570_revision,"I","P1570 paired buck containment and early heat");
 static int p1567_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1567;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1567_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1567_revision,"I","Rev15.2.47 accounting rebase");
 static int p1567_profile(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=hakios_p1552_enabled() && hakios_p1567_requested();return SYSCTL_OUT(req,&v,sizeof(v));}
