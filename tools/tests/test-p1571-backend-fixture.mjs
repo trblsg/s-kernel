@@ -11,7 +11,7 @@ assert(a>=0&&b>a);
 const e=read('userland/src/eagl.c');
 const start=e.indexOf('traced71=uploadTrace71(1u,NULL,0)');
 const upload=e.indexOf('glTexImage2D(image->to',start);
-const end=e.indexOf('uploadTrace71(0u,trace71,10u)',upload);
+const end=e.indexOf('uploadTrace71(0u,trace71,14u)',upload);
 assert(start>=0&&upload>start&&end>upload);
 assert(drm.includes('p1571_trace_note(1u,began71)'));
 assert(read('tools/mesa/zz-p12710-import-trace.patch').includes('return hakios_drm_upload_trace(op,out,count);'));
@@ -72,6 +72,13 @@ int main(void){
  assert(hakios_drm_upload_trace(1,NULL,0));assert(hakios_drm_upload_trace(0,out,10));
  for(unsigned i=0;i<10;i++)assert(!out[i]);
  assert(real_calls==6);
+ uint64_t ext[14]={0};
+ assert(hakios_drm_upload_trace(1,NULL,0));
+ assert(call(0x7a,&v,8)==0 && call(0x7a,&v,8)==0 && call(0x7b,&v,8)==0);
+ assert(hakios_drm_upload_trace(0,ext,14));
+ assert(ext[8]==3 && ext[9]==21 && ext[10]==0x7a && ext[11]==14 && ext[12]==2 && ext[13]==7);
+ assert(hakios_drm_upload_trace(1,NULL,0));assert(hakios_drm_upload_trace(0,ext,14));
+ for(unsigned i=0;i<14;i++)assert(!ext[i]);
  puts("PASS P1571 actual DRM scope, category timing, return code, nesting refusal and reset");
  return 0;
 }

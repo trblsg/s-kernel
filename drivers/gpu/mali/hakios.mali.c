@@ -2078,6 +2078,24 @@ static struct {
 	uint64_t chain, transtab, walk[3];      /* the tables the GPU had, and their entries for the fault's address */
 } last_failure;
 
+#include "hakios.p1572_batch.h"
+/* Private createBO only. Keep per-PTE validation and PoC flush exactly
+ * as map_page(), one bounded lock acquisition per contiguous run.
+ * Caller owns the VA until publication; failure rolls back the whole VA. */
+bool
+hakios_mali_map_private_batch(uint64_t gpu,uint64_t phys,unsigned pages)
+{
+    if(!p1572_batch_range(gpu,phys,pages,1ull<<GPU_VA_BITS))return false;
+    bool ok=true;
+    lck_mtx_lock(&mali_lock);
+    for(unsigned i=0;i<pages && ok;i++){
+        uint64_t p=phys+(uint64_t)i*P1572_PAGE;
+        ok=pmap_valid_address(p) && map_page(gpu+(uint64_t)i*P1572_PAGE,p);
+    }
+    lck_mtx_unlock(&mali_lock);
+    return ok;
+}
+
 bool
 hakios_mali_map(uint64_t gpu, uint64_t phys)
 {

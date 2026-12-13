@@ -101,6 +101,16 @@ int main(void){
     p1533_phase=5;p1533_reason=32;p1541_auto_tick(10000);assert(requests==1&&p1541_auto);
     p1541_auto_tick(17999);assert(requests==1);p1541_auto_tick(18000);assert(requests==2&&p1554_demand_retries==2);
     p1533_phase=5;p1533_reason=32;p1541_auto_tick(19000);assert(!p1541_auto&&p1542_auto_close==6&&requests==2);
+    reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;p1533_seq=1;
+    p1533_ufs_refs=1;storage_ok=false;
+    p1541_auto_tick(1000);assert(p1541_auto&&!requests);
+    p1541_auto_tick(9000);assert(p1541_auto&&!requests&&(p1542_auto_wait_mask&256u));
+    p1533_ufs_refs=0;storage_ok=true;clusters[0].cur=949000;
+    p1541_auto_tick(9001);assert(p1541_auto&&!requests);
+    clusters[0].cur=1053000;guard=32;p1541_auto_tick(9002);assert(p1541_auto&&!requests);
+    guard=0;p1541_auto_tick(9003);assert(requests==1&&p1554_demand_retries==1);
+    reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;p1533_ufs_refs=1;
+    p1541_auto_tick(164000);assert(!p1541_auto&&p1542_auto_close==5&&!requests);
     reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=32;p1533_overlap=1;
     p1541_auto_tick(1000);assert(!p1541_auto&&!requests);
     reset();demand_profile=true;p1545_floor_profile=1;p1533_phase=5;p1533_reason=4;

@@ -1656,7 +1656,7 @@ surface_to_texture(struct eagl *e, struct image *image)
     if(sample70)unpack70=now_us()-stage70;
     bool p1564_report=false;
     uint64_t p1564_elapsed=0;
-    uint64_t trace71[10]={0};
+    uint64_t trace71[14]={0};
     int (*uploadTrace71)(unsigned,uint64_t *,unsigned)=NULL;
     bool traced71=false;
     if(sample70){
@@ -1683,13 +1683,15 @@ surface_to_texture(struct eagl *e, struct image *image)
         else{e->p1279.p13_refill_n++;e->p1279.p13_refill_us+=elapsed;}
         image->p13_uploaded=true; /* first call, not a new correctness proof */
     }
-    if(traced71 && uploadTrace71(0u,trace71,10u)){
+    if(traced71 && uploadTrace71(0u,trace71,14u)){
         say("p1571-backend: sid=%u create=%llu/%llu map=%llu/%llu submit=%llu/%llu wait=%llu/%llu other=%llu/%llu scope=synchronous_drm_calls_count_us_not_gpu_completion\n",
             IOSurfaceGetID(surface),(unsigned long long)trace71[0],(unsigned long long)trace71[1],
             (unsigned long long)trace71[2],(unsigned long long)trace71[3],
             (unsigned long long)trace71[4],(unsigned long long)trace71[5],
             (unsigned long long)trace71[6],(unsigned long long)trace71[7],
             (unsigned long long)trace71[8],(unsigned long long)trace71[9]);
+        if(trace71[12])say("p1572-other: sid=%u selector=%02x count=%llu total_us=%llu max_us=%llu scope=largest_other_selector_not_gpu_completion\n",
+            IOSurfaceGetID(surface),(unsigned)trace71[10],(unsigned long long)trace71[12],(unsigned long long)trace71[11],(unsigned long long)trace71[13]);
     }
     s9_p11_reset(&image->p11_history);
     image->p12_upload_ok=false;

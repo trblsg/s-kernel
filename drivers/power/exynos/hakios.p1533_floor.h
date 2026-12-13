@@ -74,20 +74,23 @@ static bool p1534_retry_ok(unsigned mode,unsigned state){
 /* Demand-only abort, separate from crossing I/O witness. Stock must
  * already be restored and all fault/overlap/transport guards clear.
  * At most two re-admissions in original window, no new pulse budget. */
-static bool p1554_retry_demand(unsigned mode,unsigned state){
+static bool p1554_retry_demand_restored(unsigned mode,unsigned state){
     return hakios_p1554_requested() && p1545_floor_profile && p1537_is_active() &&
         mode==1 && state==5 && p1533_mode==1 && (p1533_reason==32u || (hakios_p1563_requested() && p1533_reason==4u)) &&
         p1554_demand_retries<2u && p1534_attempts[1]<p1537_attempt_limit(1) &&
         p1533_begin && p1533_stock_mhz && p1533_restore_mhz &&
         p1533_restore_khz==1053000u && p1273_rate_matches(p1533_restore_mhz,1053000u) &&
-        p1534_restore_at && clusters[0].cur==1053000u &&
+        p1534_restore_at &&
         !__atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_overlap,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_transition,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && !p1534_io_error && hakios_p124_ufs_safe();
+        !__atomic_load_n(&p1534_io_errors,__ATOMIC_ACQUIRE) && !p1534_io_error;
+}
+static bool p1554_retry_demand(unsigned mode,unsigned state){
+    return p1554_retry_demand_restored(mode,state) && clusters[0].cur==1053000u &&
+        !__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE) && hakios_p124_ufs_safe();
 }
 static void p1534_rate_observe(uint64_t now,uint32_t khz){
     unsigned s=__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE);
@@ -765,7 +768,7 @@ static void p1541_auto_tick(uint64_t now){
     else if(p1534_attempts[1]>=p1537_attempt_limit(1))close=3;
     else if(__atomic_load_n(&p1537_ack_ticks,__ATOMIC_ACQUIRE)>=p1274_ticks_ms(p1543_floor_extended?28000:22000))close=4;
     else if(p1537_until<=now || p1537_until-now<p1274_ticks_ms(18000))close=5;
-    else if(s==5 && !p1545_no_entry(1,s) && !p1554_retry_demand(1,s) && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
+    else if(s==5 && !p1545_no_entry(1,s) && !p1554_retry_demand_restored(1,s) && ((p1533_reason!=128u && p1533_reason!=144u && p1533_reason!=160u) ||
         !p1533_stock_mhz || !p1533_restore_mhz || p1533_restore_khz<1053000u ||
         !p1273_rate_matches(p1533_restore_mhz,p1533_restore_khz) || !p1534_restore_at ||
         !__atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) || __atomic_load_n(&p1533_cancel,__ATOMIC_ACQUIRE) ||
@@ -786,6 +789,11 @@ static void p1541_auto_tick(uint64_t now){
         if(last && (now<last || now-last<p1274_ticks_ms(300)))live|=8192u;
     }
     if(s==5 && !p1534_retry_ok(1,s) && !p1545_retry_noentry(1,s) && !p1554_retry_demand(1,s))live|=256u;
+    /* Distinguish a restored demand abort from a transient busy storage
+     * reservation/rate. Wait inside the ORIGINAL deadline and budget.
+     * Actual admission still requires the original live predicate. */
+    if(s==5 && p1554_retry_demand_restored(1,s) && !p1554_retry_demand(1,s) && now>=p1541_auto_next && (!p1542_auto_last_wait || now-p1542_auto_last_wait>=p1274_ticks_ms(1000)))
+        say("p1572-floor-wait: seq=%u cur=%u refs=%u storage_safe=%u live=%x scope=wait_not_admit\n",p1533_seq,clusters[0].cur,__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE),(unsigned)hakios_p124_ufs_safe(),live);
     bool due=now>=p1541_auto_next && !live;
     if(now>=p1541_auto_next && !due)p1542_auto_note(live,now);
     if(due)p1541_auto_next=now+p1274_ticks_ms(8000);

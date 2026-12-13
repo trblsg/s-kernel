@@ -47,6 +47,7 @@
 #include <sys/systm.h>
 
 #include "MiniIOSurface.h"
+#include "../../bsd/dev/hakios.p1572_batch.h" // drivers/map places the shared helper here
 #include <pexpert/pexpert.h>
 
 extern "C" void hakios_keep(const char * format, ...) __printflike(1, 2);
@@ -63,6 +64,8 @@ uint64_t HakiosMaliP1550Compact(void);
 bool hakios_mali_parameter(uint32_t which, uint64_t * value);
 uint64_t hakios_mali_address(uint64_t size, bool executable);
 bool hakios_mali_map(uint64_t gpu, uint64_t phys);
+bool hakios_mali_map_private_batch(uint64_t gpu,uint64_t phys,unsigned pages);
+unsigned hakios_p1568_requested(void);
 bool hakios_mali_map_read_only(uint64_t gpu, uint64_t phys);
 void hakios_mali_mapped(void);
 void hakios_mali_unmap(uint64_t gpu, uint64_t size);
@@ -546,7 +549,7 @@ class HakiosMaliUserClient : public IOUserClient
 	void freeBuffer(struct mali_buffer * b);
 	IOReturn createBO(struct drm_panfrost_create_bo * request);
 	struct mali_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t * handle,
-	    uint32_t flags);
+	    uint32_t flags, bool privateBatch=false, uint64_t *stats=NULL);
 	IOReturn surfaceBuffer(struct mali_surface * request);
 	IOReturn userBuffer(struct mali_user_memory * request);
 	IOReturn syncBuffer(const struct mali_sync * request);
@@ -625,7 +628,7 @@ HakiosMaliUserClient::freeBuffer(struct mali_buffer * b)
  */
 struct mali_buffer *
 HakiosMaliUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t * handle,
-    uint32_t flags)
+    uint32_t flags, bool privateBatch, uint64_t *stats)
 {
 	struct mali_buffer * b = NULL;
 	bool mapped = true;
@@ -648,16 +651,27 @@ HakiosMaliUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint
 		IOLog("HakiosMali: no handles left\n");
 		return NULL;
 	}
+    uint64_t stage72=stats?mach_absolute_time():0;
 	b->address = hakios_mali_address(size, !(flags & PANFROST_BO_NOEXEC));
+    if(stats){absolutetime_to_nanoseconds(mach_absolute_time()-stage72,&stats[0]);stage72=mach_absolute_time();}
+    privateBatch=privateBatch && !from && !(flags&kMaliBufferReadOnly);
 	/* every 4 KB of it: the GPU's pages, a quarter of the kernel's 16 KB ones */
-	for (uint64_t offset = 0; offset < size && mapped && b->address != 0; offset += 4096) {
+	for (uint64_t offset = 0; offset < size && mapped && b->address != 0;) {
 		IOByteCount length = 0;
 		addr64_t phys = memory->getPhysicalSegment(from + offset, &length, kIOMemoryMapperNone);
 
 		/* (hakios_mali_map() takes only memory the kernel manages: pmap_valid_address()) */
-		mapped = phys != 0 && (phys&4095u)==0 && length>=4096u && ((flags & kMaliBufferReadOnly) ? hakios_mali_map_read_only(b->address + offset, phys) :
-		    hakios_mali_map(b->address + offset, phys));
+        unsigned pages=privateBatch?p1572_segment_pages(phys,length,size-offset):1u;
+        if(stats)stats[3]++;
+        if(privateBatch){
+            mapped=pages && hakios_mali_map_private_batch(b->address+offset,phys,pages);
+        }else{
+		    mapped = phys != 0 && (phys&4095u)==0 && length>=4096u && ((flags & kMaliBufferReadOnly) ? hakios_mali_map_read_only(b->address + offset, phys) :
+		        hakios_mali_map(b->address + offset, phys));
+        }
+        if(mapped){offset+=(uint64_t)pages*4096u;if(stats)stats[4]+=pages;}
 	}
+    if(stats){absolutetime_to_nanoseconds(mach_absolute_time()-stage72,&stats[1]);stage72=mach_absolute_time();}
 	if (b->address == 0 || !mapped) {
 		if (b->address != 0) {
 			hakios_mali_unmap(b->address, size);
@@ -667,6 +681,7 @@ HakiosMaliUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint
 		return NULL;
 	}
 	hakios_mali_mapped();
+    if(stats)absolutetime_to_nanoseconds(mach_absolute_time()-stage72,&stats[2]);
 	if (gMaliBuffers < 32) {
 		gMaliMade[gMaliBuffers] = (struct mali_made) { b->address, size, (uint32_t) size, flags };
 	}
@@ -687,13 +702,25 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 	if (size == 0 || size > MALI_BUFFER_MAX) {
 		return kIOReturnBadArgument;
 	}
+    bool batch72=hakios_p1568_requested()!=0 && !(request->flags&kMaliBufferReadOnly);
+    static unsigned budget72[2];
+    uint64_t now72=mach_absolute_time(),ns72=0;
+    if(batch72)absolutetime_to_nanoseconds(now72,&ns72);
+    bool trace72=batch72 && size>=1048576u && __atomic_fetch_add(&budget72[ns72>=310000000000ull],1u,__ATOMIC_RELAXED)<24u;
+    uint64_t stats72[5]={0},alloc72=0;
+    uint64_t start72=trace72?mach_absolute_time():0;
 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
 	    kIOMapWriteCombineCache, (vm_size_t) size, PAGE_SIZE);
 	if (memory == NULL) {
 		IOLog("HakiosMali: no memory for a buffer of %llu bytes\n", size);
 		return kIOReturnNoMemory;
 	}
-	b = newBuffer(memory, 0, size, &request->handle, request->flags);
+    if(trace72)absolutetime_to_nanoseconds(mach_absolute_time()-start72,&alloc72);
+	b = newBuffer(memory, 0, size, &request->handle, request->flags,batch72,trace72?stats72:NULL);
+    if(trace72)hakios_keep("p1572-bo: at=%llu bytes=%llu alloc_us=%llu va_us=%llu map_us=%llu publish_us=%llu batches=%llu pages=%llu ok=%u scope=private_wc_create_only",
+        (unsigned long long)now72,(unsigned long long)size,(unsigned long long)(alloc72/1000),
+        (unsigned long long)(stats72[0]/1000),(unsigned long long)(stats72[1]/1000),(unsigned long long)(stats72[2]/1000),
+        (unsigned long long)stats72[3],(unsigned long long)stats72[4],(unsigned)(b!=NULL));
 	if (b == NULL) {
 		memory->release();
 		return kIOReturnNoMemory;

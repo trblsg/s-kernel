@@ -27,6 +27,13 @@ static inline unsigned p1565_dual_window(unsigned existing,unsigned big,unsigned
     unsigned cap=big?962000u:1053000u;
     return !existing || existing>cap?cap:existing;
 }
+/* P1572: bounded late extension matching the actual extension open
+ * window, not a permanent thermal cap. Preserve stock LITTLE restore. */
+static inline unsigned p1572_late_cap(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
+    if(!enabled || ms<380000u || ms>=450000u)return existing;
+    unsigned cap=big?962000u:1053000u;
+    return !existing || existing>cap?cap:existing;
+}
 /* P1566 uses the original busy window for safety, never subtracts
  * cluster maxima, and rejects unknown or inconsistent deltas. */
 static inline bool p1566_fg_pct(uint64_t span,uint64_t busy,uint64_t before,uint64_t after,unsigned *fg){

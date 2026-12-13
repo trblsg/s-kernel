@@ -146,22 +146,35 @@ uint64_t hakios_drm_route_status(int reset){uint64_t v=p1562_route;if(reset)p156
  * kernel method wall time, not CPU copy, asynchronous work or GPU completion. */
 static __thread bool p1571_trace_active;
 static __thread uint64_t p1571_trace[10];
+static __thread uint64_t p1572_other_us[256],p1572_other_max[256];
+static __thread unsigned p1572_other_n[256];
 int hakios_drm_upload_trace(unsigned op,uint64_t *out,unsigned count){
     if(op==1u){
         if(p1571_trace_active || opened!=PANFROST || hakios_drm_noop())return 0;
-        memset(p1571_trace,0,sizeof(p1571_trace));p1571_trace_active=true;return 1;
+        memset(p1571_trace,0,sizeof(p1571_trace));
+        memset(p1572_other_us,0,sizeof(p1572_other_us));
+        memset(p1572_other_max,0,sizeof(p1572_other_max));
+        memset(p1572_other_n,0,sizeof(p1572_other_n));
+        p1571_trace_active=true;return 1;
     }
     if(op!=0u || !p1571_trace_active)return 0;
     p1571_trace_active=false;
-    if(!out || count!=10u)return 0;
-    memcpy(out,p1571_trace,sizeof(p1571_trace));return 1;
+    if(!out || (count!=10u && count!=14u))return 0;
+    memcpy(out,p1571_trace,sizeof(p1571_trace));
+    if(count==14u){
+        unsigned top=0;
+        for(unsigned i=1;i<256;i++)if(p1572_other_us[i]>p1572_other_us[top])top=i;
+        out[10]=top;out[11]=p1572_other_us[top];out[12]=p1572_other_n[top];out[13]=p1572_other_max[top];
+    }
+    return 1;
 }
-static void p1571_trace_note(unsigned kind,uint64_t began){
+static uint64_t p1571_trace_note(unsigned kind,uint64_t began){
     if(began){
         uint64_t end=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         p1571_trace[2u*kind]++;
-        if(end>=began)p1571_trace[2u*kind+1u]+=(end-began)/1000u;
+        if(end>=began){uint64_t elapsed=(end-began)/1000u;p1571_trace[2u*kind+1u]+=elapsed;return elapsed;}
     }
+    return 0;
 }
 static int
 call(unsigned number, void *data, size_t size)
@@ -178,7 +191,11 @@ call(unsigned number, void *data, size_t size)
         unsigned kind=number==DRM_COMMAND_BASE+DRM_PANFROST_CREATE_BO?0u:
             number==DRM_COMMAND_BASE+DRM_PANFROST_SUBMIT?2u:
             (number==DRM_COMMAND_BASE+DRM_PANFROST_WAIT_BO || number==HAKIOS_MALI_WAIT)?3u:4u;
-        p1571_trace_note(kind,began71);
+        uint64_t us=p1571_trace_note(kind,began71);
+        if(kind==4u && number<256u){
+            p1572_other_us[number]+=us;p1572_other_n[number]++;
+            if(us>p1572_other_max[number])p1572_other_max[number]=us;
+        }
     }
 	p11_raw_ioreturn=(uint32_t)result;
 
