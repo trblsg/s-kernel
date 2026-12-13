@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 #include "../../drivers/power/max77705/hakios.p1549_policy.h"
 #ifndef __unused
 #define __unused __attribute__((unused))
@@ -21,9 +22,22 @@ static char mock_sysctl_out[512];
 static int mock_out(struct sysctl_req *r,const void *data,size_t size){(void)r;assert(size<=sizeof(mock_sysctl_out));memcpy(mock_sysctl_out,data,size);return 0;}
 #define SYSCTL_OUT(req,data,size) mock_out(req,data,size)
 #define SYSCTL_PROC(parent,id,name,type,a,b,fn,fmt,desc) static int (*const name##_mock)(struct sysctl_oid *,void *,int,struct sysctl_req *) __unused=fn
-#define say(...) ((void)printf(__VA_ARGS__))
+static unsigned source69_rows;
+static char source69_last[512];
+static void say(const char *fmt,...) __attribute__((format(printf,1,2)));
+static void say(const char *fmt,...){
+    char line[1024];va_list ap;va_start(ap,fmt);
+    int n=vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    assert(n>=0 && (size_t)n<sizeof(line));
+    if(!strncmp(line,"p1569-source:",13)){
+        assert((size_t)n<sizeof(source69_last));
+        memcpy(source69_last,line,(size_t)n+1);
+        source69_rows++;
+    }
+    fputs(line,stdout);
+}
 struct hakios_battery_state {unsigned unused;};
-struct p1549_snapshot {struct p142_charge_in i;uint8_t cc0,cc1;bool cc_valid;uint64_t epoch;};
+struct p1549_snapshot {struct p142_charge_in i;uint8_t cc0,cc1,c12,pd0;bool cc_valid,c12_valid,pd_valid;uint64_t epoch;};
 static struct p1549_snapshot hw,p1551_last_snapshot;
 static struct p1549_state p1549_st;
 static unsigned p1549_enabled=1,p1552_watch_cc,p1556_probe_allowed,raise_writes,down_writes;
@@ -31,7 +45,7 @@ static uint64_t p1552_cc_word,p1552_cc_at,p1549_last_kick,clock_ns,usb_identity;
 static uint8_t cnfg12,pd1,pdmsg,sysmsg;
 static uint64_t p1553_irq_word,p1553_irq_at,p1553_irq_events;
 static unsigned p1553_irq_identity,p1553_irq_block;
-static bool fail_raise,fail_down,bus_fail;
+static bool fail_raise,fail_down,bus_fail,profile68;
 static uint64_t mach_absolute_time(void){return clock_ns;}
 static void absolutetime_to_nanoseconds(uint64_t x,uint64_t *y){*y=x;}
 static void nanoseconds_to_absolutetime(uint64_t x,uint64_t *y){*y=x;}
@@ -41,6 +55,7 @@ static unsigned hakios_p152_ready(void){return 1;}
 static unsigned hakios_p152_state(void){return 0;}
 static unsigned hakios_p1551_requested(void){return 1;}
 static unsigned hakios_p1552_requested(void){return 1;}
+static unsigned hakios_p1568_requested(void){return profile68;}
 static uint64_t hakios_p1551_usb_identity(void){return usb_identity;}
 static unsigned read8(uint8_t addr,uint8_t reg,uint8_t *out){
     if(bus_fail || addr!=CHARGER)return 1;
@@ -67,7 +82,10 @@ static unsigned charger_write(uint8_t reg,uint8_t value){
 }
 static struct p1549_snapshot p1549_read(const struct hakios_battery_state *b,bool valid){
     (void)b;struct p1549_snapshot s=hw;s.i.seconds=clock_ns/1000000000ull;
-    s.i.valid=valid && !bus_fail;s.cc_valid=!bus_fail;return s;
+    s.i.valid=valid && !bus_fail;s.cc_valid=!bus_fail;
+    s.pd_valid=profile68 && !bus_fail;s.pd0=s.pd_valid?pdmsg:0;
+    s.c12_valid=profile68 && !bus_fail;s.c12=s.c12_valid?cnfg12:0;
+    return s;
 }
 static uint64_t p1549_epoch(uint8_t bc){return bc==hw.i.bc?hw.epoch:0;}
 /* Mock the legacy manager's compare contract: no change in source or
@@ -95,6 +113,7 @@ static void reset(uint8_t bc,uint8_t cc0,uint8_t cc1,uint8_t limit){
     p1549_st=(struct p1549_state){0};p1552_input_profile=true;p1553_input_profile=false;p1556_input_profile=p1558_input_profile=p1559_input_profile=p1562_input_profile=false;hottest=61000;p1556_renewals=p1556_detail=p1556_sessions=p1556_probe_allowed=0;
     p1553_lifecycle=(struct p1553_lifecycle){0};p1553_irq_identity=1;p1553_irq_block=0;pdmsg=0;sysmsg=5;
     clock_ns=100000000000ull;usb_identity=3;cnfg12=0x60;pd1=0;fail_raise=fail_down=bus_fail=false;
+    profile68=false;source69_rows=0;source69_last[0]=0;
     raise_writes=down_writes=0;p1552_watch_cc=0;p1552_cc_word=p1552_cc_at=0;
     p1551_used=p1551_active=p1551_raised=p1551_rollback_attempted=p1551_rollback_verified=p1551_fault=false;
     p1551_stable=p1551_guard=p1551_ma=0;
@@ -202,5 +221,24 @@ int main(void){
     p1549_st.session_start=clock_ns/1000000000ull;admit();
     assert(p1551_active && raise_writes==2);
     puts("PASS P1556 independent observation, verified renewal, session cap, detach and fault containment");
+    /* Legacy profile: no P1569 source rows; same refusal. */
+    reset(0x82,0,8,0x13);admit();
+    assert(!source69_rows && !raise_writes && p1551_guard==260u);
+    /* c68 healthy no-attach tuple: telemetry is not a new grant.
+     * Exercise the real header's 30s rate limit and PD validity. */
+    reset(0x82,0,8,0x13);profile68=true;admit();
+    assert(source69_rows==1 && !raise_writes && !p1551_used && p1551_guard==260u);
+    assert(strstr(source69_last,"guard=260") && strstr(source69_last,"pd=00 pd_valid=1 wired=1 path=0"));
+    admit();assert(source69_rows==2 && !raise_writes);
+    pdmsg=0x19;hw.cc0=0x71;admit();admit();
+    assert(source69_rows>=3 && strstr(source69_last,"pd=19 pd_valid=1") && !raise_writes);
+    bus_fail=true;admit();
+    assert(source69_rows>=4 && strstr(source69_last,"pd_valid=0") && !raise_writes);
+    /* Valid coherent source still follows original admission/rollback. */
+    reset(0x82,0x51,0,0x13);profile68=true;p1553_input_profile=true;admit();
+    assert(source69_rows && p1551_active && raise_writes==1);
+    clock_ns+=250000000ull;observer(2);p1551_monitor(&battery,true);
+    assert(!p1551_active && p1551_rollback_verified && down_writes==1 && hw.i.c09==0x12);
+    puts("PASS P1569 source witness profile gating, PD validity, rate limit, no-attach denial and unchanged coherent rollback");
     return 0;
 }
