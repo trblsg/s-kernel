@@ -142,6 +142,27 @@ static __thread uint32_t p11_raw_ioreturn;
 static unsigned p11_describe_reports;
 static __thread uint64_t p1562_route;
 uint64_t hakios_drm_route_status(int reset){uint64_t v=p1562_route;if(reset)p1562_route=0;return v;}
+/* Per-calling-thread scope around a selected TexImage2D. Only synchronous
+ * kernel method wall time, not CPU copy, asynchronous work or GPU completion. */
+static __thread bool p1571_trace_active;
+static __thread uint64_t p1571_trace[10];
+int hakios_drm_upload_trace(unsigned op,uint64_t *out,unsigned count){
+    if(op==1u){
+        if(p1571_trace_active || opened!=PANFROST || hakios_drm_noop())return 0;
+        memset(p1571_trace,0,sizeof(p1571_trace));p1571_trace_active=true;return 1;
+    }
+    if(op!=0u || !p1571_trace_active)return 0;
+    p1571_trace_active=false;
+    if(!out || count!=10u)return 0;
+    memcpy(out,p1571_trace,sizeof(p1571_trace));return 1;
+}
+static void p1571_trace_note(unsigned kind,uint64_t began){
+    if(began){
+        uint64_t end=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        p1571_trace[2u*kind]++;
+        if(end>=began)p1571_trace[2u*kind+1u]+=(end-began)/1000u;
+    }
+}
 static int
 call(unsigned number, void *data, size_t size)
 {
@@ -151,7 +172,14 @@ call(unsigned number, void *data, size_t size)
 	if (hakios_drm_noop()) {
 		return noop_call(number, data, size);
 	}
+    uint64_t began71=p1571_trace_active?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
 	result = IOConnectCallStructMethod(connection, number, data, size, data, &returned);
+    if(began71){
+        unsigned kind=number==DRM_COMMAND_BASE+DRM_PANFROST_CREATE_BO?0u:
+            number==DRM_COMMAND_BASE+DRM_PANFROST_SUBMIT?2u:
+            (number==DRM_COMMAND_BASE+DRM_PANFROST_WAIT_BO || number==HAKIOS_MALI_WAIT)?3u:4u;
+        p1571_trace_note(kind,began71);
+    }
 	p11_raw_ioreturn=(uint32_t)result;
 
 	switch (result) {
@@ -342,7 +370,10 @@ hakios_drm_map(int fd, uint32_t handle, uint64_t size)
 	 * processor's between the program and the memory the GPU sees. So do the kernel's drivers
 	 * here: the memory is made that way, and this mapping is as the memory is.
 	 */
-	if (IOConnectMapMemory64(connection, handle, mach_task_self(), &address, &mapped, kIOMapAnywhere) != 0) {
+    uint64_t began71=p1571_trace_active?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
+    kern_return_t mapped71=IOConnectMapMemory64(connection, handle, mach_task_self(), &address, &mapped, kIOMapAnywhere);
+    p1571_trace_note(1u,began71);
+	if (mapped71 != 0) {
 		pthread_mutex_unlock(&map_lock);
 		return (void *)-1;              /* mmap()'s MAP_FAILED */
 	}

@@ -29,10 +29,18 @@ static inline unsigned p1565_open_phase(bool enabled,const char *name,uint64_t u
     if(us>=315000000ull && us<380000000ull)return 2;
     return 0;
 }
+/* Actual cold-open event is the admission point, not a fixed predicted
+ * Poster burst. Preserve old phases; additional phase is extension-only. */
+static inline unsigned p1571_open_phase(bool enabled,bool paired,const char *name,uint64_t us){
+    unsigned phase=p1565_open_phase(enabled,name,us);
+    if(phase || !enabled || !paired || p1565_poster_rank(name)<2)return phase;
+    return us>=90000000ull && us<450000000ull?3u:0u;
+}
 static inline bool p1565_wait(unsigned phase,uint64_t began,uint64_t now){
     if(!phase || now<began)return false;
     return phase==1?(now<90000000ull && now-began<80000ull):
-        phase==2?(now<380000000ull && now-began<400000ull):false;
+        phase==2?(now<380000000ull && now-began<400000ull):
+        phase==3?(now<450000000ull && now-began<160000ull):false;
 }
 /* Small one-shot late stagger for extension cold opens only. Never delay
  * PosterBoard or early launch check-in. Not a process-wide scheduler. */
@@ -56,6 +64,12 @@ static inline unsigned p1570_early_stagger_us(bool enabled,unsigned phase,const 
     unsigned delay=(rank-1)*10000u;
     return 90000000ull-now>delay?delay:0;
 }
+static inline unsigned p1571_stagger_us(unsigned phase,const char *name,uint64_t now){
+    unsigned rank=p1565_poster_rank(name);
+    if(phase!=3 || rank<2 || now>=450000000ull)return 0;
+    unsigned delay=(rank-1)*20000u;
+    return 450000000ull-now>delay?delay:0;
+}
 static inline size_t p1564_forward_room(size_t count,size_t room){
     if(count<room)return room;
     if(count>=SIZE_MAX/sizeof(void *))return 0;
@@ -71,7 +85,7 @@ static inline bool p1564_routine_log(const char *s){
       "the class HakiosMetalDevice is registered","a device for the accelerator port ",
       "P12751 layout early_nil=","P12751 deferred_layout=","the device is opened, at -",
       "p1564-registration:","p1564-open-coord:","p1564-open-stage:","p1565-open-coord:","p1565-stagger:","p1565-dlopen:",
-      "p1569-stagger:","p1569-loader:","p1570-early-stagger:","p1570-early-loader:"};
+      "p1569-stagger:","p1569-loader:","p1570-early-stagger:","p1570-early-loader:","p1571-event-stagger:","p1571-event-loader:"};
     if(!s)return false;
     if(!strncmp(s,"P12751 layout source=",21))return strstr(s," ABI=1 reason=installed")!=NULL;
     for(unsigned i=0;i<sizeof(prefixes)/sizeof(prefixes[0]);i++)if(!strncmp(s,prefixes[i],strlen(prefixes[i])))return true;

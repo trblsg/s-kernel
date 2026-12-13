@@ -60,7 +60,7 @@ static struct p1552_thread_row p1552_prev[P1552_TIDS],p1552_cur[P1552_TIDS];
 static unsigned p1552_prev_n,p1552_looks,p1552_next_look=30;
 static uint64_t p1552_prev_at;
 static int p1552_prev_pid;
-static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on,p1566_cpu_on,p1567_cpu_on;
+static bool p1553_thread_ids,p1553_prev_unique,p1557_pair_on,p1560_cpu_on,p1561_cpu_on,p1562_cpu_on,p1563_cpu_on,p1565_cpu_on,p1566_cpu_on,p1567_cpu_on,p1571_cpu_on;
 static unsigned p1557_prev_look,p1557_retry_looks;
 static bool p1557_pair_fresh(int pid,uint64_t at,unsigned look,uint32_t numer,uint32_t denom){
     return p1553_prev_unique && p1552_prev_n && p1552_prev_at &&
@@ -72,7 +72,7 @@ static bool p1552_boot(void){
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)!=0 || n>=sizeof(args))return false;
     args[n]=0;
-    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5) || (!strncmp(p,"c67=1",5) || !strncmp(p,"c68=1",5))) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1567_cpu_on=p[1]=='6' && (p[2]=='7' || p[2]=='8');p1566_cpu_on=p[1]=='6' && (p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1565_cpu_on=p[1]=='6' && (p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=(p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
+    for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c52=1",5) || !strncmp(p,"c53=1",5) || !strncmp(p,"c54=1",5) || !strncmp(p,"c55=1",5) || !strncmp(p,"c56=1",5) || !strncmp(p,"c57=1",5) || !strncmp(p,"c58=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || !strncmp(p,"c65=1",5) || !strncmp(p,"c66=1",5) || (!strncmp(p,"c67=1",5) || !strncmp(p,"c68=1",5))) && (!p[5] || p[5]==' ')){p1560_cpu_on=p[1]=='6';p1561_cpu_on=p[1]=='6' && p[2]!='0';p1567_cpu_on=p[1]=='6' && (p[2]=='7' || p[2]=='8');p1571_cpu_on=p[1]=='6' && p[2]=='8';p1566_cpu_on=p[1]=='6' && (p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1565_cpu_on=p[1]=='6' && (p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1563_cpu_on=p[1]=='6' && (p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1562_cpu_on=p[1]=='6' && (p[2]=='2' || p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8'));p1553_thread_ids=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6';p1557_pair_on=(p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6';if(p[2]=='4')p1552_next_look=12;else if(p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8') || p[2]=='8' || p[2]=='9' || p[1]=='6')p1552_next_look=12;return true;}
     return false;
 }
 static void p1552_threads(int pid,uint64_t at){
@@ -255,9 +255,11 @@ main(int argc, char **argv)
     const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
+    unsigned p1571_budget=80;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
 		if(audio_enabled)audio_tick();
+        p1571_watch=false;
 		p12751_persist_next();
 		uint64_t sample_begin=mach_absolute_time();
 		int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)), count = 0, shown = 0;
@@ -380,9 +382,22 @@ main(int argc, char **argv)
                         (unsigned long long)at,(unsigned long long)(at-before),(unsigned long long)all,p1560_fast_left,mc);
                 }
             }
+            /* Separate bounded late reserve: P1570's first trace expired
+             * at 346s, before its 378s burst. No extra work when hot. */
+            if(p1571_cpu_on && p1571_budget && span>0){
+                uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
+                if(boot_s>=350 && boot_s<440){
+                    int mc=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(mc>=1000 && mc<67000){
+                        p1571_watch=true;p1571_budget--;
+                        printf("p1571-burst: at=%llu boot_s=%llu span_ticks=%llu total_ticks=%llu poster_pct=%.1f left=%u hottest=%d scope=late_process_reserve\n",
+                            (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1571_budget,mc);
+                    }
+                }
+            }
             if(p1566_cpu_on && (p1566_poster || p1566_running) && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
-                bool late=p1560_fast_left && boot_s>=330 && boot_s<345;
+                bool late=(p1560_fast_left && boot_s>=330 && boot_s<345) || (p1571_watch && p1562_poster_percent>=18.0);
                 bool early=p1567_cpu_on && boot_s>=100 && boot_s<240;
                 if(late || early){int mc=p141_read_int("kern.hakios.thermal_max_mc");if(mc>=1000 && mc<64000){p1566_priority_snapshot(p1566_poster,at,late?0u:2u);p1566_priority_snapshot(p1566_running,at,late?1u:3u);}}
             }
@@ -429,6 +444,7 @@ main(int argc, char **argv)
             p1560_fast_left--;usleep(500000);continue;
         }
         if(p1560_fast_left){left=1;p1560_fast_left--;}
+        if(p1571_watch)left=1;
 		while(audio_enabled && audio_child && left){sleep(1);left--;audio_tick();}
 		if(left)sleep(left);
 	}

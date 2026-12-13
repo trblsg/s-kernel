@@ -14,6 +14,12 @@ static inline unsigned p1570_early_cap(unsigned existing,unsigned big,unsigned e
     if(!enabled || !big || ms<20000u || ms>=60000u)return existing;
     return !existing || existing>1261000u?1261000u:existing;
 }
+/* P1571: effective early ceiling below the observed 1066 MHz hot cap.
+ * Do not raise an existing limit, touch LITTLE or change rail policy. */
+static inline unsigned p1571_early_cap(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
+    if(!enabled || !big || ms<15000u || ms>=65000u)return existing;
+    return !existing || existing>962000u?962000u:existing;
+}
 /* c65 intersects both caps at late boot; the LITTLE ceiling is the
  * existing stock restore OPP, never below it on account of this policy. */
 static inline unsigned p1565_dual_window(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
@@ -58,5 +64,11 @@ static inline unsigned p1566_rated(unsigned total,unsigned fg,unsigned cur,unsig
     uint64_t limit=(uint64_t)bg_cap*60u/cur;
     unsigned bg=limit>total?total:(unsigned)limit;
     return fg>bg?fg:bg;
+}
+/* Only strictly accounted low-priority demand may qualify for one
+ * lower existing OPP. Never reduce foreground rating or change floor. */
+static inline unsigned p1571_bg_target(unsigned total,unsigned fg,unsigned cur,unsigned lower,unsigned floor,bool qualified){
+    if(!qualified || !cur || !lower || lower>=cur || lower<floor || total>100u || fg>20u || fg>total || total-fg<20u)return total;
+    return p1566_rated(total,fg,cur,lower,true);
 }
 #endif

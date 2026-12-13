@@ -579,6 +579,10 @@ static bool p1553_irq_drain(bool force,uint8_t *latch){
             p1570_hard_tuple(event_ok,baseline,__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE)!=0,
                 irq[0],irq[1],irq[2],a[1],cc[0],cc[1],cc[2],cc[3]) && a[0]==0x2fu && a[2]==0x82u;
         if(reason)__atomic_store_n(&p1553_irq_block,1,__ATOMIC_RELEASE);
+        if(hakios_p1568_requested() && !baseline)
+            say("p1571-cc-baseline: at=%llu valid=%u irq=%02x/%02x/%02x cc=%02x/%02x pd=%02x/%02x bc=%02x reason=%u water_class=%u vsafe0v_bit=%u scope=initial_latch_not_source_permission\n",
+                (unsigned long long)mach_absolute_time(),event_ok,irq[0],irq[1],irq[2],cc[0],cc[1],cc[2],cc[3],a[2],reason,
+                p1554_water_class(event_ok,irq[1],cc[1]),(unsigned)((cc[1]>>3)&1u));
         bool por=event_ok && (irq[0]&0x40u) && a[1]==5;
         bool hard=event_ok && (irq[2]&0x80u) && cc[2]==0x19;
         if(por){if(baseline){if(por_events<65535u)por_events++;}else initial_por=1;}

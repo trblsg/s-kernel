@@ -889,6 +889,8 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, gov_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFL
 
 static uint64_t idle_before[MAX_CPUS];
 static bool p1566_on,p1568_on,p1566_prev_valid[MAX_CPUS];
+static unsigned p1571_core_masks_prev=~0u;
+static uint64_t p1571_gate4[2][4];
 static uint64_t p1568_begin[MAX_CPUS],p1568_end[MAX_CPUS];
 static uint64_t p1568_span_reason[5],p1568_span_recovered;
 static uint64_t p1566_prev_low[MAX_CPUS],p1567_prev_epoch[MAX_CPUS];
@@ -934,6 +936,16 @@ static int p1570_rate_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1570_rate_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1570_rate_stats,"A","Counterfactual rate target on copied governor state");
+static int p1571_gate_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[320];snprintf(out,sizeof(out),"version=1 little=%llu/%llu/%llu/%llu big=%llu/%llu/%llu/%llu scope=first_group4_trial_manual_floor_auto_or_race",
+        (unsigned long long)__atomic_load_n(&p1571_gate4[0][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1571_gate4[0][1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1571_gate4[0][2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1571_gate4[0][3],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1571_gate4[1][0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1571_gate4[1][1],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1571_gate4[1][2],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1571_gate4[1][3],__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1571_gate_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1571_gate_stats,"A","Group4 background rating refusal detail");
 static int p1566_bg_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     char out[512];unsigned r[8];
@@ -1369,6 +1381,12 @@ ceiling_now(struct cluster *c)
         if(thermal)max=MIN(max,thermal);
     }
     if(p1463_repair_boot)max=p1546_cpu_ceiling(max,c==&clusters[1],hakios_p1546_ready(),hakios_p1546_enabled());
+    /* Apply from governor startup too: thermal-provider publication may
+     * not yet be enabled during the observed early peak. */
+    if(p1463_repair_boot && p1568_on && c==&clusters[1]){
+        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        max=p1571_early_cap(max,1,1,ns/NSEC_PER_MSEC);
+    }
 	if(c==&clusters[0] && p1279_profile){
         uint32_t requested=c->levels[level_at_most(c,max)];
         max=p14_attainable(requested,1);
@@ -1897,6 +1915,7 @@ static void
 measure(uint64_t span)
 {
 	const ml_topology_info_t *topology = ml_get_topology_info();
+    unsigned exit71=0,unread71=0,neveridle71=0,counted71=0;
 
 	clusters[0].load = clusters[1].load = 0;
     p1566_fg[0]=p1566_fg[1]=p1566_good[0]=p1566_good[1]=0;
@@ -1916,6 +1935,7 @@ measure(uint64_t span)
 		 * running. Keep its last idle count, so the window it comes back in does not look busy either.
 		 */
 		if (i < 32 && (hakios_cpu_exit_mask & (1u << i)) != 0) {
+            if(i<8)exit71|=1u<<i;
             p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,13u);
 			if (ml_cpu_idle_time((int)i, &idle)) {
@@ -1925,6 +1945,7 @@ measure(uint64_t span)
 		}
         uint64_t begin68=p1568_on?mach_absolute_time():0,oldidle68=idle_before[i];
 		if (!ml_cpu_idle_time((int)i, &idle)) {
+            if(i<8)unread71|=1u<<i;
             p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,14u);
 			continue;
@@ -1937,11 +1958,13 @@ measure(uint64_t span)
 		}
 		c = aff == clusters[1].affinity ? &clusters[1] : (aff == clusters[0].affinity ? &clusters[0] : NULL);
 		if (c == NULL || !ever_idle[i]) {
+            if(i<8)neveridle71|=1u<<i;
             p1566_prev_valid[i]=false;p1568_begin[i]=p1568_end[i]=0;
             if(p1566_on)p1567_note_reason(i,15u);
 			continue;
 		}
 		c->online++;
+        if(i<8)counted71|=1u<<i;
         if(p1566_on){
             unsigned ci=c==&clusters[1]?1u:0u,fg=0,total=(unsigned)(100*busy/span);
             uint64_t low=0,epoch=0;
@@ -1984,6 +2007,18 @@ measure(uint64_t span)
 			c->core_load[at] = load;
 		}
 	}
+    if(p1568_on){
+        unsigned masks=exit71|(unread71<<8)|(neveridle71<<16)|(counted71<<24);
+        if(masks!=p1571_core_masks_prev){
+            static unsigned reports71;
+            p1571_core_masks_prev=masks;
+            if(reports71<24u){
+                reports71++;
+                say("p1571-core-account: at=%llu exit=%02x unread=%02x no_idle_or_affinity=%02x counted=%02x scope=governor_count_not_physical_online\n",
+                    (unsigned long long)mach_absolute_time(),exit71,unread71,neveridle71,counted71);
+            }
+        }
+    }
 }
 
 /*
@@ -2114,6 +2149,15 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
         else if(!why69 && p1566_streak[ci]<3u)why69=7;
         allow=allow && p1566_streak[ci]>=3u;
         unsigned bg=p1566_rated(c->load,p1566_fg[ci],c->cur,cap,allow);
+        if(p1568_on && why69==4){
+            unsigned g=trial?0u:p127?1u:p1533_busy()?2u:3u;
+            __atomic_fetch_add(&p1571_gate4[ci][g],1u,__ATOMIC_RELAXED);
+        }
+        if(p1568_on && valid && allow && c->cur>0){
+            unsigned lower=c->levels[level_at_most(c,c->cur-1u)];
+            unsigned candidate=p1571_bg_target(c->load,p1566_fg[ci],c->cur,lower,MAX(floor,c->boost_floor),true);
+            if(candidate<bg)bg=candidate;
+        }
         if(valid)__atomic_fetch_add(&p1566_valid[ci],1,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&p1566_invalid[ci],1,__ATOMIC_RELAXED);
         bool applied=bg<rated_load;

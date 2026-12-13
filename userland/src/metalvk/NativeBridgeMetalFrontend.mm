@@ -3032,6 +3032,13 @@ static bool p1565OpenEnabled(){
   args[n]=0;return (s9_has_boot_flag(args,"c65=1")!=0 || (s9_has_boot_flag(args,"c66=1")!=0 || (s9_has_boot_flag(args,"c67=1")!=0 || s9_has_boot_flag(args,"c68=1")!=0)));
  }();return on;
 }
+static bool p1571OpenEnabled(){
+ static const bool on=[] {
+  if(p1565_poster_rank(getprogname())<2)return false;
+  char args[4096]={};size_t n=sizeof(args)-1;
+  return sysctlbyname("kern.bootargs",args,&n,nullptr,0)==0 && n<sizeof(args) && s9_has_boot_flag(args,"c68=1");
+ }();return on;
+}
 static bool p1564OpenEnabled(){
  static const bool on=[] {
   if(!p1564_poster_name(getprogname()))return false;
@@ -3048,7 +3055,8 @@ struct P1564OpenRelease {~P1564OpenRelease(){p1275Unlock();p1564Observe=false;}}
 /* Read-only advisory lock on the existing root-owned ICD inode. No
  * shared writable path, no lock-file creation, no forced unlock. */
 static void p1275Coordinate(const char *loader,unsigned flags){
- const unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
+ unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
+ if(!phase)phase=p1571_open_phase(p1565OpenEnabled(),p1571OpenEnabled(),getprogname(),nowUs());
  const bool paired=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  if((!(flags&4u) && !paired) || !loader || (strcmp(loader,"/redwood/lib/libvulkan_panfrost.dylib") &&
       strcmp(loader,"/redwood/lib/libvulkan_panfrost_opt.dylib")))return;
@@ -3144,6 +3152,7 @@ static bool openRuntimeDevice(const char *loader,const char *cache,uint64_t regi
  if(gDevice)return true;
  P1564OpenRelease release;
  unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
+ if(!phase)phase=p1571_open_phase(p1565OpenEnabled(),p1571OpenEnabled(),getprogname(),nowUs());
  p1564Observe=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  gMissing=missing;gInFlight=[NSMutableSet set];
  struct p1274_stage t=p1274_stage_begin();

@@ -1669,6 +1669,12 @@ status_start(void)
             }
             known69=true;err69=error;run69=running;
             if(error)errorTicks69++;
+            static unsigned waiting71,fault71;
+            if(error){
+                if([last_error isEqualToString:@"waiting for the hub to settle (3 minutes after boot)"])waiting71++;
+                else fault71++;
+            }
+            if(ticks%30==0)say("p1571-gnss: waiting_ticks=%u other_error_ticks=%u scope=classification_only_no_policy_change\n",waiting71,fault71);
             if(ticks%30==0)say("p1569-gnss: error_edges=%u clears=%u starts=%u stops=%u error_ticks=%u running=%u error=%u scope=timer_sampled_transitions_not_session_control\n",errEdges69,clears69,starts69,stops69,errorTicks69,(unsigned)running,(unsigned)error);
         }
         if(p1567_gnss_on && ticks%30==0)say("p1567-cache: extra_saved=%lu scope=legacy3s_or_healthy_active4s_idle30s\n",p1567_extra_saved);

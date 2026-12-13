@@ -39,8 +39,15 @@ static unsigned locked_read(uint8_t addr,uint8_t reg,uint8_t *out,size_t n){
 static void hard(void){irqs[0]=4;irqs[2]=0x80;ccpd[0]=0x71;ccpd[2]=0x19;}
 int main(int argc,char **argv){
  unsigned mode=argc>1?(unsigned)atoi(argv[1]):0;
- if(mode!=1){
-  irqs[0]=0x40;assert(p1553_irq_drain(true,NULL));assert(!p1553_irq_block&&!p1570_hard_generation());
+ if(mode==5){
+  irqs[0]=0x84;irqs[1]=0x51;assert(p1553_irq_drain(true,NULL));
+  assert(p1553_irq_block&&!p1570_hard_generation());
+  irqs[0]=4;irqs[1]=0x0d;irqs[2]=0x20;ccpd[0]=0x71;
+  assert(p1553_irq_drain(true,NULL));hard();
+  assert(p1553_irq_drain(true,NULL));assert(p1553_irq_block&&!p1570_hard_generation());
+  puts("PASS P1571 initial 51 quarantine retained");return 0;
+ }
+ if(mode!=1){  irqs[0]=0x40;assert(p1553_irq_drain(true,NULL));assert(!p1553_irq_block&&!p1570_hard_generation());
   irqs[0]=4;irqs[1]=0x0d;irqs[2]=0x20;ccpd[0]=0x71;
   assert(p1553_irq_drain(true,NULL));assert(!p1553_irq_block&&!p1570_hard_generation());
  }
