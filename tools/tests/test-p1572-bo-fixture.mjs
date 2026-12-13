@@ -9,6 +9,7 @@ const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);
 const batch=cut(c,'bool\nhakios_mali_map_private_batch','bool\nhakios_mali_map(');
 const impl=cut(cpp,'struct mali_buffer *\nHakiosMaliUserClient::newBuffer','/* Monotonic counters survive a lost serial prefix.');
 const counters=cut(cpp,'static uint64_t p1573_bo[','static uint64_t p1573_elapsed(');
+const lifetime=cut(cpp,'static uint64_t p1574_lifetime[','static bool p11_dispose(');
 const create=cut(cpp,'IOReturn\nHakiosMaliUserClient::createBO','/*\n * The pixels of an IOSurface');
 assert(cpp.includes('newBuffer(memory, 0, size, &request->handle, request->flags,batch72,profile73?stats72:NULL)'));
 assert(cpp.includes('bool batch72=profile73 && !(request->flags&kMaliBufferReadOnly)'));
@@ -89,7 +90,7 @@ public:
     mali_buffer *newBuffer(IOMemoryDescriptor *,uint64_t,uint64_t,uint32_t *,uint32_t,bool=false,uint64_t *=nullptr);
     IOReturn createBO(drm_panfrost_create_bo *);
 };
-`.replace('uint64_t *=nullptr','uint64_t * =nullptr')+batch+impl+counters+create+`
+`.replace('uint64_t *=nullptr','uint64_t * =nullptr')+batch+impl+counters+lifetime+create+`
 static void reset(){maps=locks=unlock_count=queries=unmaps=publishes=ro_maps=fail_page=0;unmap_size=0;gMaliBuffers=0;locked=false;base=0x2000000;}
 int main(){
     assert(p1572_segment_pages(0x100000,65536,65536)==16);
@@ -129,6 +130,8 @@ int main(){
     reset();alloc_fail_mock=false;fail_page=3;HakiosMaliUserClient fail;
     assert(fail.createBO(&r)==2&&HakiosMaliP1573BO(8)==1&&HakiosMaliP1573BO(16)==1&&releases==1&&!publishes);
     assert(HakiosMaliP1573BO(20)==0&&HakiosMaliP1573Close(7)==0);
+    assert(HakiosMaliP1574Lifetime(16)==2&&HakiosMaliP1574Lifetime(14)==262144&&HakiosMaliP1574Lifetime(18)==0);
+    assert(p1574_us(mach_absolute_time())==1);
     puts("PASS actual private BO mapping, contiguous extent, 16-page bounds, legacy import, rollback, publication and cumulative create counters");
 }
 `);

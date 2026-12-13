@@ -146,6 +146,19 @@ if [ "$TARGET" = ios ] && [ "${P12751_DUAL:-0}" = 1 ]; then
     "${SMOKE_CC[@]}" -O2 -Wall -I mesa-$VERSION/include -o "$OUT/vk_smoke_opt" "$ROOT/tools/vk/vk_smoke.c" \
         "$OUT/libvulkan_panfrost_opt.dylib" -Wl,-rpath,@executable_path
 fi
+# P1574: exact patched stock and optimized source and output identities.
+# No vendor guess from the GPU name. Both packaged ICDs must agree.
+if [ "$TARGET" = ios ] && [ "${P12751_DUAL:-0}" = 1 ]; then
+    {
+        if grep -Eq '^#define[[:space:]]+ARM_VENDOR_ID[[:space:]]+0x13b5[[:space:]]*$' "mesa-$VERSION/src/panfrost/vulkan/panvk_physical_device.c" &&
+           grep -Eq '^[[:space:]]*\.vendorID = ARM_VENDOR_ID,' "mesa-$VERSION/src/panfrost/vulkan/panvk_physical_device.c" &&
+           cmp -s "mesa-$VERSION/src/panfrost/vulkan/panvk_physical_device.c" "$OPTSRC/src/panfrost/vulkan/panvk_physical_device.c"; then
+            echo "ARM $(sha256sum "$OUT/libvulkan_panfrost.dylib" | cut -d' ' -f1) $(sha256sum "$OUT/libvulkan_panfrost_opt.dylib" | cut -d' ' -f1)"
+        else
+            echo unverified
+        fi
+    } > "$OUT/p1574-vendor-proof"
+fi
 cat "${PATCHLIST[@]}" "$ROOT"/tools/mesa/hakios-drm/* | sha256sum > $OUT/built-from
 echo "mk-panvk.sh: Mesa $VERSION PanVK ($TARGET): $B/$OUT/libvulkan_panfrost.dylib, $(stat -c %s $OUT/libvulkan_panfrost.dylib) bytes," \
 	"$(grep -c '^vk_icd' $OUT/exported.txt) vk_icd* entry points, $(cat $OUT/weak-entrypoints.txt) weak entrypoints left to dyld"

@@ -917,6 +917,28 @@ unmap_pages(uint64_t gpu, uint64_t size)
 	}
 }
 
+/* P1574: same leaf entries and PoC visibility, one flush per bounded
+ * contiguous PTE span. Caller holds job + MMU locks. Never cross a leaf. */
+static void
+p1574_unmap_private_pages(uint64_t gpu,uint64_t size,uint64_t stats[2])
+{
+    if(!pt_top)return;
+    while(size){
+        unsigned index=(gpu>>12)&511u;
+        uint64_t pages=size/4096u;
+        if(pages>16u)pages=16u;
+        if(pages>512u-index)pages=512u-index;
+        uint64_t *middle=table_of(pt_top[(gpu>>30)&31u]);
+        uint64_t *bottom=middle?table_of(middle[(gpu>>21)&511u]):NULL;
+        if(bottom){
+            for(unsigned i=0;i<pages;i++)bottom[index+i]=0;
+            FlushPoC_DcacheRegion((vm_offset_t)&bottom[index],pages*sizeof(*bottom));
+            stats[0]+=pages;stats[1]++;
+        }
+        gpu+=pages*4096u;size-=pages*4096u;
+    }
+}
+
 /* PLL_G3D as it is, said; its PLL_CON0 back. */
 static uint32_t
 pll_say(const char *when)
@@ -2307,17 +2329,19 @@ hakios_mali_unmap(uint64_t gpu, uint64_t size)
 
 /* BO disposal, unlike rollback of a never-submitted mapping, must retain
  * the physical backing when a TLB update cannot be proved complete. */
-bool
-hakios_mali_unmap_checked(uint64_t gpu,uint64_t size)
+static bool
+p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
 {
-    bool ok=false;
+    if(stats && (!size || ((gpu|size)&4095u) || gpu>=(1ull<<GPU_VA_BITS) || size>(1ull<<GPU_VA_BITS)-gpu))return false;
+    bool ok=false,on=false,off=false;
     lck_mtx_lock(&mali_job_lock);
     lck_mtx_lock(&mali_lock);
     if(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE))goto out;
-    bool on=p1272_mmio_ok();
-    bool off=!g3d_awake && pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==0;
+    on=p1272_mmio_ok();
+    off=!g3d_awake && pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==0;
     if(!on && !off)goto out;
-    unmap_pages(gpu,size);
+    if(stats)p1574_unmap_private_pages(gpu,size,stats);
+    else unmap_pages(gpu,size);
     if(on && !as0_update(pt_transtab,pt_transcfg())){
         __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
         g3d_lab_gpu_safe=false;
@@ -2333,6 +2357,17 @@ out:
     lck_mtx_unlock(&mali_lock);
     lck_mtx_unlock(&mali_job_lock);
     return ok;
+}
+bool
+hakios_mali_unmap_checked(uint64_t gpu,uint64_t size)
+{
+    return p1574_unmap_checked(gpu,size,NULL);
+}
+bool
+hakios_mali_unmap_private_checked(uint64_t gpu,uint64_t size,uint64_t stats[2])
+{
+    if(!stats)return false;
+    return p1574_unmap_checked(gpu,size,stats);
 }
 
 /*

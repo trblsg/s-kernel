@@ -84,6 +84,7 @@ bool hakios_p1568_private_ready(uint64_t seq);
 void hakios_p1569_bo_missing(void);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
+bool hakios_mali_unmap_private_checked(uint64_t gpu,uint64_t size,uint64_t stats[2]);
 void HakiosMaliReap(void);
 void HakiosMaliP12711Stats(char *out, size_t size);
 void HakiosMaliP12712Backing(unsigned page,char *out,size_t size);
@@ -353,11 +354,27 @@ void HakiosMaliP12712Backing(unsigned page,char *out,size_t size){
 }
 #define P11_ZOMBIE_LIMIT 128u
 #define P11_ZOMBIE_BYTES (128ull<<20)
+static uint64_t p1574_lifetime[18];
+extern "C" uint64_t HakiosMaliP1574Lifetime(unsigned i){return i<18?__atomic_load_n(&p1574_lifetime[i],__ATOMIC_RELAXED):0;}
+static void p1574_add(unsigned i,uint64_t n){__atomic_fetch_add(&p1574_lifetime[i],n,__ATOMIC_RELAXED);}
+static uint64_t p1574_us(uint64_t start){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);return ns/1000;}
 static bool p11_dispose(struct mali_buffer *b){
-    if(!hakios_mali_unmap_checked(b->address,b->size))return false;
+    bool trace=hakios_p1568_requested()!=0;
+    bool priv=trace && b->p1568_private_wc && !b->user && !b->surface;
+    uint64_t start=trace?mach_absolute_time():0,stats[2]={0};
+    bool ok=priv?hakios_mali_unmap_private_checked(b->address,b->size,stats):hakios_mali_unmap_checked(b->address,b->size);
+    if(trace){
+        p1574_add(0,1);p1574_add(1,!ok);p1574_add(2,p1574_us(start));
+        if(priv){p1574_add(3,ok);p1574_add(4,stats[0]);p1574_add(5,stats[1]);}
+        start=mach_absolute_time();
+    }
+    if(!ok)return false;
     if(b->user)b->memory->complete();
+    if(trace){p1574_add(6,p1574_us(start));start=mach_absolute_time();}
     b->memory->release();
+    if(trace){p1574_add(7,p1574_us(start));start=mach_absolute_time();}
     if(b->surface)MiniIOSurfaceDrop(b->surface);
+    if(trace){p1574_add(8,p1574_us(start));p1574_add(9,1);}
     bzero(b,sizeof(*b));
     return true;
 }
@@ -731,7 +748,14 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 		IOLog("HakiosMali: no memory for a buffer of %llu bytes\n", size);
 		return kIOReturnNoMemory;
 	}
-    if(profile73)absolutetime_to_nanoseconds(mach_absolute_time()-start72,&alloc72);
+    if(profile73){
+        absolutetime_to_nanoseconds(mach_absolute_time()-start72,&alloc72);
+        unsigned bin=size<65536u?0u:size<1048576u?1u:2u;
+        p1574_add(10+bin,alloc72/1000);
+        p1574_add(13+bin,size);
+        p1574_add(16,1);
+        if(size>=1048576u)p1574_add(17,1);
+    }
 	b = newBuffer(memory, 0, size, &request->handle, request->flags,batch72,profile73?stats72:NULL);
     if(profile73){
         p1573_add(&p1573_bo[8],b==NULL);

@@ -255,7 +255,7 @@ main(int argc, char **argv)
     const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
-    unsigned p1571_budget=80;bool p1571_watch=false;
+    unsigned p1574_budget[3]={50,50,50};bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
 		if(audio_enabled)audio_tick();
@@ -384,14 +384,15 @@ main(int argc, char **argv)
             }
             /* Separate bounded late reserve: P1570's first trace expired
              * at 346s, before its 378s burst. No extra work when hot. */
-            if(p1571_cpu_on && p1571_budget && span>0){
+            if(p1571_cpu_on && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
-                if(boot_s>=350 && boot_s<440){
+                if(boot_s>=300 && boot_s<450 && p1574_budget[(boot_s-300)/50]){
+                    unsigned slot74=(unsigned)((boot_s-300)/50);
                     int mc=p141_read_int("kern.hakios.thermal_max_mc");
                     if(mc>=1000 && mc<67000){
-                        p1571_watch=true;p1571_budget--;
-                        printf("p1571-burst: at=%llu boot_s=%llu span_ticks=%llu total_ticks=%llu poster_pct=%.1f left=%u hottest=%d scope=late_process_reserve\n",
-                            (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1571_budget,mc);
+                        p1571_watch=true;p1574_budget[slot74]--;
+                        printf("p1574-burst: at=%llu boot_s=%llu span_ticks=%llu total_ticks=%llu poster_pct=%.1f left=%u hottest=%d scope=three_independent_50s_reserves\n",
+                            (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1574_budget[slot74],mc);
                     }
                 }
             }

@@ -185,6 +185,13 @@ static unsigned p1275_deferred;
 static unsigned p1573_alignment_deferred;
 static bool p1573_alignment_installed;
 static void p1573_check_alignment(void);
+#ifndef S9_P1574_VENDOR
+#define S9_P1574_VENDOR 0
+#endif
+static unsigned p1574_counts[2];
+static bool p1574_installed[2];
+static void p1574_check_capabilities(void);
+static void p1574_install_capabilities(void);
 static Class gClass, gBase;             /* HakiosMetalDevice and _MTLDevice */
 static id gDevice;                      /* the process's one device object, kept */
 static uint64_t gRegistryID;
@@ -311,6 +318,7 @@ openDevice(SEL why)
         if(p12751_user_boot())say("P12751 deferred_layout=%u later_open=%s",p1275_deferred,sel_getName(why));
         if(p1274_user_observing())(void)p1274_emit(6,101,p1275_deferred,0,0,0,0,0);
     }
+    if(p1574_counts[0] || p1574_counts[1])say("p1574-vt-next: pid=%d at=%llu vendor=%u ro=%u selector=%s scope=first_unhandled_not_necessarily_gpu",getpid(),(unsigned long long)mach_absolute_time(),p1574_counts[0],p1574_counts[1],sel_getName(why));
     if(p1573_alignment_deferred)say("p1573-vt-real-open: pid=%d at=%llu deferred=%u selector=%s",getpid(),(unsigned long long)mach_absolute_time(),p1573_alignment_deferred,sel_getName(why));
 	callers(from, sizeof(from));
 	say("opening the device for -%s, sent from %s", sel_getName(why), from);
@@ -367,6 +375,7 @@ openDevice(SEL why)
 			stopForwarding();
 			gState = OPEN;
             if(p1573_alignment_deferred)p1573_check_alignment();
+            p1574_check_capabilities();
 			if(p12751_user_boot() || p1543_poster)p12751_install_alignment_observer();
 			if(p1275Began)(void)p1274_emit(6,106,selectorCode,1,mach_absolute_time()-p1275Began,p1275Began,0,0);
 			gPreviousPreprocessor = objc_setExceptionPreprocessor(sayException);
@@ -549,6 +558,74 @@ static void p1573_check_alignment(void){
     p1573_alignment_installed=false;
     say("p1573-vt-compare: pid=%d deferred=%u expected=%u actual=%llu match=%u scope=real_open",
         getpid(),p1573_alignment_deferred,(unsigned)S9_P1573_ALIGNMENT,(unsigned long long)value,(unsigned)(value==S9_P1573_ALIGNMENT));
+}
+/* Both ICDs have the same pinned ARM vendor ID; readonly alignment
+ * uses the same fixed runtime constant as the writable selector. */
+static id p1574_vendor_lazy(id self,SEL sel){
+    pthread_mutex_lock(&gLock);
+    if(gState==LAZY && gDevice==self && p1574_installed[0]){
+        unsigned n=++p1574_counts[0];pthread_mutex_unlock(&gLock);
+        if(n==1)say("p1574-vt-lazy: pid=%d at=%llu selector=vendorName value=ARM",getpid(),(unsigned long long)mach_absolute_time());
+        return @"ARM";
+    }
+    IMP imp=gState==OPEN && gDevice==self?class_getMethodImplementation(gClass,sel):NULL;
+    pthread_mutex_unlock(&gLock);
+    return imp && imp!=(IMP)p1574_vendor_lazy && imp!=(IMP)_objc_msgForward?((id(*)(id,SEL))imp)(self,sel):nil;
+}
+static NSUInteger p1574_ro_lazy(id self,SEL sel){
+    pthread_mutex_lock(&gLock);
+    if(gState==LAZY && gDevice==self && p1574_installed[1]){
+        unsigned n=++p1574_counts[1];pthread_mutex_unlock(&gLock);
+        if(n==1)say("p1574-vt-lazy: pid=%d at=%llu selector=iosurfaceReadOnlyTextureAlignmentBytes value=16",getpid(),(unsigned long long)mach_absolute_time());
+        return S9_P1573_ALIGNMENT;
+    }
+    IMP imp=gState==OPEN && gDevice==self?class_getMethodImplementation(gClass,sel):NULL;
+    pthread_mutex_unlock(&gLock);
+    return imp && imp!=(IMP)p1574_ro_lazy && imp!=(IMP)_objc_msgForward?((NSUInteger(*)(id,SEL))imp)(self,sel):0;
+}
+static void p1574_install_capabilities(void){
+    // Reuse the P1573 process, OS, profile and alignment proof gate.
+    if(!p1573_alignment_installed)return;
+    char driver[1024]={};
+    hakios_metal_vk_driver(driver,sizeof(driver),NULL);
+    struct stat st={};
+    bool vendor74=S9_P1574_VENDOR &&
+        (!strcmp(driver,"/redwood/lib/libvulkan_panfrost.dylib") ||
+         !strcmp(driver,"/redwood/lib/libvulkan_panfrost_opt.dylib")) &&
+        !stat(driver,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && !(st.st_mode&022);
+    if(!vendor74)say("p1574-vt-install: selector=vendorName refused=driver_or_proof");
+    const char *names[]={"vendorName","iosurfaceReadOnlyTextureAlignmentBytes"};
+    const char *types[]={"@16@0:8","Q16@0:8"};
+    IMP impls[]={(IMP)p1574_vendor_lazy,(IMP)p1574_ro_lazy};
+    for(unsigned i=0;i<2;i++){
+        if(i==0 && !vendor74)continue;
+        SEL sel=sel_registerName(names[i]);
+        Method m=class_getInstanceMethod(gClass,sel);
+        const char *abi=m?method_getTypeEncoding(m):NULL;
+        const char *spi=p12751_protocol_encoding(objc_getProtocol("MTLDeviceSPI"),sel,0);
+        if((abi && strcmp(abi,types[i])) || (spi && strcmp(spi,types[i])) || (!abi && !spi) ||
+            (m && method_getImplementation(m)!=(IMP)_objc_msgForward)){
+            say("p1574-vt-install: selector=%s refused=metadata method=%s spi=%s",names[i],abi?:"-",spi?:"-");continue;
+        }
+        if(m)class_replaceMethod(gClass,sel,impls[i],abi);
+        else if(!class_addMethod(gClass,sel,impls[i],spi))continue;
+        p1574_installed[i]=true;
+        say("p1574-vt-install: selector=%s proof=1 abi=%s",names[i],abi?:spi);
+    }
+}
+static void p1574_check_capabilities(void){
+    if(p1574_counts[0]){
+        SEL s=sel_registerName("vendorName");IMP imp=class_getMethodImplementation(gClass,s);
+        id value=imp && imp!=(IMP)p1574_vendor_lazy && imp!=(IMP)_objc_msgForward?((id(*)(id,SEL))imp)(gDevice,s):nil;
+        bool match=[value isKindOfClass:[NSString class]] && [value isEqualToString:@"ARM"];
+        say("p1574-vt-compare: selector=vendorName count=%u match=%u",p1574_counts[0],(unsigned)match);
+    }
+    if(p1574_counts[1]){
+        SEL s=sel_registerName("iosurfaceReadOnlyTextureAlignmentBytes");IMP imp=class_getMethodImplementation(gClass,s);
+        NSUInteger value=imp && imp!=(IMP)p1574_ro_lazy && imp!=(IMP)_objc_msgForward?((NSUInteger(*)(id,SEL))imp)(gDevice,s):0;
+        say("p1574-vt-compare: selector=iosurfaceReadOnlyTextureAlignmentBytes count=%u actual=%llu match=%u",p1574_counts[1],(unsigned long long)value,(unsigned)(value==S9_P1573_ALIGNMENT));
+    }
+    p1574_installed[0]=p1574_installed[1]=false;
 }
 /* Natural-call observation only. Never manufacture an alignment answer. */
 static IMP p12751_alignment_original;
@@ -861,6 +938,7 @@ registerDevice(void)
 	forwardBaseMethods();
 	if(p1275_user_boot()){@autoreleasepool {p1275_install_layout_shim();}}
     p1573_install_alignment();
+    p1574_install_capabilities();
 	objc_registerClassPair(gClass);
     if(p1564_reg_at)say("p1564-registration: pid=%d selectors=%u allocations=%u protocols=%u duplicate_protocols=%u elapsed_us=%llu scope=registration_after_protocol_setup",getpid(),gForwardedCount,p1564ForwardAllocations,p1564ProtocolVisits,p1564ProtocolDuplicates,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-p1564_reg_at)/1000));
 	p12752_start_sampler(0);

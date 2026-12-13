@@ -163,6 +163,31 @@ static int p1573_close_stats(__unused struct sysctl_oid *o,__unused void *a,__un
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1573_close_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1573_close_stats,"A","P1573 cumulative Mali evidence");
+extern uint64_t HakiosMaliP1574Lifetime(unsigned i);
+static int p1574_lifetime_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[768];snprintf(out,sizeof(out),"version=1 dispose_calls=%llu unmap_fail=%llu unmap_us=%llu private_done=%llu private_pages=%llu private_flushes=%llu complete_us=%llu release_us=%llu surface_us=%llu disposed=%llu alloc_small_us=%llu alloc_mid_us=%llu alloc_large_us=%llu alloc_small_bytes=%llu alloc_mid_bytes=%llu alloc_large_bytes=%llu alloc_success=%llu alloc_large_success=%llu scope=relaxed_cumulative",
+        (unsigned long long)HakiosMaliP1574Lifetime(0),
+        (unsigned long long)HakiosMaliP1574Lifetime(1),
+        (unsigned long long)HakiosMaliP1574Lifetime(2),
+        (unsigned long long)HakiosMaliP1574Lifetime(3),
+        (unsigned long long)HakiosMaliP1574Lifetime(4),
+        (unsigned long long)HakiosMaliP1574Lifetime(5),
+        (unsigned long long)HakiosMaliP1574Lifetime(6),
+        (unsigned long long)HakiosMaliP1574Lifetime(7),
+        (unsigned long long)HakiosMaliP1574Lifetime(8),
+        (unsigned long long)HakiosMaliP1574Lifetime(9),
+        (unsigned long long)HakiosMaliP1574Lifetime(10),
+        (unsigned long long)HakiosMaliP1574Lifetime(11),
+        (unsigned long long)HakiosMaliP1574Lifetime(12),
+        (unsigned long long)HakiosMaliP1574Lifetime(13),
+        (unsigned long long)HakiosMaliP1574Lifetime(14),
+        (unsigned long long)HakiosMaliP1574Lifetime(15),
+        (unsigned long long)HakiosMaliP1574Lifetime(16),
+        (unsigned long long)HakiosMaliP1574Lifetime(17));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1574_lifetime_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1574_lifetime_stats,"A","P1574 BO lifetime split");
 static int p1547_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;

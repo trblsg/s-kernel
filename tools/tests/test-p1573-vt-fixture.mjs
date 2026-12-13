@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const src=read('userland/src/metalvk/HakiosMetalVK.mm');
-const a=src.indexOf('static NSUInteger p1573_alignment_lazy('),b=src.indexOf('/* Natural-call observation only.',a);
+const a=src.indexOf('static NSUInteger p1573_alignment_lazy('),b=src.indexOf('/* Both ICDs have the same pinned ARM vendor ID;',a);
 assert(a>=0&&b>a);
 const install=src.indexOf('p1573_install_alignment();');
 assert(install>src.indexOf('forwardBaseMethods();')&&install<src.indexOf('objc_registerClassPair(gClass);'));

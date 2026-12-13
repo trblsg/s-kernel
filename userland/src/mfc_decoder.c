@@ -34,6 +34,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "hakios.mfc.h"
 
@@ -57,7 +58,8 @@ static const CFStringRef *kVTVideoDecoderList_DecoderID_, *kVTVideoDecoderList_D
 struct mfc_decoder {
 	int fd;
 	uint32_t codec;
-    unsigned p1573_id,p1573_inputs,p1573_frames,p1573_drops;
+    unsigned p1573_id,p1573_inputs,p1573_frames,p1573_drops,p1574_supported,p1574_accept,p1574_started;
+    uint64_t p1574_created_ns;
 	void *session;
 	int length_size;
 	uint8_t *header;
@@ -196,6 +198,7 @@ start_session(void *decoder, void *session, CMVideoFormatDescriptionRef format)
 	size_t bytes;
 
 	d->session = session;
+    __atomic_add_fetch(&d->p1574_started,1,__ATOMIC_RELAXED);
     say("p1573-vt-mfc: id=%u event=start codec=%u scope=hardware_candidate\n",d->p1573_id,d->codec);
 	if (get(format, 0, NULL, NULL, &count, &d->length_size) != noErr || count == 0 || d->length_size < 1 || d->length_size > 4) {
 		say("hakios: mfc: no parameter sets in the format: not for the hardware\n");
@@ -497,14 +500,18 @@ finish_delayed(void *decoder)
 static Boolean
 can_accept(void *decoder, CMFormatDescriptionRef format)
 {
-	(void)decoder, (void)format;
+    struct mfc_decoder *d=storage(decoder);(void)format;
+    unsigned n=__atomic_add_fetch(&d->p1574_accept,1,__ATOMIC_RELAXED);
+    if(n==1 || n%64==0)say("p1574-vt-mfc: id=%u event=can_accept count=%u answer=0 scope=existing_policy\n",d->p1573_id,n);
 	return false;           /* a new format is a new session (the block's instance is sized for one stream) */
 }
 
 static OSStatus
 copy_supported(void *decoder, CFDictionaryRef *out)
 {
-	(void)decoder;
+    struct mfc_decoder *d=storage(decoder);
+    unsigned n=__atomic_add_fetch(&d->p1574_supported,1,__ATOMIC_RELAXED);
+    if(n==1 || n%64==0)say("p1574-vt-mfc: id=%u event=copy_supported count=%u scope=capability_probe\n",d->p1573_id,n);
 	*out = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	return noErr;
 }
@@ -513,6 +520,10 @@ static void
 finalize(void *object)
 {
 	struct mfc_decoder *d = CMBaseObjectGetDerivedStorage_(object);
+    uint64_t elapsed74=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-d->p1574_created_ns;
+    say("p1574-vt-mfc: id=%u event=lifetime us=%llu started=%u supported=%u accept=%u scope=candidate_not_selection\n",
+        d->p1573_id,(unsigned long long)(elapsed74/1000),__atomic_load_n(&d->p1574_started,__ATOMIC_RELAXED),
+        __atomic_load_n(&d->p1574_supported,__ATOMIC_RELAXED),__atomic_load_n(&d->p1574_accept,__ATOMIC_RELAXED));
     say("p1573-vt-mfc: id=%u event=finalize inputs=%u frames=%u drops=%u scope=hardware_emit_path\n",d->p1573_id,
         __atomic_load_n(&d->p1573_inputs,__ATOMIC_RELAXED),__atomic_load_n(&d->p1573_frames,__ATOMIC_RELAXED),__atomic_load_n(&d->p1573_drops,__ATOMIC_RELAXED));
 
@@ -565,7 +576,11 @@ static const struct { void *zero; const void *base, *derived; } vtable = { NULL,
 static OSStatus
 create(uint32_t codec, CFAllocatorRef allocator, void **out)
 {
+    uint64_t began74=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	int fd = open("/dev/hakios-mfc", O_RDWR);
+    int saved74=errno;
+    uint64_t open74=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    errno=saved74;
 	void *object = NULL;
 	OSStatus status;
 
@@ -584,7 +599,9 @@ create(uint32_t codec, CFAllocatorRef allocator, void **out)
 
 	memset(d, 0, sizeof(*d));
 	d->fd = fd;
-    d->p1573_id=id73;
+    d->p1573_id=id73;d->p1574_created_ns=began74;
+    say("p1574-vt-mfc: id=%u event=create_timing open_us=%llu object_us=%llu scope=hardware_candidate\n",
+        id73,(unsigned long long)((open74-began74)/1000),(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-open74)/1000));
     say("p1573-vt-mfc: id=%u event=create codec=%08x scope=hardware_candidate\n",id73,codec);
 	d->codec = codec == 'avc1' ? HAKIOS_MFC_H264 : HAKIOS_MFC_HEVC;
 	*out = object;

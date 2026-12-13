@@ -595,7 +595,15 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 				P1573_ALIGN=16
 			fi
 			echo "build.sh: P1573 lazy alignment proof=$P1573_ALIGN"
-			$MVKXX -DS9_P1573_ALIGNMENT=$P1573_ALIGN -fno-objc-arc -bundle -framework Foundation -framework Metal -framework IOKit -framework CoreFoundation -lobjc \
+			P1574_VENDOR=0
+			if [ "$P1573_ALIGN" = 16 ] && [ -n "${PANVK_DIR:-}" ] &&
+			   [ -f "$PANVK_DIR/libvulkan_panfrost_opt.dylib" ] &&
+			   grep -Fq '0x13b5 => "ARM".to_string(),' ../tools/metal/bridge/NativeMetalObjects.rs &&
+			   [ "$(cat "$PANVK_DIR/p1574-vendor-proof" 2>/dev/null)" = "ARM $(sha256sum "$PANVK_DIR/libvulkan_panfrost.dylib" | cut -d' ' -f1) $(sha256sum "$PANVK_DIR/libvulkan_panfrost_opt.dylib" | cut -d' ' -f1)" ]; then
+				P1574_VENDOR=1
+			fi
+			echo "build.sh: P1574 vendor proof=$P1574_VENDOR"
+			$MVKXX -DS9_P1574_VENDOR=$P1574_VENDOR -DS9_P1573_ALIGNMENT=$P1573_ALIGN -fno-objc-arc -bundle -framework Foundation -framework Metal -framework IOKit -framework CoreFoundation -lobjc \
 				-o obj/HakiosMetal src/metalvk/HakiosMetalVK.mm obj/hakios_metal_shown.o
 			$MVKXX -fobjc-arc -I../tools/metal -Isrc/metalvk -dynamiclib -install_name /redwood/lib/HakiosMetal.bundle/HakiosMetalVK.dylib \
 				-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -lobjc \
