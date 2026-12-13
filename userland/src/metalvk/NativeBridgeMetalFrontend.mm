@@ -3057,6 +3057,7 @@ struct P1564OpenRelease {~P1564OpenRelease(){p1275Unlock();p1564Observe=false;}}
 static void p1275Coordinate(const char *loader,unsigned flags){
  unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
  if(!phase)phase=p1571_open_phase(p1565OpenEnabled(),p1571OpenEnabled(),getprogname(),nowUs());
+ if(unsigned native73=p1573_native_phase(p1571OpenEnabled(),getprogname(),nowUs()))phase=native73;
  const bool paired=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  if((!(flags&4u) && !paired) || !loader || (strcmp(loader,"/redwood/lib/libvulkan_panfrost.dylib") &&
       strcmp(loader,"/redwood/lib/libvulkan_panfrost_opt.dylib")))return;
@@ -3153,6 +3154,7 @@ static bool openRuntimeDevice(const char *loader,const char *cache,uint64_t regi
  P1564OpenRelease release;
  unsigned phase=p1565_open_phase(p1565OpenEnabled(),getprogname(),nowUs());
  if(!phase)phase=p1571_open_phase(p1565OpenEnabled(),p1571OpenEnabled(),getprogname(),nowUs());
+ if(unsigned native73=p1573_native_phase(p1571OpenEnabled(),getprogname(),nowUs()))phase=native73;
  p1564Observe=phase || p1564_open_window(p1564OpenEnabled(),getprogname(),nowUs());
  gMissing=missing;gInFlight=[NSMutableSet set];
  struct p1274_stage t=p1274_stage_begin();

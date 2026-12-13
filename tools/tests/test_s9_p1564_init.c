@@ -79,6 +79,15 @@ int main(void){
  assert(p1565_dual_window(949000,0,1,337897)==949000);
  assert(p1565_dual_window(650000,1,1,337897)==650000);
  assert(p1565_dual_window(0,0,1,380000)==0 && p1565_dual_window(0,0,0,337897)==0);
+ assert(!p1573_native_phase(true,"PosterBoard",376000000));
+ assert(!p1573_native_phase(true,"backboardd",376000000));
+ assert(!p1573_native_phase(false,"CollectionsPoster",376000000));
+ assert(!p1573_native_phase(true,"CollectionsPoster",299999999));
+ assert(p1573_native_phase(true,"CollectionsPoster",300000000)==4);
+ assert(p1573_native_phase(true,"ExtragalacticPoster",449999999)==4);
+ assert(!p1573_native_phase(true,"CollectionsPoster",450000000));
+ assert(p1565_wait(4,376000000,376599999)&&!p1565_wait(4,376000000,376600000));
+ assert(!p1565_wait(4,449999999,450000000));
  assert(p1572_late_cap(1066000,1,1,379999)==1066000);
  assert(p1572_late_cap(1066000,1,1,380000)==962000);
  assert(p1572_late_cap(1248000,0,1,390894)==1053000);

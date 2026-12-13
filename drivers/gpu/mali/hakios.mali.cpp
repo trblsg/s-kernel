@@ -691,6 +691,13 @@ HakiosMaliUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint
 	return b;
 }
 
+/* Monotonic counters survive a lost serial prefix. Read-only relaxed
+ * snapshots; no new lock on the GPU or I/O paths. */
+static uint64_t p1573_bo[20],p1573_close[7];
+static void p1573_add(uint64_t *v,uint64_t n){__atomic_fetch_add(v,n,__ATOMIC_RELAXED);}
+extern "C" uint64_t HakiosMaliP1573BO(unsigned i){return i<20?__atomic_load_n(&p1573_bo[i],__ATOMIC_RELAXED):0;}
+extern "C" uint64_t HakiosMaliP1573Close(unsigned i){return i<7?__atomic_load_n(&p1573_close[i],__ATOMIC_RELAXED):0;}
+static uint64_t p1573_elapsed(uint64_t start){uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);return ns/1000;}
 /* With the lock held. */
 IOReturn
 HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
@@ -702,21 +709,53 @@ HakiosMaliUserClient::createBO(struct drm_panfrost_create_bo * request)
 	if (size == 0 || size > MALI_BUFFER_MAX) {
 		return kIOReturnBadArgument;
 	}
-    bool batch72=hakios_p1568_requested()!=0 && !(request->flags&kMaliBufferReadOnly);
-    static unsigned budget72[2];
+    bool profile73=hakios_p1568_requested()!=0;
+    bool batch72=profile73 && !(request->flags&kMaliBufferReadOnly);
+    p1573_add(&p1573_bo[0],1);
+    p1573_add(&p1573_bo[1],profile73);
+    p1573_add(&p1573_bo[2],batch72);
+    p1573_add(&p1573_bo[3],size);
+    p1573_add(&p1573_bo[size<65536u?4:size<1048576u?5:6],1);
+    static unsigned budget72[2],small73[2];
     uint64_t now72=mach_absolute_time(),ns72=0;
-    if(batch72)absolutetime_to_nanoseconds(now72,&ns72);
-    bool trace72=batch72 && size>=1048576u && __atomic_fetch_add(&budget72[ns72>=310000000000ull],1u,__ATOMIC_RELAXED)<24u;
+    if(profile73)absolutetime_to_nanoseconds(now72,&ns72);
+    unsigned late73=ns72>=310000000000ull;
+    bool trace72=batch72 && size>=1048576u && __atomic_fetch_add(&budget72[late73],1u,__ATOMIC_RELAXED)<24u;
+    bool smallTrace73=profile73 && size<1048576u && __atomic_fetch_add(&small73[late73],1u,__ATOMIC_RELAXED)<4u;
     uint64_t stats72[5]={0},alloc72=0;
-    uint64_t start72=trace72?mach_absolute_time():0;
+    uint64_t start72=profile73?mach_absolute_time():0;
 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
 	    kIOMapWriteCombineCache, (vm_size_t) size, PAGE_SIZE);
 	if (memory == NULL) {
+        p1573_add(&p1573_bo[7],1);
 		IOLog("HakiosMali: no memory for a buffer of %llu bytes\n", size);
 		return kIOReturnNoMemory;
 	}
-    if(trace72)absolutetime_to_nanoseconds(mach_absolute_time()-start72,&alloc72);
-	b = newBuffer(memory, 0, size, &request->handle, request->flags,batch72,trace72?stats72:NULL);
+    if(profile73)absolutetime_to_nanoseconds(mach_absolute_time()-start72,&alloc72);
+	b = newBuffer(memory, 0, size, &request->handle, request->flags,batch72,profile73?stats72:NULL);
+    if(profile73){
+        p1573_add(&p1573_bo[8],b==NULL);
+        p1573_add(&p1573_bo[9],b!=NULL);
+        p1573_add(&p1573_bo[10],stats72[3]);
+        p1573_add(&p1573_bo[11],stats72[4]);
+        p1573_add(&p1573_bo[12],alloc72/1000);
+        p1573_add(&p1573_bo[13],stats72[0]/1000);
+        p1573_add(&p1573_bo[14],stats72[1]/1000);
+        p1573_add(&p1573_bo[15],stats72[2]/1000);
+        if(batch72 && b){
+            p1573_add(&p1573_bo[16],1);
+            p1573_add(&p1573_bo[17],stats72[3]);
+            p1573_add(&p1573_bo[18],stats72[4]);
+        }
+    }
+    if(smallTrace73){
+        p1573_add(&p1573_bo[19],1);
+        hakios_keep("p1573-bo: at=%llu bytes=%llu batch=%u seg=%llu pages=%llu alloc_us=%llu map_us=%llu ok=%u",
+            (unsigned long long)now72,(unsigned long long)size,(unsigned)batch72,
+            (unsigned long long)stats72[3],(unsigned long long)stats72[4],(unsigned long long)(alloc72/1000),
+            (unsigned long long)(stats72[1]/1000),(unsigned)(b!=NULL));
+    }
+    if(trace72)p1573_add(&p1573_bo[19],1);
     if(trace72)hakios_keep("p1572-bo: at=%llu bytes=%llu alloc_us=%llu va_us=%llu map_us=%llu publish_us=%llu batches=%llu pages=%llu ok=%u scope=private_wc_create_only",
         (unsigned long long)now72,(unsigned long long)size,(unsigned long long)(alloc72/1000),
         (unsigned long long)(stats72[0]/1000),(unsigned long long)(stats72[1]/1000),(unsigned long long)(stats72[2]/1000),
@@ -1148,7 +1187,10 @@ HakiosMaliUserClient::submit(struct drm_panfrost_submit * request)
 IOReturn
 HakiosMaliUserClient::closeBuffer(uint32_t handle)
 {
+    bool trace73=hakios_p1568_requested()!=0;
+    uint64_t stage73=trace73?mach_absolute_time():0;
     IOLockLock(gMaliLock);
+    if(trace73){p1573_add(&p1573_close[0],1);p1573_add(&p1573_close[1],p1573_elapsed(stage73));}
     struct mali_buffer *b=buffer(handle);
     if(!b){IOLockUnlock(gMaliLock);return kIOReturnNotFound;}
     b->closing=true;
@@ -1156,12 +1198,19 @@ HakiosMaliUserClient::closeBuffer(uint32_t handle)
     IOLockUnlock(gMaliLock);
     /* Preserve the normal synchronous close; timeout is not permission
      * to unmap. Slot generation protects the out-of-lock wait. */
-    if(seq && !hakios_mali_wait(seq,2ull*NSEC_PER_SEC))
+    if(trace73)stage73=mach_absolute_time();
+    if(seq && !hakios_mali_wait(seq,2ull*NSEC_PER_SEC)){
         __atomic_add_fetch(&p11_fence_timeout,1u,__ATOMIC_RELAXED);
+        if(trace73)p1573_add(&p1573_close[2],1);
+    }
+    if(trace73){p1573_add(&p1573_close[3],p1573_elapsed(stage73));stage73=mach_absolute_time();}
     IOLockLock(gMaliLock);
+    if(trace73){p1573_add(&p1573_close[4],p1573_elapsed(stage73));stage73=mach_absolute_time();}
     if(b->memory && b->generation==gen && b->closing)freeBuffer(b);
     IOLockUnlock(gMaliLock);
+    if(trace73){p1573_add(&p1573_close[5],p1573_elapsed(stage73));stage73=mach_absolute_time();}
     HakiosMaliReap();
+    if(trace73)p1573_add(&p1573_close[6],p1573_elapsed(stage73));
     return kIOReturnSuccess;
 }
 

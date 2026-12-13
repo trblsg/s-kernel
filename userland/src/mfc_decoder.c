@@ -57,6 +57,7 @@ static const CFStringRef *kVTVideoDecoderList_DecoderID_, *kVTVideoDecoderList_D
 struct mfc_decoder {
 	int fd;
 	uint32_t codec;
+    unsigned p1573_id,p1573_inputs,p1573_frames,p1573_drops;
 	void *session;
 	int length_size;
 	uint8_t *header;
@@ -79,6 +80,7 @@ struct mfc_decoder {
 	size_t stream_bytes;
 };
 
+static unsigned p1573_create_count,p1573_refused_count;
 static void
 say(const char *format, ...)
 {
@@ -194,12 +196,15 @@ start_session(void *decoder, void *session, CMVideoFormatDescriptionRef format)
 	size_t bytes;
 
 	d->session = session;
+    say("p1573-vt-mfc: id=%u event=start codec=%u scope=hardware_candidate\n",d->p1573_id,d->codec);
 	if (get(format, 0, NULL, NULL, &count, &d->length_size) != noErr || count == 0 || d->length_size < 1 || d->length_size > 4) {
 		say("hakios: mfc: no parameter sets in the format: not for the hardware\n");
+        say("p1573-vt-mfc: id=%u event=refused reason=parameter_sets\n",d->p1573_id);
 		return ERR_COULD_NOT_FIND;
 	}
 	if (!is_8bit_420(d, format)) {
 		say("hakios: mfc: more than 8 bits, or not 4:2:0: software\n");
+        say("p1573-vt-mfc: id=%u event=refused reason=format\n",d->p1573_id);
 		return ERR_COULD_NOT_FIND;
 	}
 	for (size_t i = 0; i < count; i++) {
@@ -215,6 +220,7 @@ start_session(void *decoder, void *session, CMVideoFormatDescriptionRef format)
 	/* the block is asked now, not at the first frame: a session refused here goes on to the software decoder (too large a stream: no memory) */
 	if (!open_block(d)) {
 		say("hakios: mfc: the block refuses a %dx%d stream: software\n", size.width, size.height);
+        say("p1573-vt-mfc: id=%u event=refused reason=block\n",d->p1573_id);
 		return ERR_COULD_NOT_FIND;
 	}
 	CFBooleanRef full = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo);
@@ -250,6 +256,7 @@ start_session(void *decoder, void *session, CMVideoFormatDescriptionRef format)
 	CFRelease(pixel_n);
 	CFRelease(width_n);
 	CFRelease(height_n);
+    say("p1573-vt-mfc: id=%u event=configured w=%d h=%d status=%d scope=hardware_candidate_not_frame\n",d->p1573_id,width,height,(int)status);
 	say("hakios: mfc: a %s session of %dx%d, %zu parameter sets (%d)\n", d->codec == HAKIOS_MFC_H264 ? "H.264" : "HEVC", width, height, count, (int)status);
 	return status;
 }
@@ -273,6 +280,8 @@ emit(struct mfc_decoder *d, uint32_t tag, CVPixelBufferRef image)
 				CVBufferSetAttachment(image, kCVImageBufferTransferFunctionKey, d->transfer, kCVAttachmentMode_ShouldPropagate);
 			}
 		}
+        unsigned frames73=image?__atomic_add_fetch(&d->p1573_frames,1,__ATOMIC_RELAXED):__atomic_add_fetch(&d->p1573_drops,1,__ATOMIC_RELAXED);
+        if(frames73==1 || frames73%64==0)say("p1573-vt-mfc: id=%u event=%s count=%u scope=hardware_emit_path\n",d->p1573_id,image?"frame":"drop",frames73);
 		VTDecoderSessionEmitDecodedFrame_(d->session, d->pending[i], noErr, image != NULL ? 0 : 2 /* kVTDecodeInfo_FrameDropped */, image);
 		/*
 		 * The frame crosses to the client's process after this returns, and until the client has it nothing says it is in use: released now, the pool gives it out again and the
@@ -388,6 +397,8 @@ static OSStatus
 decode_frame(void *decoder, void *frame, CMSampleBufferRef sample, uint32_t flags, uint32_t *info)
 {
 	struct mfc_decoder *d = storage(decoder);
+    unsigned inputs73=__atomic_add_fetch(&d->p1573_inputs,1,__ATOMIC_RELAXED);
+    if(inputs73==1 || inputs73%64==0)say("p1573-vt-mfc: id=%u event=input count=%u\n",d->p1573_id,inputs73);
 	CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
 	size_t total = block != NULL ? CMBlockBufferGetDataLength(block) : 0, at = 0, out = 0, room = d->stream_bytes;
 	uint8_t *source = malloc(total + 1);
@@ -502,6 +513,8 @@ static void
 finalize(void *object)
 {
 	struct mfc_decoder *d = CMBaseObjectGetDerivedStorage_(object);
+    say("p1573-vt-mfc: id=%u event=finalize inputs=%u frames=%u drops=%u scope=hardware_emit_path\n",d->p1573_id,
+        __atomic_load_n(&d->p1573_inputs,__ATOMIC_RELAXED),__atomic_load_n(&d->p1573_frames,__ATOMIC_RELAXED),__atomic_load_n(&d->p1573_drops,__ATOMIC_RELAXED));
 
 	if (d->fd >= 0) {
 		close(d->fd);   /* the kernel closes the instance */
@@ -556,7 +569,10 @@ create(uint32_t codec, CFAllocatorRef allocator, void **out)
 	void *object = NULL;
 	OSStatus status;
 
+    unsigned id73=__atomic_add_fetch(&p1573_create_count,1,__ATOMIC_RELAXED);
 	if (fd < 0) {
+        unsigned refused73=__atomic_add_fetch(&p1573_refused_count,1,__ATOMIC_RELAXED);
+        if(refused73<=16 || refused73%64==0)say("p1573-vt-mfc: id=%u event=refused codec=%08x reason=open errno=%d refused=%u scope=fallback_possible_not_selected\n",id73,codec,errno,refused73);
 		return ERR_COULD_NOT_FIND;      /* VideoToolbox goes on to the software decoder */
 	}
 	status = CMDerivedObjectCreate_(allocator, &vtable, VTVideoDecoderGetClassID_(), &object);
@@ -568,6 +584,8 @@ create(uint32_t codec, CFAllocatorRef allocator, void **out)
 
 	memset(d, 0, sizeof(*d));
 	d->fd = fd;
+    d->p1573_id=id73;
+    say("p1573-vt-mfc: id=%u event=create codec=%08x scope=hardware_candidate\n",id73,codec);
 	d->codec = codec == 'avc1' ? HAKIOS_MFC_H264 : HAKIOS_MFC_HEVC;
 	*out = object;
 	return noErr;

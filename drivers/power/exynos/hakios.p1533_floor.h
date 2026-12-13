@@ -757,8 +757,17 @@ static void p1541_auto_tick(uint64_t now){
             p1541_abort.enter=p1540_restore_enter;p1541_abort.ack=p1540_restore_ack;p1541_abort.physical=p1534_restore_at;
             say("p1542-floor-abort: seq=%u reason=%u pid=%u task=%llu tid=%llu part=%u op=%u bytes=%llu at=%llu end=%llu enter=%llu ack=%llu physical=%llu flush=%llu begin=%llu delay_ms=%u\n",p1533_seq,p1533_reason,p1534_io_pid,(unsigned long long)p1534_io_task,(unsigned long long)p1534_io_tid,p1534_io_part,p1534_io_op,(unsigned long long)p1534_io_bytes,(unsigned long long)p1534_io_at,(unsigned long long)p1534_io_end,(unsigned long long)p1540_restore_enter,(unsigned long long)p1540_restore_ack,(unsigned long long)p1534_restore_at,(unsigned long long)p1534_flush_at,(unsigned long long)p1533_begin,p1542_floor_delay_ms);
         }
-        /* Keep a full quiet recovery interval before another normal flush. */
-        p1541_auto_next=now+p1274_ticks_ms(8000);
+        /* Keep a full quiet recovery interval before another normal flush.
+         * P1572 five 4KiB part24 writes crossed repeated floor pulses.
+         * Shift a clean retry by two seconds, never delay the write. */
+        unsigned quiet73=8000;
+        if(p1568_on && s==5 && p1533_reason==144u && __atomic_load_n(&p1534_io_ready,__ATOMIC_ACQUIRE)==2 &&
+           __atomic_load_n(&p1533_io_abort,__ATOMIC_ACQUIRE) && p1534_io_part==24u && p1534_io_op==1u && p1534_io_bytes==4096u &&
+           !p1534_io_error && !__atomic_load_n(&p1533_dvfs_error,__ATOMIC_ACQUIRE) && p1534_restore_at && p1533_restore_khz>=1053000u){
+            quiet73=10000;
+            say("p1573-floor-phase: seq=%u quiet_ms=%u scope=post_io_retry_only\n",p1533_seq,quiet73);
+        }
+        p1541_auto_next=now+p1274_ticks_ms(quiet73);
     }
     /* Terminal classification is independent of transient live guards.
      * The original p1534_retry_ok remains mandatory at actual re-admission. */

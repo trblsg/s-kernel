@@ -122,6 +122,47 @@ static int p1550_mali_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1550_mali_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1550_mali_stats,"A","Immutable and no-op request fast paths");
+extern uint64_t HakiosMaliP1573BO(unsigned i);
+static int p1573_bo_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[768];snprintf(out,sizeof(out),"version=1 requests=%llu profile=%llu batch=%llu bytes=%llu lt64k=%llu lt1m=%llu ge1m=%llu alloc_fail=%llu newbuf_fail=%llu success=%llu segments=%llu pages=%llu alloc_us=%llu va_us=%llu map_us=%llu publish_us=%llu batch_done=%llu batch_segments=%llu batch_pages=%llu trace_rows=%llu scope=relaxed_cumulative",
+        (unsigned long long)HakiosMaliP1573BO(0),
+        (unsigned long long)HakiosMaliP1573BO(1),
+        (unsigned long long)HakiosMaliP1573BO(2),
+        (unsigned long long)HakiosMaliP1573BO(3),
+        (unsigned long long)HakiosMaliP1573BO(4),
+        (unsigned long long)HakiosMaliP1573BO(5),
+        (unsigned long long)HakiosMaliP1573BO(6),
+        (unsigned long long)HakiosMaliP1573BO(7),
+        (unsigned long long)HakiosMaliP1573BO(8),
+        (unsigned long long)HakiosMaliP1573BO(9),
+        (unsigned long long)HakiosMaliP1573BO(10),
+        (unsigned long long)HakiosMaliP1573BO(11),
+        (unsigned long long)HakiosMaliP1573BO(12),
+        (unsigned long long)HakiosMaliP1573BO(13),
+        (unsigned long long)HakiosMaliP1573BO(14),
+        (unsigned long long)HakiosMaliP1573BO(15),
+        (unsigned long long)HakiosMaliP1573BO(16),
+        (unsigned long long)HakiosMaliP1573BO(17),
+        (unsigned long long)HakiosMaliP1573BO(18),
+        (unsigned long long)HakiosMaliP1573BO(19));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1573_bo_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1573_bo_stats,"A","P1573 cumulative Mali evidence");
+extern uint64_t HakiosMaliP1573Close(unsigned i);
+static int p1573_close_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[768];snprintf(out,sizeof(out),"version=1 calls=%llu lock1_us=%llu timeouts=%llu wait_us=%llu lock2_us=%llu free_us=%llu reap_us=%llu scope=relaxed_cumulative",
+        (unsigned long long)HakiosMaliP1573Close(0),
+        (unsigned long long)HakiosMaliP1573Close(1),
+        (unsigned long long)HakiosMaliP1573Close(2),
+        (unsigned long long)HakiosMaliP1573Close(3),
+        (unsigned long long)HakiosMaliP1573Close(4),
+        (unsigned long long)HakiosMaliP1573Close(5),
+        (unsigned long long)HakiosMaliP1573Close(6));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1573_close_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1573_close_stats,"A","P1573 cumulative Mali evidence");
 static int p1547_gpu_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     if(!lck_mtx_try_lock(&mali_job_lock))return EBUSY;

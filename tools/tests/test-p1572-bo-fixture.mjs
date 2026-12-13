@@ -7,9 +7,11 @@ const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios.mali.cpp');
 const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)};
 const batch=cut(c,'bool\nhakios_mali_map_private_batch','bool\nhakios_mali_map(');
-const impl=cut(cpp,'struct mali_buffer *\nHakiosMaliUserClient::newBuffer','/* With the lock held. */\nIOReturn\nHakiosMaliUserClient::createBO');
-assert(cpp.includes('newBuffer(memory, 0, size, &request->handle, request->flags,batch72,trace72?stats72:NULL)'));
-assert(cpp.includes('bool batch72=hakios_p1568_requested()!=0 && !(request->flags&kMaliBufferReadOnly)'));
+const impl=cut(cpp,'struct mali_buffer *\nHakiosMaliUserClient::newBuffer','/* Monotonic counters survive a lost serial prefix.');
+const counters=cut(cpp,'static uint64_t p1573_bo[','static uint64_t p1573_elapsed(');
+const create=cut(cpp,'IOReturn\nHakiosMaliUserClient::createBO','/*\n * The pixels of an IOSurface');
+assert(cpp.includes('newBuffer(memory, 0, size, &request->handle, request->flags,batch72,profile73?stats72:NULL)'));
+assert(cpp.includes('bool batch72=profile73 && !(request->flags&kMaliBufferReadOnly)'));
 assert(cpp.includes('uint32_t flags, bool privateBatch=false, uint64_t *stats=NULL)'));
 const header=path.join(root,'drivers/gpu/mali/hakios.p1572_batch.h').replaceAll('\\','/');
 fs.writeFileSync(process.argv[2],`
@@ -48,21 +50,46 @@ static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *out){*out=t*1000;}
 static void OSIncrementAtomic(SInt32 *p){++*p;}
 struct mali_made{uint64_t addr,size;uint32_t size32,flags;};
 static mali_made gMaliMade[32];
+using IOReturn=int;using vm_size_t=uint64_t;
+#define MALI_BUFFER_MAX (1ull<<28)
+#define PAGE_SIZE 16384u
+#define kIODirectionInOut 1u
+#define kIOMemoryKernelUserShared 2u
+#define kIOMapWriteCombineCache 4u
+#define kIOReturnSuccess 0
+#define kIOReturnBadArgument 1
+#define kIOReturnNoMemory 2
+static int kernel_task;
+static bool profile73mock=true,alloc_fail_mock=false;
+static unsigned releases,trace_count;
+static unsigned hakios_p1568_requested(){return profile73mock;}
+static uint64_t round_page_64(uint64_t n){return (n+PAGE_SIZE-1)&~(uint64_t)(PAGE_SIZE-1);}
+static void hakios_keep(const char *,...){trace_count++;}
+static void hakios_mali_tag(uint64_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned){}
+struct drm_panfrost_create_bo{uint32_t size,flags,handle;uint64_t offset;};
 struct IOMemoryDescriptor{
     uint64_t run=65536, invalid_at=UINT64_MAX;
+    void release(){releases++;}
     addr64_t getPhysicalSegment(uint64_t offset,IOByteCount *length,int){
         queries++;
         *length=run-offset%run;
         return offset==invalid_at?0:0x100000+offset;
     }
 };
-struct mali_buffer{IOMemoryDescriptor *memory;uint64_t address,size;unsigned generation;};
+struct IOBufferMemoryDescriptor: IOMemoryDescriptor{
+ static IOBufferMemoryDescriptor *inTaskWithOptions(int,unsigned,vm_size_t,uint64_t){
+    static IOBufferMemoryDescriptor mem;
+    return alloc_fail_mock?nullptr:&mem;
+ }
+};
+struct mali_buffer{IOMemoryDescriptor *memory;uint64_t address,size;unsigned generation;bool p1568_private_wc;};
 class HakiosMaliUserClient{
 public:
     bool fClosing=false;unsigned fNextBuffer=0;mali_buffer fBuffers[MALI_BUFFERS]={};
     mali_buffer *newBuffer(IOMemoryDescriptor *,uint64_t,uint64_t,uint32_t *,uint32_t,bool=false,uint64_t *=nullptr);
+    IOReturn createBO(drm_panfrost_create_bo *);
 };
-`.replace('uint64_t *=nullptr','uint64_t * =nullptr')+batch+impl+`
+`.replace('uint64_t *=nullptr','uint64_t * =nullptr')+batch+impl+counters+create+`
 static void reset(){maps=locks=unlock_count=queries=unmaps=publishes=ro_maps=fail_page=0;unmap_size=0;gMaliBuffers=0;locked=false;base=0x2000000;}
 int main(){
     assert(p1572_segment_pages(0x100000,65536,65536)==16);
@@ -90,6 +117,18 @@ int main(){
     assert(!bad.newBuffer(&mem,0,65536,&h,0,true));assert(maps==4&&unmaps==1&&!publishes&&!locked);
     reset();assert(!hakios_mali_map_private_batch(base,0x1ff000,2));assert(maps==1&&locks==1&&unlock_count==1);
     reset();assert(!hakios_mali_map_private_batch(base,0x100000,17));assert(!locks&&!maps);
-    puts("PASS actual private BO mapping, contiguous extent, 16-page bounds, legacy import, rollback and publication");
+    reset();drm_panfrost_create_bo r={131072,0,0,0};HakiosMaliUserClient fresh;
+    assert(fresh.createBO(&r)==0&&r.handle==1&&r.offset==base);
+    assert(HakiosMaliP1573BO(0)==1&&HakiosMaliP1573BO(1)==1&&HakiosMaliP1573BO(2)==1);
+    assert(HakiosMaliP1573BO(5)==1&&HakiosMaliP1573BO(9)==1&&HakiosMaliP1573BO(16)==1);
+    assert(HakiosMaliP1573BO(17)==2&&HakiosMaliP1573BO(18)==32&&HakiosMaliP1573BO(19)==1);
+    reset();profile73mock=false;HakiosMaliUserClient old;
+    assert(old.createBO(&r)==0&&locks==32&&HakiosMaliP1573BO(0)==2&&HakiosMaliP1573BO(1)==1);
+    reset();profile73mock=true;alloc_fail_mock=true;HakiosMaliUserClient noalloc;
+    assert(noalloc.createBO(&r)==2&&HakiosMaliP1573BO(7)==1);
+    reset();alloc_fail_mock=false;fail_page=3;HakiosMaliUserClient fail;
+    assert(fail.createBO(&r)==2&&HakiosMaliP1573BO(8)==1&&HakiosMaliP1573BO(16)==1&&releases==1&&!publishes);
+    assert(HakiosMaliP1573BO(20)==0&&HakiosMaliP1573Close(7)==0);
+    puts("PASS actual private BO mapping, contiguous extent, 16-page bounds, legacy import, rollback, publication and cumulative create counters");
 }
 `);

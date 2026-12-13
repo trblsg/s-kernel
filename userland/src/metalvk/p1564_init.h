@@ -36,11 +36,17 @@ static inline unsigned p1571_open_phase(bool enabled,bool paired,const char *nam
     if(phase || !enabled || !paired || p1565_poster_rank(name)<2)return phase;
     return us>=90000000ull && us<450000000ull?3u:0u;
 }
+/* Native initialization only: a bounded shared admission window for
+ * exact extensions, independent of the loader phase. */
+static inline unsigned p1573_native_phase(bool paired,const char *name,uint64_t us){
+    return paired && p1565_poster_rank(name)>1 && us>=300000000ull && us<450000000ull?4u:0u;
+}
 static inline bool p1565_wait(unsigned phase,uint64_t began,uint64_t now){
     if(!phase || now<began)return false;
     return phase==1?(now<90000000ull && now-began<80000ull):
         phase==2?(now<380000000ull && now-began<400000ull):
-        phase==3?(now<450000000ull && now-began<160000ull):false;
+        phase==3?(now<450000000ull && now-began<160000ull):
+        phase==4?(now<450000000ull && now-began<600000ull):false;
 }
 /* Small one-shot late stagger for extension cold opens only. Never delay
  * PosterBoard or early launch check-in. Not a process-wide scheduler. */

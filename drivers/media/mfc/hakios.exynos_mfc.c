@@ -1337,6 +1337,15 @@ static int p12714_mfc_stats(__unused struct sysctl_oid *o,__unused void *a,__unu
     lck_mtx_unlock(mfc_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p12714_mfc_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p12714_mfc_stats,"A","Rev14 preflight only");
+static int p1573_mfc_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    if(!mfc_lock || !lck_mtx_try_lock(mfc_lock))return EBUSY;
+    char out[256];snprintf(out,sizeof(out),"version=1 fw=%u dead=%u opens=%u irq_on=%u irqs=%llu missed=%llu scope=hardware_activity_not_software_selection",
+        (unsigned)fw_up,(unsigned)dead,(unsigned)mfc_opens,(unsigned)irq_on,
+        (unsigned long long)__atomic_load_n(&irq_count,__ATOMIC_RELAXED),(unsigned long long)irq_missed);
+    lck_mtx_unlock(mfc_lock);return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1573_mfc_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1573_mfc_stats,"A","P1573 MFC hardware activity");
 
 
 static int

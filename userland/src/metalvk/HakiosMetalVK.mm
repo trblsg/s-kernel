@@ -179,6 +179,12 @@ static volatile int gState = LAZY;
 static bool p1275_layout_installed;
 static void p12751_install_alignment_observer(void);
 static unsigned p1275_deferred;
+#ifndef S9_P1573_ALIGNMENT
+#define S9_P1573_ALIGNMENT 0
+#endif
+static unsigned p1573_alignment_deferred;
+static bool p1573_alignment_installed;
+static void p1573_check_alignment(void);
 static Class gClass, gBase;             /* HakiosMetalDevice and _MTLDevice */
 static id gDevice;                      /* the process's one device object, kept */
 static uint64_t gRegistryID;
@@ -305,6 +311,7 @@ openDevice(SEL why)
         if(p12751_user_boot())say("P12751 deferred_layout=%u later_open=%s",p1275_deferred,sel_getName(why));
         if(p1274_user_observing())(void)p1274_emit(6,101,p1275_deferred,0,0,0,0,0);
     }
+    if(p1573_alignment_deferred)say("p1573-vt-real-open: pid=%d at=%llu deferred=%u selector=%s",getpid(),(unsigned long long)mach_absolute_time(),p1573_alignment_deferred,sel_getName(why));
 	callers(from, sizeof(from));
 	say("opening the device for -%s, sent from %s", sel_getName(why), from);
 	began = nowMs();
@@ -358,8 +365,9 @@ openDevice(SEL why)
 				p1274_stage_end(runtimeStage,4,opened);
 				if(opened){
 			stopForwarding();
-			if(p12751_user_boot() || p1543_poster)p12751_install_alignment_observer();
 			gState = OPEN;
+            if(p1573_alignment_deferred)p1573_check_alignment();
+			if(p12751_user_boot() || p1543_poster)p12751_install_alignment_observer();
 			if(p1275Began)(void)p1274_emit(6,106,selectorCode,1,mach_absolute_time()-p1275Began,p1275Began,0,0);
 			gPreviousPreprocessor = objc_setExceptionPreprocessor(sayException);
 			say("the device is opened, at -%s, in %llu ms: %s", sel_getName(why), nowMs() - began, gWhy);
@@ -490,6 +498,58 @@ static void p1275_install_layout_shim(void){
     if(p12751_user_boot())say("P12751 layout source=%s base=%s spi=%s public=%s compiled=%s os=%s bool=%s ABI=%u reason=%s",
        source,base?: "-",spi?: "-",publicABI?: "-",compiled?: "-",os,@encode(BOOL),p1275_layout_installed?1:0,reason);
 }
+/* The pinned runtime's private_properties.rs maps this exact selector
+ * to LINEAR_ALIGNMENT on every device. build.sh verifies the paired
+ * patched-runtime proof and dylib digest; unknown runtime stays legacy.
+ * Restrict to CollectionsPoster, the observed VideoToolbox caller. */
+static NSUInteger p1573_alignment_lazy(id self,SEL sel){
+    pthread_mutex_lock(&gLock);
+    if(gState==LAZY && gDevice==self && p1573_alignment_installed){
+        unsigned n=++p1573_alignment_deferred;
+        pthread_mutex_unlock(&gLock);
+        if(n==1)say("p1573-vt-lazy: pid=%d at=%llu value=%u scope=pinned_capability_no_open",getpid(),(unsigned long long)mach_absolute_time(),(unsigned)S9_P1573_ALIGNMENT);
+        return S9_P1573_ALIGNMENT;
+    }
+    bool opened=gState==OPEN && gDevice==self;
+    IMP imp=opened?class_getMethodImplementation(gClass,sel):NULL;
+    pthread_mutex_unlock(&gLock);
+    return imp && imp!=(IMP)p1573_alignment_lazy && imp!=(IMP)_objc_msgForward?((NSUInteger(*)(id,SEL))imp)(self,sel):0;
+}
+static void p1573_install_alignment(void){
+    const char *name=getprogname();
+    if(!name || strcmp(name,"CollectionsPoster"))return;
+    char args[4096]={},os[32]={};size_t n=sizeof(args)-1,m=sizeof(os)-1;
+    if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args) || !s9_has_boot_flag(args,"c68=1"))return;
+    if(S9_P1573_ALIGNMENT!=16){say("p1573-vt-install: pid=%d refused=proof",getpid());return;}
+    if(sysctlbyname("kern.osversion",os,&m,NULL,0) || m>=sizeof(os) || strcmp(os,"20F66")){
+        say("p1573-vt-install: pid=%d refused=os",getpid());return;
+    }
+    SEL sel=sel_registerName("iosurfaceTextureAlignmentBytes");
+    Method method=class_getInstanceMethod(gClass,sel);
+    const char *abi=method?method_getTypeEncoding(method):NULL;
+    const char *spi=p12751_protocol_encoding(objc_getProtocol("MTLDeviceSPI"),sel,0);
+    if((abi && strcmp(abi,"Q16@0:8")) || (spi && strcmp(spi,"Q16@0:8")) || (!abi && !spi)){
+        say("p1573-vt-install: pid=%d refused=abi method=%s spi=%s",getpid(),abi?:"-",spi?:"-");return;
+    }
+    if(method){
+        if(method_getImplementation(method)!=(IMP)_objc_msgForward){say("p1573-vt-install: pid=%d refused=existing_method",getpid());return;}
+        class_replaceMethod(gClass,sel,(IMP)p1573_alignment_lazy,abi);
+    }else{
+        // A protocol-only selector has no inherited Method to forward.
+        if(!class_addMethod(gClass,sel,(IMP)p1573_alignment_lazy,spi)){say("p1573-vt-install: pid=%d refused=class_add",getpid());return;}
+        abi=spi;
+    }
+    p1573_alignment_installed=true;
+    say("p1573-vt-install: pid=%d proof=16 abi=%s scope=CollectionsPoster_only",getpid(),abi);
+}
+static void p1573_check_alignment(void){
+    SEL sel=sel_registerName("iosurfaceTextureAlignmentBytes");
+    IMP imp=class_getMethodImplementation(gClass,sel);
+    NSUInteger value=imp && imp!=(IMP)p1573_alignment_lazy && imp!=(IMP)_objc_msgForward?((NSUInteger(*)(id,SEL))imp)(gDevice,sel):0;
+    p1573_alignment_installed=false;
+    say("p1573-vt-compare: pid=%d deferred=%u expected=%u actual=%llu match=%u scope=real_open",
+        getpid(),p1573_alignment_deferred,(unsigned)S9_P1573_ALIGNMENT,(unsigned long long)value,(unsigned)(value==S9_P1573_ALIGNMENT));
+}
 /* Natural-call observation only. Never manufacture an alignment answer. */
 static IMP p12751_alignment_original;
 static unsigned p12751_alignment_calls;
@@ -511,7 +571,7 @@ static void p12751_install_alignment_observer(void){
     const char *encoding=method_getTypeEncoding(m);
     IMP imp=method_getImplementation(m);
     char type[16]={0};method_getReturnType(m,type,sizeof(type));
-    if(!imp || imp==(IMP)_objc_msgForward || imp==(IMP)p12751_alignment_observer ||
+    if(!imp || imp==(IMP)_objc_msgForward || imp==(IMP)p12751_alignment_observer || imp==(IMP)p1573_alignment_lazy ||
        method_getNumberOfArguments(m)!=2 || strcmp(type,@encode(NSUInteger))){
         say("P12751 alignment ABI refused encoding=%s",encoding?:"-");return;
     }
@@ -800,6 +860,7 @@ registerDevice(void)
 	forwardProtocol(spi);
 	forwardBaseMethods();
 	if(p1275_user_boot()){@autoreleasepool {p1275_install_layout_shim();}}
+    p1573_install_alignment();
 	objc_registerClassPair(gClass);
     if(p1564_reg_at)say("p1564-registration: pid=%d selectors=%u allocations=%u protocols=%u duplicate_protocols=%u elapsed_us=%llu scope=registration_after_protocol_setup",getpid(),gForwardedCount,p1564ForwardAllocations,p1564ProtocolVisits,p1564ProtocolDuplicates,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-p1564_reg_at)/1000));
 	p12752_start_sampler(0);

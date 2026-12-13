@@ -590,7 +590,12 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			# the bundle's executable: the device class and who is shown it, nothing of the runtime's (no ARC: it keeps its device
 			# by hand); then HakiosMetalVK.dylib, the Metal API and the opening of the Vulkan device, which it loads at first use
 			MVKXX="xnu-clang++ -arch arm64 -isysroot ${THEOS:-$HOME/theos}/sdks/iPhoneOS16.5.sdk -O1 -fuse-cxa-atexit -std=c++17 -stdlib=libc++"
-			$MVKXX -fno-objc-arc -bundle -framework Foundation -framework Metal -framework IOKit -framework CoreFoundation -lobjc \
+			P1573_ALIGN=0
+			if [ "$(cat "$V/p1573-alignment-proof" 2>/dev/null)" = "16 $(sha256sum "$V/libmetal2vulkan.dylib" | cut -d' ' -f1)" ]; then
+				P1573_ALIGN=16
+			fi
+			echo "build.sh: P1573 lazy alignment proof=$P1573_ALIGN"
+			$MVKXX -DS9_P1573_ALIGNMENT=$P1573_ALIGN -fno-objc-arc -bundle -framework Foundation -framework Metal -framework IOKit -framework CoreFoundation -lobjc \
 				-o obj/HakiosMetal src/metalvk/HakiosMetalVK.mm obj/hakios_metal_shown.o
 			$MVKXX -fobjc-arc -I../tools/metal -Isrc/metalvk -dynamiclib -install_name /redwood/lib/HakiosMetal.bundle/HakiosMetalVK.dylib \
 				-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -lobjc \

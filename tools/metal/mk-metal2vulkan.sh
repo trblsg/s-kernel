@@ -165,6 +165,18 @@ ios)
 	$STRIP -x -o out/ios/libmetal2vulkan.dylib target-ios/aarch64-apple-ios/release/libmetal2vulkan_bridge.dylib
 	[ -n "$KEEP" ] || rm -rf target-ios
 	echo "$M2V_RUNTIME_ID" > out/ios/built-from
+	# P1573: prove the fixed alignment in the actual PATCHED runtime, then
+	# bind the proof to the exact dylib. Unknown source => no lazy answer.
+	{
+		if [ "$M2V_REV" = 720ef1ce9ae2a2068999a8675717418b9416283e ] &&
+		   [ "$ADRENOMETAL_REV" = ce5e19e33e05e1873d38d818e23cabfe0ac708c3 ] &&
+		   grep -Eq '^[[:space:]]*pub\(super\) const LINEAR_ALIGNMENT: u64 = 16;' src/crates/metal2vulkan-runtime/src/linear_plan.rs &&
+		   grep -A1 -F '| C::IosurfaceTextureAlignmentBytes' src/crates/metal2vulkan-runtime/src/private_properties.rs | grep -Fq '| C::IosurfaceReadOnlyTextureAlignmentBytes => LINEAR_ALIGNMENT,'; then
+			echo "16 $(shasum -a 256 out/ios/libmetal2vulkan.dylib | cut -d' ' -f1)"
+		else
+			echo unverified
+		fi
+	} > out/ios/p1573-alignment-proof
 	# what userland/build.sh METAL=vk compares to tell this library from one built of other sources (the same command there)
 	(cd "$ROOT/userland" && cat ../tools/metal/mk-metal2vulkan.sh ../tools/metal/bridge/* ../tools/metal/*.metal \
 		../tools/metal/m2v_test.c ../tools/metal/m2v/*.patch 2>/dev/null | sha256sum) > out/ios/built-from-tree
