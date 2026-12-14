@@ -863,7 +863,7 @@ map_page_entry(uint64_t gpu, uint64_t phys, bool writable, uint64_t **written)
 		 * except the DPU's scan-out pool, where the display surfaces the window server draws into are.
 		 */
 		if (pt_refused++ < 4) {
-			printf("mali: physical address %#llx is not memory the kernel manages: not entered at %#llx\n", phys, gpu);
+			printf("mali: physical address %#llx is not memory the kernel manages: not entered at %#llx\n", (unsigned long long)phys, (unsigned long long)gpu);
 		}
 		return false;
 	}
