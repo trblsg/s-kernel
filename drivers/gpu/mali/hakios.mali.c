@@ -2412,14 +2412,16 @@ p1581_unmap_account(const uint64_t values[9],uint64_t total)
     while(old<total && !__atomic_compare_exchange_n(&p1581_unmap_ticks[9],&old,total,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){}
 }
 static bool
-p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
+p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats,bool *busy83)
 {
+    if(busy83)*busy83=false;
     if(stats && (!size || ((gpu|size)&4095u) || gpu>=(1ull<<GPU_VA_BITS) || size>(1ull<<GPU_VA_BITS)-gpu))return false;
+    if(busy83 && !lck_mtx_try_lock(&mali_job_lock)){*busy83=true;return false;}
     bool ok=false,on=false,off=false,asok81=true;
     bool trace81=stats && size<65536u && __atomic_fetch_add(&p1581_unmap_reserved,1u,__ATOMIC_RELAXED)<128u;
     uint64_t began81=trace81?mach_absolute_time():0,job81=0,mmu81=0,pte81=0,as81=0,start81=0;
     unsigned owner82=trace81?__atomic_load_n(&p1582_job_owner,__ATOMIC_ACQUIRE):0;
-    lck_mtx_lock(&mali_job_lock);
+    if(!busy83)lck_mtx_lock(&mali_job_lock);
     if(trace81)job81=mach_absolute_time();
     uint64_t hold82=p1582_hold_begin(P1582_UNMAP);
     lck_mtx_lock(&mali_lock);
@@ -2462,13 +2464,19 @@ out:
 bool
 hakios_mali_unmap_checked(uint64_t gpu,uint64_t size)
 {
-    return p1574_unmap_checked(gpu,size,NULL);
+    return p1574_unmap_checked(gpu,size,NULL,NULL);
 }
 bool
 hakios_mali_unmap_private_checked(uint64_t gpu,uint64_t size,uint64_t stats[2])
 {
     if(!stats)return false;
-    return p1574_unmap_checked(gpu,size,stats);
+    return p1574_unmap_checked(gpu,size,stats,NULL);
+}
+bool
+hakios_p1583_try_unmap_private(uint64_t gpu,uint64_t size,uint64_t stats[2],bool *busy)
+{
+    if(!stats || !busy)return false;
+    return p1574_unmap_checked(gpu,size,stats,busy);
 }
 
 /*
@@ -2518,6 +2526,11 @@ walk_tables(uint64_t gpu, uint64_t walk[3])
 #define MALI_HUNG       0xffu
 /* Wake timing is collected under the existing job serialization, never
  * by reading registers of a sleeping GPU. Direct callers retain old ABI. */
+static uint64_t p1583_submit_ticks[7];
+static void p1583_submit_account(uint64_t start,uint64_t wake,uint64_t setup,uint64_t waited,uint64_t end,unsigned status){
+    const uint64_t v[7]={1,status!=0,wake-start,setup-wake,waited-setup,end-waited,end-start};
+    for(unsigned i=0;i<7;i++)__atomic_fetch_add(&p1583_submit_ticks[i],v[i],__ATOMIC_RELAXED);
+}
 struct p1273_wake_info {uint64_t begin,end;uint32_t attempted,success;};
 static uint32_t
 mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,uint32_t owner,uint64_t queued)
@@ -2556,6 +2569,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
          hakios_exynos_tmu_zone_mc(2)<1000 || hakios_exynos_tmu_age_ms()>2000)){
         if(!p1277_dvs_fallback_locked()){p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);return 0xff;}
     }
+	uint64_t wake83=hold82?mach_absolute_time():0,setup83=0,wait83=0,end83=0;
 	lck_mtx_lock(&mali_lock);
 	/* No previous job remains under this serialization. A stale IRQ
      * may have masked the line while idle; clear both slots first. */
@@ -2573,7 +2587,9 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
 	 * Done, or failed: a job that faults raises its slot's failure bit at once, and is not waited on for the whole second
 	 * (it was: the wait asked for the done bit alone). One still running after the second has hung (status 0x8, ACTIVE).
 	 */
+	if(hold82)setup83=mach_absolute_time();
 	(void)wait_job(JOB_INT_RAWSTAT, (1u << slot) | (1u << (slot + 16)), 0, 1000);
+	if(hold82)wait83=mach_absolute_time();
 	raw = rd(mali, JOB_INT_RAWSTAT);
 	finished = (raw & ((1u << slot) | (1u << (slot + 16)))) == (1u << slot);
 	lck_mtx_lock(&mali_lock);
@@ -2655,7 +2671,9 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
     bool log82=adaptive_wake && finished && !status;
     unsigned ticket82=log82?p1547_present_ticket(p1539_gpu_jobs):0;
     unsigned grace82=log82?__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE):0;
+    if(hold82)end83=mach_absolute_time();
     p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
+    if(hold82)p1583_submit_account(hold82,wake83,setup83,wait83,end83,status);
     if(log82)
         say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",ticket82,(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,grace82);
 	return status;
@@ -4598,6 +4616,17 @@ hakios_p1567_wait(uint64_t seq, uint64_t timeout_ns,unsigned *outcome)
 bool
 hakios_mali_wait(uint64_t seq,uint64_t timeout_ns){return hakios_p1567_wait(seq,timeout_ns,NULL);}
 
+/* Called with gMaliLock held. A nonempty queue guarantees the worker
+ * has a future completion/reap after this observation. It cannot reap
+ * our new deferred entry before the caller releases gMaliLock. */
+bool
+hakios_p1583_reap_due(void)
+{
+    lck_mtx_lock(&mali_queue_lock);
+    bool due=mali_queue_count!=0;
+    lck_mtx_unlock(&mali_queue_lock);
+    return due;
+}
 bool
 hakios_mali_reclaim_safe(uint64_t seq)
 {

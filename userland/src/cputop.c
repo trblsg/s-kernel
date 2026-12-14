@@ -262,6 +262,9 @@ main(int argc, char **argv)
     const char *context82[6]={"runningboardd","dasd","SpringBoard","UserEventAgent","contextstored","backboardd"};
     struct {int pid;uint64_t ticks;} prior82[6]={{0}},current82[6]={{0}};
     uint64_t context_span82=0;
+    // Four earlier top-list windows, only emitted on existing main entry.
+    struct {uint64_t at,span;int pid[6];uint64_t ticks[6];} history83[4]={{0}};
+    unsigned history_next83=0,history_count83=0;
     unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};uint64_t p1575_last_second=UINT64_MAX;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
@@ -428,6 +431,13 @@ main(int argc, char **argv)
                                 for(unsigned c82=0;c82<6;c82++)
                                     printf(" %s=%d/%llu/%d/%llu",context82[c82],prior82[c82].pid,(unsigned long long)prior82[c82].ticks,current82[c82].pid,(unsigned long long)current82[c82].ticks);
                                 printf("\n");
+                                for(unsigned h83=0;h83<history_count83;h83++){
+                                    unsigned k83=(history_next83+4-history_count83+h83)%4;
+                                    printf("p1583-context-history: at=%llu event_at=%llu span=%llu scope=prior_top_list_not_ipc",(unsigned long long)history83[k83].at,(unsigned long long)at,(unsigned long long)history83[k83].span);
+                                    for(unsigned c83=0;c83<6;c83++)
+                                        printf(" %s=%d/%llu",context82[c83],history83[k83].pid[c83],(unsigned long long)history83[k83].ticks[c83]);
+                                    printf("\n");
+                                }
                             }
                             printf("p1577-reactivation: at=%llu prior_at=%llu mask=%02x entered=%02x left=%u hottest=%d scope=top_share_crossing_not_callback\n",
                               (unsigned long long)at,(unsigned long long)before,p1577_top,entered77,p1577_event_budget[slot74],mc);
@@ -462,6 +472,15 @@ main(int argc, char **argv)
             }
             p1577_prev_top=p1577_top;
             memcpy(prior82,current82,sizeof(prior82));context_span82=at-before;
+            if(p1571_cpu_on && span>0){
+                history83[history_next83].at=at;history83[history_next83].span=at-before;
+                for(unsigned c83=0;c83<6;c83++){
+                    history83[history_next83].pid[c83]=current82[c83].pid;
+                    history83[history_next83].ticks[c83]=current82[c83].ticks;
+                }
+                history_next83=(history_next83+1)%4;
+                if(history_count83<4)history_count83++;
+            }
             if(p1566_cpu_on && (p1566_poster || p1566_running) && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
                 bool late=(p1560_fast_left && boot_s>=330 && boot_s<345) || (p1571_watch && p1562_poster_percent>=18.0);

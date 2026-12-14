@@ -12,7 +12,7 @@ const hot=cut(cpp,'static uint64_t p1575_hot[','static bool p11_dispose(');
 assert(!cpp.includes('hakios_p1568_requested('));
 assert(c.indexOf('HakiosMaliStart();')>=0 && c.includes('hakios_mali_init(void)'));
 assert(init.includes('hakios_p1568_requested()!=0') && init.includes('__ATOMIC_RELEASE'));
-assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);')&&cpp.includes('bool disposed75=safe75 && p11_dispose(b);'));
+assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);')&&cpp.includes('bool disposed75=safe75 && p11_dispose(b,try83?&busy83:nullptr);'));
 const cpu=read('userland/src/cputop.c');
 const budget=cut(cpu,'                        bool regular75=','                            printf("p1575-burst:');
 const native=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),icd=read('tools/metal/bridge/icd.rs');

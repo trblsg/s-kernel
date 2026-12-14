@@ -234,6 +234,31 @@ static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 extern uint64_t hakios_p1576_map_evidence(unsigned i);
+extern uint64_t hakios_p1583_iomd_read(unsigned i);
+extern uint64_t HakiosMaliP1583Reclaim(unsigned i);
+static int p1583_iomd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[10];for(unsigned i=0;i<10;i++)v[i]=hakios_p1583_iomd_read(i);
+    char out[512];snprintf(out,sizeof(out),"version=1 init_count=%llu init_fail=%llu entries_ticks=%llu reference_ticks=%llu prepare_ticks=%llu init_total_ticks=%llu prep_count=%llu prep_fail=%llu wire_ticks=%llu prep_total_ticks=%llu scope=first32_each_generic_32m_persistent_auto",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7],(unsigned long long)v[8],(unsigned long long)v[9]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1583_iomd,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1583_iomd,"A","P1583 bounded descriptor and wire phases");
+static int p1583_reclaim(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 attempts=%llu busy_deferred=%llu not_busy=%llu busy_reaped=%llu scope=small_private_retired_queue_due",
+      (unsigned long long)HakiosMaliP1583Reclaim(0),(unsigned long long)HakiosMaliP1583Reclaim(1),(unsigned long long)HakiosMaliP1583Reclaim(2),(unsigned long long)HakiosMaliP1583Reclaim(3));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1583_reclaim,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1583_reclaim,"A","P1583 try-lock deferred retirement");
+static int p1583_submit(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[7];for(unsigned i=0;i<7;i++)v[i]=__atomic_load_n(&p1583_submit_ticks[i],__ATOMIC_RELAXED);
+    char out[320];snprintf(out,sizeof(out),"version=1 count=%llu fail=%llu wake_ticks=%llu setup_ticks=%llu wait_ticks=%llu finish_ticks=%llu total_ticks=%llu scope=normal_return_observed_job_hold",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1583_submit,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1583_submit,"A","P1583 serialized submit timings");
 extern uint64_t hakios_p1582_iobmd_read(unsigned i);
 static int p1582_iobmd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;

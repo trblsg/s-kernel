@@ -85,6 +85,8 @@ void hakios_p1569_bo_missing(void);
 bool hakios_mali_reclaim_safe(uint64_t seq);
 bool hakios_mali_unmap_checked(uint64_t gpu,uint64_t size);
 bool hakios_mali_unmap_private_checked(uint64_t gpu,uint64_t size,uint64_t stats[2]);
+bool hakios_p1583_try_unmap_private(uint64_t gpu,uint64_t size,uint64_t stats[2],bool *busy);
+bool hakios_p1583_reap_due(void);
 void HakiosMaliReap(void);
 void HakiosMaliP12711Stats(char *out, size_t size);
 void HakiosMaliP12712Backing(unsigned page,char *out,size_t size);
@@ -259,7 +261,7 @@ struct mali_buffer {
 	uint64_t last_seq;                      /* the last job given it (kPanfrostSubmit's bo_handles) */
     uint64_t generation;
 	bool user;                              /* pages of the client's, wired while the buffer is there (userBuffer) */
-    bool closing,p1568_private_wc;
+    bool closing,p1568_private_wc,p1583_deferred;
     struct mali_buffer *deferred_next;
     OSObject *deferred_owner;
 };
@@ -381,11 +383,16 @@ static bool p1575_gate(unsigned slot){
     }
     return enabled;
 }
-static bool p11_dispose(struct mali_buffer *b){
+static uint64_t p1583_reclaim[4];
+extern "C" uint64_t HakiosMaliP1583Reclaim(unsigned i){return i<4?__atomic_load_n(&p1583_reclaim[i],__ATOMIC_RELAXED):0;}
+static bool p11_dispose(struct mali_buffer *b,bool *busy83=nullptr){
     bool trace=p1575_gate(4);
     bool priv=trace && b->p1568_private_wc && !b->user && !b->surface;
     uint64_t start=trace?mach_absolute_time():0,stats[2]={0},unmap80=0,release80=0;
-    bool ok=priv?hakios_mali_unmap_private_checked(b->address,b->size,stats):hakios_mali_unmap_checked(b->address,b->size);
+    if(busy83)*busy83=false;
+    bool ok=priv?(busy83?hakios_p1583_try_unmap_private(b->address,b->size,stats,busy83):
+        hakios_mali_unmap_private_checked(b->address,b->size,stats)):hakios_mali_unmap_checked(b->address,b->size);
+    if(busy83 && *busy83)return false; // no PTE or backing touched; not an unmap failure
     if(trace){
         unmap80=p1574_us(start);p1574_add(0,1);p1574_add(1,!ok);p1574_add(2,unmap80);
         if(priv){p1574_add(3,ok);p1574_add(4,stats[0]);p1574_add(5,stats[1]);}
@@ -412,11 +419,13 @@ void HakiosMaliReap(void){
         struct mali_buffer *next=b->deferred_next;
         OSObject *owner=b->deferred_owner;
         uint64_t size=b->size;
+        bool deferred83=b->p1583_deferred;
         if(!p11_dispose(b))break;
         *link=next;
         __atomic_sub_fetch(&p11_deferred_bytes,size,__ATOMIC_RELAXED);
         __atomic_sub_fetch(&p11_pending,1u,__ATOMIC_RELEASE);
         __atomic_add_fetch(&p11_reclaimed,1u,__ATOMIC_RELAXED);
+        if(deferred83)__atomic_fetch_add(&p1583_reclaim[3],1,__ATOMIC_RELAXED);
         IOLockUnlock(gMaliLock);
         owner->release(); /* may destroy the user-client, never under its lock */
         IOLockLock(gMaliLock);
@@ -586,7 +595,7 @@ class HakiosMaliUserClient : public IOUserClient
     bool                    fClosing;
 
 	struct mali_buffer * buffer(uint32_t handle);
-	void freeBuffer(struct mali_buffer * b);
+	bool freeBuffer(struct mali_buffer * b,bool allow83=false);
 	IOReturn createBO(struct drm_panfrost_create_bo * request);
 	struct mali_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t * handle,
 	    uint32_t flags, bool privateBatch=false, uint64_t *stats=NULL);
@@ -642,28 +651,39 @@ HakiosMaliUserClient::buffer(uint32_t handle)
 }
 
 /* With the lock held. */
-void
-HakiosMaliUserClient::freeBuffer(struct mali_buffer * b)
+bool
+HakiosMaliUserClient::freeBuffer(struct mali_buffer * b,bool allow83)
 {
-    if(b->deferred_owner)return;
+    if(b->deferred_owner)return false;
     b->closing=true;
     bool trace75=hakios_p1575_mali_profile()!=0;
     uint64_t start75=trace75?mach_absolute_time():0;
     bool safe75=hakios_mali_reclaim_safe(b->last_seq);
     if(trace75){p1575_add(6,1);p1575_add(7,p1574_us(start75));start75=mach_absolute_time();}
-    bool disposed75=safe75 && p11_dispose(b);
+    bool busy83=false;
+    // Only normal close of an already retired small private BO, bounded
+    // below existing zombie pressure limits. The worker has a future reap.
+    bool try83=allow83 && trace75 && safe75 && b->p1568_private_wc && !b->user && !b->surface &&
+        b->size<65536u && __atomic_load_n(&p11_pending,__ATOMIC_RELAXED)<32u &&
+        __atomic_load_n(&p11_deferred_bytes,__ATOMIC_RELAXED)<(2ull<<20)-b->size &&
+        hakios_p1583_reap_due();
+    if(try83)__atomic_fetch_add(&p1583_reclaim[0],1,__ATOMIC_RELAXED);
+    bool disposed75=safe75 && p11_dispose(b,try83?&busy83:nullptr);
+    if(try83)__atomic_fetch_add(&p1583_reclaim[busy83?1:2],1,__ATOMIC_RELAXED);
     if(trace75 && safe75){p1575_add(8,1);p1575_add(9,p1574_us(start75));}
-    if(disposed75)return;
+    if(disposed75)return false;
     if(trace75)p1575_add(10,1);
     /* Keep the slot reserved and retain the owner even across clientClose.
      * No wait while holding the global lock, no unsafe timeout unmap. */
     retain();
     b->deferred_owner=this;
+    b->p1583_deferred=busy83;
     b->deferred_next=p11_deferred;p11_deferred=b;
     __atomic_add_fetch(&p11_deferred_bytes,b->size,__ATOMIC_RELAXED);
     uint32_t n=__atomic_add_fetch(&p11_pending,1u,__ATOMIC_RELEASE);
     if(n>__atomic_load_n(&p11_highwater,__ATOMIC_RELAXED))
         __atomic_store_n(&p11_highwater,n,__ATOMIC_RELAXED);
+    return busy83;
 }
 
 /*
@@ -1265,10 +1285,11 @@ HakiosMaliUserClient::closeBuffer(uint32_t handle)
     if(trace73){p1573_add(&p1573_close[3],p1573_elapsed(stage73));stage73=mach_absolute_time();}
     IOLockLock(gMaliLock);
     if(trace73){p1573_add(&p1573_close[4],p1573_elapsed(stage73));stage73=mach_absolute_time();}
-    if(b->memory && b->generation==gen && b->closing)freeBuffer(b);
+    bool deferred83=false;
+    if(b->memory && b->generation==gen && b->closing)deferred83=freeBuffer(b,true);
     IOLockUnlock(gMaliLock);
     if(trace73){p1573_add(&p1573_close[5],p1573_elapsed(stage73));stage73=mach_absolute_time();}
-    HakiosMaliReap();
+    if(!deferred83)HakiosMaliReap(); // otherwise the queued worker reaps after retirement
     if(trace73){p1573_add(&p1573_close[6],p1573_elapsed(stage73));p1575_add(13,1);p1575_add(14,p1574_us(entire75));}
     return kIOReturnSuccess;
 }
