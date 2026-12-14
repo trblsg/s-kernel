@@ -1,0 +1,217 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/prime.rs b/crates/metal2vulkan-runtime/src/device/prime.rs
+--- a/crates/metal2vulkan-runtime/src/device/prime.rs
++++ b/crates/metal2vulkan-runtime/src/device/prime.rs
+@@ -267,16 +267,22 @@
+     // uses the objects held.
+     let phase78 = super::create::P1577Scope::new(54);
+     unsafe {
+-        let _ = device.device_wait_idle();
++        let phase79 = super::create::P1577Scope::new(72);
++        let idle79 = device.device_wait_idle();
++        if idle79.is_ok() { phase79.finish(); } else { drop(phase79); }
+         primer.made(Call::DeviceWaitIdle);
+         if primed.is_ok() && primer.pipeline_cache != vk::PipelineCache::null() {
++            let phase79 = super::create::P1577Scope::new(73);
+             primer.disk.keep(device, loader_word, primer.pipeline_cache);
+             primer.made(Call::GetPipelineCacheData);
++            phase79.finish();
+         }
++        let phase79 = super::create::P1577Scope::new(74);
+         while let Some(release) = primer.held.pop() {
+             let call = release(device);
+             primer.made(call);
+         }
++        phase79.finish();
+     }
+     phase78.finish();
+     if primed.is_ok() && cfg!(debug_assertions) {
+@@ -652,6 +658,7 @@
+         let device = self.device;
+         // SAFETY: the caller's, for every call below; each object is this priming's.
+         unsafe {
++            let phase79 = super::create::P1577Scope::new(60);
+             let sampler = device
+                 .create_sampler(&vk::SamplerCreateInfo::default(), None)
+                 .map_err(vulkan)?;
+@@ -664,6 +671,8 @@
+             let queries = device.create_query_pool(&info, None).map_err(vulkan)?;
+             self.hold(queries);
+ 
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(61);
+             // A storage buffer, and a texel buffer of `R32_UINT`, whose uniform texel buffer use
+             // every device has, in host-visible memory, which every buffer may take, mapped; the
+             // indirect dispatch's and draw's arguments too.
+@@ -716,6 +725,8 @@
+             self.made(Call::CreateBufferView);
+             self.hold(view);
+ 
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(62);
+             // A color attachment of `R8G8B8A8_UNORM`, which every device can sample, draw to and
+             // copy, two texels wide for a copy between its texels.
+             let format = vk::Format::R8G8B8A8_UNORM;
+@@ -797,6 +808,8 @@
+             };
+             self.hold(depth);
+             device.bind_image_memory(depth, memory, 0).map_err(vulkan)?;
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(63);
+             let attachments = [vk::AttachmentDescription::default()
+                 .format(format)
+                 .samples(vk::SampleCountFlags::TYPE_1)
+@@ -828,6 +841,8 @@
+             let framebuffer = device.create_framebuffer(&info, None).map_err(vulkan)?;
+             self.hold(framebuffer);
+ 
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(64);
+             // A compute pipeline with one storage buffer binding and a push constant range,
+             // made with a pipeline cache.
+             let bindings = [vk::DescriptorSetLayoutBinding::default()
+@@ -885,10 +900,14 @@
+             let module = device.create_shader_module(&info, None).map_err(vulkan)?;
+             self.made(Call::CreateShaderModule);
+             self.hold(module);
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(65);
+             let cache = self.disk.open(device, self.loader_word).map_err(vulkan)?;
+             self.pipeline_cache = cache;
+             self.made(Call::CreatePipelineCache);
+             self.hold(cache);
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(66);
+             let stage = vk::PipelineShaderStageCreateInfo::default()
+                 .stage(vk::ShaderStageFlags::COMPUTE)
+                 .module(module)
+@@ -901,9 +920,13 @@
+                 .map_err(|(_, error)| vulkan(error))?[0];
+             self.made(Call::CreateComputePipelines);
+             self.hold(pipeline);
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(67);
+             device.get_pipeline_cache_data(cache).map_err(vulkan)?;
+             self.made(Call::GetPipelineCacheData);
+ 
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(68);
+             // A host step's recording, in a command buffer never submitted, which its pool
+             // releases.
+             let info = vk::CommandPoolCreateInfo::default()
+@@ -1022,6 +1045,8 @@
+             self.made(Call::CmdClearDepthStencilImage);
+             // The image's read before the pass's layout transition of it.
+             Barrier::everything().record(device, recorded);
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(69);
+             self.render_step(RenderStep {
+                 recorded,
+                 commands,
+@@ -1033,6 +1058,7 @@
+                 queries,
+             })?;
+             device.end_command_buffer(recorded).map_err(vulkan)?;
++            phase79.finish();
+         }
+         Ok(())
+     }
+@@ -1060,6 +1086,7 @@
+         } = step;
+         // SAFETY: the caller's, for every call below.
+         unsafe {
++            let phase79 = super::create::P1577Scope::new(70);
+             let info = vk::ShaderModuleCreateInfo::default().code(&VERTEX_SHADER);
+             let module = device.create_shader_module(&info, None).map_err(vulkan)?;
+             self.hold(module);
+@@ -1090,6 +1117,8 @@
+             self.made(Call::CreateGraphicsPipelines);
+             self.hold(pipeline);
+ 
++            phase79.finish();
++            let phase79 = super::create::P1577Scope::new(71);
+             let allocate = vk::CommandBufferAllocateInfo::default()
+                 .command_pool(commands)
+                 .level(vk::CommandBufferLevel::SECONDARY)
+@@ -1177,6 +1206,7 @@
+             self.made(Call::CmdExecuteCommands);
+             device.cmd_end_render_pass(recorded);
+             self.made(Call::CmdEndRenderPass);
++            phase79.finish();
+         }
+         Ok(())
+     }
+diff --git a/crates/metal2vulkan-runtime/src/shader_cache/mod.rs b/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
+--- a/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
++++ b/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
+@@ -325,6 +325,7 @@
+         raw: &ash::Device,
+         word: &crate::loader_word::LoaderWord,
+     ) -> Result<vk::PipelineCache, vk::Result> {
++        let phase79 = crate::device::create::P1577Scope::new(75);
+         let seed = match self.store.load_content(&self.name, |bytes| {
+             let data = driver::open(&self.identity, &bytes)?;
+             Some(bytes[data].to_vec())
+@@ -332,7 +333,9 @@
+             Lookup::Hit(bytes) => Some(bytes),
+             _ => None,
+         };
++        if seed.is_some() { phase79.finish(); } else { drop(phase79); }
+         if let Some(bytes) = seed {
++            let phase79 = crate::device::create::P1577Scope::new(76);
+             let info = vk::PipelineCacheCreateInfo::default().initial_data(&bytes);
+             // SAFETY: the caller owns the live device and the info's bytes outlive the call.
+             if let Ok(cache) = unsafe {
+@@ -340,15 +343,19 @@
+                 raw.create_pipeline_cache(&info, None)
+             } {
+                 self.loaded = Some(bytes);
++                phase79.finish();
+                 return Ok(cache);
+             }
+         }
+         // Invalid/absent/refused data is never treated as a successful load.
+         // SAFETY: as above; the empty create info outlives the call.
+-        unsafe {
++        let phase79 = crate::device::create::P1577Scope::new(77);
++        let result = unsafe {
+             word.restore();
+             raw.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+-        }
++        };
++        if result.is_ok() { phase79.finish(); }
++        result
+     }
+ 
+     /// Called after all priming (including graphics/generated helpers) succeeds,
+@@ -360,25 +367,30 @@
+         cache: vk::PipelineCache,
+     ) {
+         // SAFETY: priming owns the live device/cache and every making has returned.
++        let phase79 = crate::device::create::P1577Scope::new(78);
+         let Ok(data) = (unsafe {
+             word.restore();
+             raw.get_pipeline_cache_data(cache)
+         }) else {
+             return;
+         };
++        phase79.finish();
+         if self.loaded.as_deref() == Some(data.as_slice()) {
++            crate::device::create::P1577Scope::new(80).finish();
+             return;
+         }
+         if self.identity.check_vulkan_header(&data).is_err() {
++            drop(crate::device::create::P1577Scope::new(81));
+             return;
+         }
++        let phase79 = crate::device::create::P1577Scope::new(79);
+         if self
+             .store
+             .write_record(&self.name, &driver::seal(&self.identity, &data))
+             .is_err()
+         {
+             self.store.write_failed();
+-        }
++        } else { phase79.finish(); }
+     }
+ }
+ 

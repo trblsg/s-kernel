@@ -26,7 +26,7 @@ for(const x of ['DeviceDescription::query','timeline_conformant','metal2vulkan::
 }
 const bridge=read('tools/metal/bridge/NativeMetalObjects.rs'),native=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm');
 assert(bridge.includes('Device::system_default_with_observed(&options,detail77)')&&bridge.includes('else{Device::system_default_with(&options)}'));
-assert(native.indexOf('if(stage>=32 && stage<=54)')<native.indexOf('if(stage<7 || stage>22'));
-assert(native.includes('phase77[23]')&&native.includes('p1577-native-phase')&&native.includes('cpu_invalid=%llu'));
+assert(native.indexOf('if((stage>=32 && stage<=54) || (stage>=60 && stage<=81))')<native.indexOf('if(stage<7 || stage>22'));
+assert(native.includes('phase77[50]')&&native.includes('p1577-native-phase')&&native.includes('cpu_invalid=%llu'));
 const gl=read('userland/src/eagl.c');assert(gl.includes('p1577_hash_rows')&&gl.includes('hash77_at>=325000000ull && hash77_at<400000000ull')&&gl.includes('scope=existing_full_hash_not_new_read'));
 console.log('PASS P1577 existing OPP, reactivation sample scope, runtime phase patch, no registration delay and bounded hash timing');

@@ -230,7 +230,7 @@ callers(char *out, size_t size)
 {
 	void *frames[24];
 	int count = backtrace(frames, 24), told = 0;
-	Dl_info self, info;
+	Dl_info self{}, info{};
 
 	out[0] = '\0';
 	dladdr((const void *)&callers, &self);
@@ -802,6 +802,17 @@ initWithAcceleratorPort(id self, SEL selector, unsigned port)
 	}
 	pthread_mutex_unlock(&gLock);
 	if (made != nil) {
+        // Only the first real late PosterBoard device-init caller, outside
+        // gLock, using the existing bounded backtrace helper. Not an XPC hook.
+        const char *name79=getprogname();
+        uint64_t at79=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;
+        if(name79 && !strcmp(name79,"PosterBoard") && at79>=325000000ull && at79<400000000ull){
+            char args79[4096]={};size_t n79=sizeof(args79)-1;
+            if(sysctlbyname("kern.bootargs",args79,&n79,NULL,0)==0 && n79<sizeof(args79) && s9_has_boot_flag(args79,"c68=1")){
+                char from79[384];callers(from79,sizeof(from79));
+                say("p1579-poster-init: pid=%d at_us=%llu callers=%s scope=device_init_not_activation_callback",getpid(),(unsigned long long)at79,from79);
+            }
+        }
 		say("a device for the accelerator port %u; it is opened at the first message that needs the GPU", port);
 	}
 	return made;

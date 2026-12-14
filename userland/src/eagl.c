@@ -1458,17 +1458,24 @@ surface_changed(struct eagl *e, struct image *image)
     // Do not force a hash, alter the sampler budget or skip any bytes.
     static unsigned p1577_hash_rows;
     bool sample77=false;
+    unsigned sample79=0;
     uint64_t hash77_at=0;
     if(p1570_upload_on && p1279_gl_on && size>=1048576u &&
        __atomic_load_n(&p1577_hash_rows,__ATOMIC_RELAXED)<8u){
         hash77_at=now_us();
-        if(hash77_at>=325000000ull && hash77_at<400000000ull)
-            sample77=__atomic_fetch_add(&p1577_hash_rows,1u,__ATOMIC_RELAXED)<8u;
+        if(hash77_at>=325000000ull && hash77_at<400000000ull){
+            sample79=__atomic_fetch_add(&p1577_hash_rows,1u,__ATOMIC_RELAXED);
+            sample77=sample79<8u;
+        }
     }
 	uint64_t hash_began = p1522_timed ? now_us() : 0;
     uint32_t p10_seed_before=p1279_gl_on?IOSurfaceGetSeed(surface):0;
     size_t hash_bytes=hash4?size:size&~(size_t)7;
-    bool unrolled=false;
+    bool unrolled=false,pair79=false;
+    uint64_t hash79_cpu=UINT64_MAX,hash79_end=UINT64_MAX;
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    if(sample77){struct timespec ts79;if(!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts79))hash79_cpu=(uint64_t)ts79.tv_sec*1000000000ull+(uint64_t)ts79.tv_nsec;}
+#endif
 	if (hash4) {
 		/* Both fast and fallback reference use the same digest for the full
 		 * byte range. Switching after a CPU verification failure does not
@@ -1480,6 +1487,10 @@ surface_changed(struct eagl *e, struct image *image)
             unrolled=p1550_render_on && !p1551_render_on && size>=256;
             if(unrolled){
                 sum=s9_ioshash4_unroll(base,size);e->p1550_unrolled++;e->p1550_unrolled_bytes+=size;
+            }else if(sample77 && (sample79&1u) && size>=1048576u){
+                // c68 bounded, alternating existing hash samples; no new reads
+                // and no production-wide enable based on unmatched timings.
+                pair79=true;sum=s9_ioshash4_pair79(base,size);
             }else sum=s9_ioshash4_fast(base,size);
 			e->p0_hashes++;
 			bool verify=(p0verify_on || e->p1231_hash_mode==2) && (++e->p0_serial % 128u)==1u;
@@ -1516,9 +1527,12 @@ surface_changed(struct eagl *e, struct image *image)
 		}
 	}
 	uint64_t elapsed_hash_us = p1522_timed ? now_us()-hash_began : 0;
-    if(sample77)say("p1577-hash: at_us=%llu sid=%u bytes=%zu hash_bytes=%zu wall_us=%llu hash4=%u timed=%u dirty=%u scope=existing_full_hash_not_new_read\n",
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    if(sample77){struct timespec ts79;if(!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts79))hash79_end=(uint64_t)ts79.tv_sec*1000000000ull+(uint64_t)ts79.tv_nsec;}
+#endif
+    if(sample77)say("p1577-hash: at_us=%llu sid=%u bytes=%zu hash_bytes=%zu wall_us=%llu hash4=%u timed=%u dirty=%u sample=%u pair79=%u thread_cpu_ns=%llu scope=existing_full_hash_not_new_read\n",
         (unsigned long long)hash77_at,IOSurfaceGetID(surface),size,hash_bytes,
-        (unsigned long long)(now_us()-hash77_at),(unsigned)hash4,(unsigned)p1522_timed,(unsigned)(sum!=image->sum || p0_force_dirty));
+        (unsigned long long)(now_us()-hash77_at),(unsigned)hash4,(unsigned)p1522_timed,(unsigned)(sum!=image->sum || p0_force_dirty),sample79,(unsigned)pair79,(unsigned long long)(hash79_cpu==UINT64_MAX || hash79_end==UINT64_MAX || hash79_end<hash79_cpu?UINT64_MAX:hash79_end-hash79_cpu));
     if(unrolled && p1522_timed){e->p1550_timed_bytes+=hash_bytes;e->p1550_timed_us+=elapsed_hash_us;}
     if(p12_candidate){
         bool same=sum==image->sum && !p0_force_dirty && !image->p12710_baseline_stale &&

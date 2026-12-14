@@ -613,6 +613,21 @@ static void p1553_irq_observe(void){(void)p1553_irq_drain(false,NULL);}
 static unsigned p1565_cc_classes[5],p1565_cc_cdp_no_conn,p1565_cc_coherent_sink,p1570_cc_clean_sink;
 static uint64_t p1565_cc_first,p1565_cc_last,p1565_boot_switch;
 // Independent raw observations only, not an attach generation or lease.
+/* Persist the two already-read early handoff snapshots across late serial
+ * connection. Packed 8 bytes; validity is published separately (release).
+ * No new register read or opcode, no admission use. */
+static uint64_t p1579_handoff_word[2],p1579_handoff_at[2];
+static unsigned p1579_handoff_valid[2];
+static void p1579_handoff_save(unsigned phase,bool sv,bool cv,bool c12v,const uint8_t st[3],const uint8_t cc[4],uint8_t c12){
+    if(phase>=2)return;
+    uint64_t word=0;
+    for(unsigned i=0;i<3;i++)word|=(uint64_t)st[i]<<(i*8);
+    for(unsigned i=0;i<4;i++)word|=(uint64_t)cc[i]<<((i+3)*8);
+    word|=(uint64_t)c12<<56;
+    __atomic_store_n(&p1579_handoff_word[phase],word,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1579_handoff_at[phase],mach_absolute_time(),__ATOMIC_RELAXED);
+    __atomic_store_n(&p1579_handoff_valid[phase],8u|(sv?1u:0u)|(cv?2u:0u)|(c12v?4u:0u),__ATOMIC_RELEASE);
+}
 static uint64_t p1578_cc_counts[7],p1578_cc_first,p1578_cc_last;
 static unsigned p1578_cc_last_tuple,p1578_cc_seen;
 static void p1578_cc_observe(bool raw,uint8_t bc,const uint8_t cc[4],uint64_t now){
@@ -947,6 +962,15 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
+static int p1579_handoff(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned v0=__atomic_load_n(&p1579_handoff_valid[0],__ATOMIC_ACQUIRE),v1=__atomic_load_n(&p1579_handoff_valid[1],__ATOMIC_ACQUIRE);
+    uint64_t w0=v0?__atomic_load_n(&p1579_handoff_word[0],__ATOMIC_RELAXED):0,w1=v1?__atomic_load_n(&p1579_handoff_word[1],__ATOMIC_RELAXED):0;
+    uint64_t t0=v0?__atomic_load_n(&p1579_handoff_at[0],__ATOMIC_RELAXED):0,t1=v1?__atomic_load_n(&p1579_handoff_at[1],__ATOMIC_RELAXED):0;
+    char out[256];snprintf(out,sizeof(out),"version=1 before_valid=%u before_at=%llu before_word=%016llx after_valid=%u after_at=%llu after_word=%016llx scope=existing_raw_not_bootloader_or_attach",v0,(unsigned long long)t0,(unsigned long long)w0,v1,(unsigned long long)t1,(unsigned long long)w1);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1579_handoff,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1579_handoff,"A","Persistent early existing switch raw snapshots");
 static int p1578_cc_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     uint64_t c[7];for(unsigned i=0;i<7;i++)c[i]=__atomic_load_n(&p1578_cc_counts[i],__ATOMIC_RELAXED);
@@ -1767,6 +1791,7 @@ battery_thread(void *arg, __unused wait_result_t result)
             (unsigned long long)mach_absolute_time(),cv,pv,cc[0],cc[1],cc[2],cc[3],c00,c02,c09);
         uint8_t st[3]={0},c12=0;
         bool sv=locked_read(MUIC,0x06,st,sizeof(st))==0,c12v=read8(CHARGER,0xc3,&c12)==0;
+        p1579_handoff_save(0,sv,cv,c12v,st,cc,c12);
         say("p1569-switch-status: phase=before at=%llu status_valid=%u cc_valid=%u c12_valid=%u st1=%02x sysmsg=%02x bc=%02x cc=%02x/%02x pd=%02x/%02x c12=%02x scope=raw_not_permission\n",
             (unsigned long long)mach_absolute_time(),sv,cv,c12v,st[0],st[1],st[2],cc[0],cc[1],cc[2],cc[3],c12);
     }
@@ -1795,6 +1820,7 @@ battery_thread(void *arg, __unused wait_result_t result)
                 uint8_t st[3]={0},cc[4]={0},c12=0;
                 bool sv=locked_read(MUIC,0x06,st,sizeof(st))==0,cv=locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
                 bool c12v=read8(CHARGER,0xc3,&c12)==0;
+                p1579_handoff_save(1,sv,cv,c12v,st,cc,c12);
                 say("p1569-switch-status: phase=after_submit at=%llu status_valid=%u cc_valid=%u c12_valid=%u st1=%02x sysmsg=%02x bc=%02x cc=%02x/%02x pd=%02x/%02x c12=%02x scope=raw_not_permission\n",
                     (unsigned long long)mach_absolute_time(),sv,cv,c12v,st[0],st[1],st[2],cc[0],cc[1],cc[2],cc[3],c12);
             }

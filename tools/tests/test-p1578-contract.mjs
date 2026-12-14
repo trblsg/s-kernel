@@ -12,7 +12,7 @@ assert(bridge.includes('new_command_queue_observed78(observer).map_err(e("queue"
 assert(bridge.includes('new_command_queue().map_err(e("queue"))?'));
 assert(native.includes('trace76?nmb_queue_new_observed78(gDevice,p1578QueueObserver):nmb_queue_new(gDevice)'));
 assert(native.includes('unsigned trace76=p1575Collections()?++p1576QueueIds:0;if(trace76>16)trace76=0;'));
-assert(native.includes('phase77[23]')&&native.includes('stage>=32 && stage<=54')&&native.includes('p1578-native-phase'));
+assert(native.includes('phase77[50]')&&native.includes('(stage>=32 && stage<=54) || (stage>=60 && stage<=81)')&&native.includes('p1578-native-phase'));
 assert(native.includes('p1578WarmRows.fetch_add(1,std::memory_order_relaxed)>=64'));
 const cc=read('drivers/power/max77705/hakios.max77705.c');
 const i=cc.indexOf('static uint64_t p1578_cc_counts'),j=cc.indexOf('static void p1552_cc_observe(',i);

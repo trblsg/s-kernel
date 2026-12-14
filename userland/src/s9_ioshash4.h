@@ -109,4 +109,32 @@ static inline uint64_t s9_ioshash4_unroll(const void *data,size_t size){
     }
     return s9_ioshash4_finish(lane,size);
 }
+/* P1579 experiment: 64-byte loop, four explicit accumulators, same
+ * byte span, same word order and exact same final digest. Unlike P1550
+ * the candidate uses only two 32-byte blocks per loop. The caller
+ * limits selection to alternating observed large hashes. */
+static inline uint64_t s9_ioshash4_pair79(const void *data,size_t size){
+    const uint8_t *base=(const uint8_t *)data;
+    uint64_t lane[4];size_t at=0;unsigned index=0;
+    s9_ioshash4_init(lane,size);
+    uint64_t a=lane[0],b=lane[1],c=lane[2],d=lane[3];
+#define S9_HASH79_BLOCK(off) do { \
+    uint64_t w0,w1,w2,w3; \
+    memcpy(&w0,base+at+(off),8);memcpy(&w1,base+at+(off)+8,8); \
+    memcpy(&w2,base+at+(off)+16,8);memcpy(&w3,base+at+(off)+24,8); \
+    a=s9_ioshash4_step(a,w0,8);b=s9_ioshash4_step(b,w1,8); \
+    c=s9_ioshash4_step(c,w2,8);d=s9_ioshash4_step(d,w3,8); \
+} while(0)
+    for(;size-at>=64;at+=64){S9_HASH79_BLOCK(0);S9_HASH79_BLOCK(32);}
+    for(;size-at>=32;at+=32){S9_HASH79_BLOCK(0);}
+#undef S9_HASH79_BLOCK
+    lane[0]=a;lane[1]=b;lane[2]=c;lane[3]=d;
+    for(;at<size;index++){
+        size_t take=size-at<8?size-at:8;
+        uint64_t word=0;memcpy(&word,base+at,take);
+        lane[index&3]=s9_ioshash4_step(lane[index&3],word,(unsigned)take);
+        at+=take;
+    }
+    return s9_ioshash4_finish(lane,size);
+}
 #endif
