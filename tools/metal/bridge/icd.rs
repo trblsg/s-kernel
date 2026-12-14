@@ -46,14 +46,27 @@ const RTLD_NOW: c_int = 0x2;
 const RTLD_LAZY: c_int = 0x1;
 const RTLD_LOCAL: c_int = 0x4;
 pub type Observer = Option<extern "C" fn(u32,u32,u32)>;
+// Optional exact ABI exported only by our paired Mesa25 PanVK driver.
+// Pointer belongs to the selected, process-lifetime ICD.
+type MetaObserver80 = unsafe extern "C" fn(Observer)->Observer;
+static META_OBSERVER80: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 thread_local! {
     static OBSERVER: std::cell::Cell<Observer> = const { std::cell::Cell::new(None) };
     static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 pub fn with_observer<T>(observer: Observer, f: impl FnOnce()->T)->T {
-    struct Reset(Observer,u32);
-    impl Drop for Reset {fn drop(&mut self){OBSERVER.with(|v|v.set(self.0));SEEN.with(|v|v.set(self.1));}}
-    let _reset=Reset(OBSERVER.with(|v|v.replace(observer)),SEEN.with(|v|v.replace(0)));
+    struct Reset(Observer,u32,Option<(MetaObserver80,Observer)>);
+    impl Drop for Reset {fn drop(&mut self){
+        if let Some((set,prior))=self.2{unsafe{set(prior);}}
+        OBSERVER.with(|v|v.set(self.0));SEEN.with(|v|v.set(self.1));
+    }}
+    let ptr80=META_OBSERVER80.load(Ordering::Acquire);
+    let meta80=if ptr80.is_null(){None}else{
+        let set:MetaObserver80=unsafe{std::mem::transmute(ptr80)};
+        Some((set,unsafe{set(observer)}))
+    };
+    begin(observer,100);end(observer,100,meta80.is_some());
+    let _reset=Reset(OBSERVER.with(|v|v.replace(observer)),SEEN.with(|v|v.replace(0)),meta80);
     f()
 }
 fn first(stage:u32)->Observer {
@@ -265,6 +278,10 @@ pub fn select_observed(path: &CStr,observer:Observer,lazy:bool) -> Result<PathBu
             return Err(format!("{} refused the loader-ICD interface (version {INTERFACE_VERSION})", path.to_string_lossy()));
         }
         interface = version;
+    }
+    if path.to_bytes().ends_with(b"/libvulkan_panfrost_opt.dylib") || path.to_bytes().ends_with(b"/libvulkan_panfrost.dylib"){
+        let observer80=unsafe{dlsym(handle,c"hakios_p1580_meta_observer".as_ptr())};
+        META_OBSERVER80.store(observer80,Ordering::Release);
     }
     ENTRY.store(entry, Ordering::Release);
     *selected = Some(Selected { path: path.to_owned(), entry_name, interface });

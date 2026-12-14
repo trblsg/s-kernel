@@ -3231,9 +3231,9 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
  struct Query76 {uint64_t began,wall,count,failed;};
  static thread_local Query76 query76[4];
  struct Phase77 {uint64_t at,cpu,wall,cpu_ns,count,fail,invalid;};
- static thread_local Phase77 phase77[50];
+ static thread_local Phase77 phase77[77];
  static thread_local uint64_t stage8wall76,stage8cpu76;
- if((stage>=32 && stage<=54) || (stage>=60 && stage<=81)){
+ if((stage>=32 && stage<=54) || (stage>=60 && stage<=108)){
   if(!stage8wall76)return;
   auto &p=phase77[stage-32];
   if(begin){p.at=nowUs();p.cpu=p1274_thread_ns();}
@@ -3264,9 +3264,9 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
     (unsigned long long)query76[2].count,(unsigned long long)query76[2].wall,(unsigned long long)query76[2].failed,
     (unsigned long long)query76[3].count,(unsigned long long)query76[3].wall,(unsigned long long)query76[3].failed);
    stage8wall76=0;p1575NativeRow(line);
-   for(unsigned i=0;i<50;i++)if(phase77[i].count){
+   for(unsigned i=0;i<77;i++)if(phase77[i].count){
     const auto &p=phase77[i];
-    char detail[240];snprintf(detail,sizeof(detail),"%s: pid=%d stage=%u count=%llu wall_us=%llu thread_cpu_ns=%llu fail=%llu cpu_invalid=%llu scope=actual_runtime_section",i<10?"p1577-native-phase":(i<23?"p1578-native-phase":"p1579-native-phase"),getpid(),i+32,(unsigned long long)p.count,(unsigned long long)p.wall,(unsigned long long)p.cpu_ns,(unsigned long long)p.fail,(unsigned long long)p.invalid);
+    char detail[240];snprintf(detail,sizeof(detail),"%s: pid=%d stage=%u count=%llu wall_us=%llu thread_cpu_ns=%llu fail=%llu cpu_invalid=%llu scope=actual_runtime_section",i<10?"p1577-native-phase":(i<23?"p1578-native-phase":(i<50?"p1579-native-phase":"p1580-native-phase")),getpid(),i+32,(unsigned long long)p.count,(unsigned long long)p.wall,(unsigned long long)p.cpu_ns,(unsigned long long)p.fail,(unsigned long long)p.invalid);
     p1575NativeRow(detail);
    }
   }

@@ -108,6 +108,9 @@ llvm-strip -x -o $OUT/libvulkan_panfrost.dylib $BUILD/src/panfrost/vulkan/libvul
 install_name_tool -id /redwood/lib/libvulkan_panfrost.dylib $OUT/libvulkan_panfrost.dylib 2>/dev/null
 [ "$TARGET" = mac ] && install_name_tool -id @rpath/libvulkan_panfrost.dylib $OUT/libvulkan_panfrost.dylib 2>/dev/null
 nm -gU $OUT/libvulkan_panfrost.dylib | awk '{ print substr($3, 2) }' | sort > $OUT/exported.txt
+if [ "$TARGET" = ios ]; then
+    grep -qx hakios_p1580_meta_observer "$OUT/exported.txt" || { echo 'P1580 stock meta observer export missing' >&2; exit 1; }
+fi
 # Left to dyld (panvk-darwin.patch: -undefined dynamic_lookup): only the entrypoint tables' weak
 # references may be, which dyld makes NULL when nothing defines them. Anything else so left is a
 # function the library needs and nothing gives -- most likely one hakios.drm.c lacks -- and would
@@ -137,6 +140,8 @@ if [ "$TARGET" = ios ] && [ "${P12751_DUAL:-0}" = 1 ]; then
     ninja -j "${JOBS:-4}" -C "$OPTBUILD" src/panfrost/vulkan/libvulkan_panfrost.dylib > ninja-p12751.log
     llvm-strip -x -o "$OUT/libvulkan_panfrost_opt.dylib" "$OPTBUILD/src/panfrost/vulkan/libvulkan_panfrost.dylib"
     install_name_tool -id /redwood/lib/libvulkan_panfrost_opt.dylib "$OUT/libvulkan_panfrost_opt.dylib"
+    nm -gU "$OUT/libvulkan_panfrost_opt.dylib" | awk '{ print substr($3, 2) }' > "$OUT/p1580-opt-exports.txt"
+    grep -qx hakios_p1580_meta_observer "$OUT/p1580-opt-exports.txt" || { echo 'P1580 optimized meta observer export missing' >&2; exit 1; }
     node "$ROOT/tools/p12751-panvk-null.js" verify "$OUT/libvulkan_panfrost.dylib" "$OUT/libvulkan_panfrost_opt.dylib" "$BUILD" "$OPTBUILD" "$OUT/p12751-null-plan.json" "$OUT/p12751-verify.json"
     # Independent decoded bind check: no flat lookup anywhere, not just nlist.
     llvm-objdump --macho --bind --lazy-bind --weak-bind "$OUT/libvulkan_panfrost_opt.dylib" > "$OUT/p12751-opt-bind.txt"

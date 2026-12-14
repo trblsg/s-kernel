@@ -113,7 +113,7 @@ static inline uint64_t s9_ioshash4_unroll(const void *data,size_t size){
  * byte span, same word order and exact same final digest. Unlike P1550
  * the candidate uses only two 32-byte blocks per loop. The caller
  * limits selection to alternating observed large hashes. */
-static inline uint64_t s9_ioshash4_pair79(const void *data,size_t size){
+static inline __attribute__((unused)) uint64_t s9_ioshash4_pair79(const void *data,size_t size){
     const uint8_t *base=(const uint8_t *)data;
     uint64_t lane[4];size_t at=0;unsigned index=0;
     s9_ioshash4_init(lane,size);

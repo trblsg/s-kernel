@@ -1,0 +1,103 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/prime.rs b/crates/metal2vulkan-runtime/src/device/prime.rs
+--- a/crates/metal2vulkan-runtime/src/device/prime.rs
++++ b/crates/metal2vulkan-runtime/src/device/prime.rs
+@@ -927,6 +927,7 @@
+ 
+             phase79.finish();
+             let phase79 = super::create::P1577Scope::new(68);
++            let phase80 = super::create::P1577Scope::new(82);
+             // A host step's recording, in a command buffer never submitted, which its pool
+             // releases.
+             let info = vk::CommandPoolCreateInfo::default()
+@@ -944,6 +945,8 @@
+             device
+                 .begin_command_buffer(recorded, &begin)
+                 .map_err(vulkan)?;
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(83);
+             device.cmd_bind_pipeline(recorded, vk::PipelineBindPoint::COMPUTE, pipeline);
+             self.made(Call::CmdBindPipeline);
+             device.cmd_bind_descriptor_sets(
+@@ -957,11 +960,17 @@
+             self.made(Call::CmdBindDescriptorSets);
+             device.cmd_push_constants(recorded, layout, vk::ShaderStageFlags::COMPUTE, 0, &[0; 4]);
+             self.made(Call::CmdPushConstants);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(84);
+             device.cmd_dispatch(recorded, 1, 1, 1);
+             self.made(Call::CmdDispatch);
+             // An emulated mesh command's dispatch from its scan's arguments.
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(85);
+             device.cmd_dispatch_indirect(recorded, buffer, 0);
+             self.made(Call::CmdDispatchIndirect);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(86);
+             let region = [vk::BufferCopy {
+                 src_offset: 0,
+                 dst_offset: 128,
+@@ -969,6 +978,8 @@
+             }];
+             device.cmd_copy_buffer(recorded, buffer, buffer, &region);
+             self.made(Call::CmdCopyBuffer);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(87);
+             let region = [vk::BufferImageCopy::default()
+                 .image_subresource(vk::ImageSubresourceLayers {
+                     aspect_mask: vk::ImageAspectFlags::COLOR,
+@@ -991,7 +1002,11 @@
+             self.made(Call::CmdCopyBufferToImage);
+             // The image's write before its read, and the buffer's reads before its write: the
+             // validation layer checks a recording's order without its submission.
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(88);
+             Barrier::everything().record(device, recorded);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(89);
+             device.cmd_copy_image_to_buffer(
+                 recorded,
+                 image,
+@@ -1001,7 +1016,11 @@
+             );
+             self.made(Call::CmdCopyImageToBuffer);
+             // A copy of its first texel to its second, after the read.
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(90);
+             Barrier::everything().record(device, recorded);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(91);
+             let texel = vk::ImageSubresourceLayers {
+                 aspect_mask: vk::ImageAspectFlags::COLOR,
+                 mip_level: 0,
+@@ -1024,7 +1043,11 @@
+             self.made(Call::CmdCopyImage);
+             // A clear of the image after the copy, as a render host step's pass steps clear a
+             // sample plane or a stencil shadow (`render/pass_steps.rs`).
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(92);
+             Barrier::everything().record(device, recorded);
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(93);
+             let whole = vk::ImageSubresourceRange {
+                 aspect_mask: vk::ImageAspectFlags::COLOR,
+                 base_mip_level: 0,
+@@ -1036,6 +1059,8 @@
+             device.cmd_clear_color_image(recorded, image, general, &black, &[whole]);
+             self.made(Call::CmdClearColorImage);
+             // A clear of the depth image, as a batch's first work clears a neutral depth image.
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(94);
+             let depth_whole = vk::ImageSubresourceRange {
+                 aspect_mask: vk::ImageAspectFlags::DEPTH,
+                 ..whole
+@@ -1044,7 +1069,10 @@
+             device.cmd_clear_depth_stencil_image(recorded, depth, general, &zero, &[depth_whole]);
+             self.made(Call::CmdClearDepthStencilImage);
+             // The image's read before the pass's layout transition of it.
++            phase80.finish();
++            let phase80 = super::create::P1577Scope::new(95);
+             Barrier::everything().record(device, recorded);
++            phase80.finish();
+             phase79.finish();
+             let phase79 = super::create::P1577Scope::new(69);
+             self.render_step(RenderStep {

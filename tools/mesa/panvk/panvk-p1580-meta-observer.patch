@@ -1,0 +1,87 @@
+diff --git a/src/vulkan/runtime/vk_meta.c b/src/vulkan/runtime/vk_meta.c
+--- a/src/vulkan/runtime/vk_meta.c
++++ b/src/vulkan/runtime/vk_meta.c
+@@ -34,6 +34,37 @@
+ 
+ #include <string.h>
+ 
++/* HakiOS P1580: optional thread-local observer for a real selected ICD.
++ * No persistent object, pipeline cache, extra driver call, or log here. */
++#if defined(__APPLE__)
++typedef void (*p1580_meta_observer)(uint32_t, uint32_t, uint32_t);
++static _Thread_local p1580_meta_observer p1580_meta_cb;
++__attribute__((visibility("default"))) p1580_meta_observer
++hakios_p1580_meta_observer(p1580_meta_observer observer);
++__attribute__((visibility("default"))) p1580_meta_observer
++hakios_p1580_meta_observer(p1580_meta_observer observer)
++{
++   p1580_meta_observer prior = p1580_meta_cb;
++   p1580_meta_cb = observer;
++   return prior;
++}
++static inline void p1580_meta_event(uint32_t stage, uint32_t begin, uint32_t ok)
++{
++   if (p1580_meta_cb)
++      p1580_meta_cb(stage, begin, ok);
++}
++/* Used by PanVK device setup in this same linked image. */
++__attribute__((visibility("hidden"))) void
++hakios_p1580_device_phase(uint32_t stage, uint32_t begin, uint32_t ok);
++__attribute__((visibility("hidden"))) void
++hakios_p1580_device_phase(uint32_t stage, uint32_t begin, uint32_t ok)
++{
++   p1580_meta_event(stage, begin, ok);
++}
++#else
++#define p1580_meta_event(stage, begin, ok) ((void)0)
++#endif
++
+ struct cache_key {
+    VkObjectType obj_type;
+    uint32_t key_size;
+@@ -121,10 +152,14 @@
+ 
+    uint32_t hash = cache_key_hash(&key);
+ 
++   if (obj_type == VK_OBJECT_TYPE_PIPELINE)
++      p1580_meta_event(96, 1, 0);
+    simple_mtx_lock(&meta->cache_mtx);
+    struct hash_entry *entry =
+       _mesa_hash_table_search_pre_hashed(meta->cache, hash, &key);
+    simple_mtx_unlock(&meta->cache_mtx);
++   if (obj_type == VK_OBJECT_TYPE_PIPELINE)
++      p1580_meta_event(96, 0, entry != NULL);
+ 
+    if (entry == NULL)
+       return 0;
+@@ -457,6 +492,9 @@
+    }
+ 
+    VkPipeline pipeline;
++   p1580_meta_event(99, 1, 0);
++   p1580_meta_event(99, 0, meta->pipeline_cache != VK_NULL_HANDLE);
++   p1580_meta_event(97, 1, 0);
+    if (meta->use_rect_list_pipeline &&
+        info_local.pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_META_RECT_LIST_MESA) {
+       result = create_rect_list_pipeline(device, meta,
+@@ -467,6 +505,7 @@
+                                              1, &info_local,
+                                              NULL, &pipeline);
+    }
++   p1580_meta_event(97, 0, result == VK_SUCCESS);
+    if (unlikely(result != VK_SUCCESS))
+       return result;
+ 
+@@ -488,8 +527,12 @@
+    VkDevice _device = vk_device_to_handle(device);
+ 
+    VkPipeline pipeline;
++   p1580_meta_event(99, 1, 0);
++   p1580_meta_event(99, 0, meta->pipeline_cache != VK_NULL_HANDLE);
++   p1580_meta_event(98, 1, 0);
+    VkResult result = disp->CreateComputePipelines(_device, meta->pipeline_cache,
+                                                   1, info, NULL, &pipeline);
++   p1580_meta_event(98, 0, result == VK_SUCCESS);
+    if (result != VK_SUCCESS)
+       return result;
+ 

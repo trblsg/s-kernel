@@ -11,7 +11,7 @@ const span=cut(c,'static void\np1574_unmap_private_pages(', '/* PLL_G3D');
 const checked=cut(c,'static bool\np1574_unmap_checked(', '/*\n * After entries change');
 assert(cpp.includes('trace && b->p1568_private_wc && !b->user && !b->surface'));
 assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);') && cpp.includes('bool disposed75=safe75 && p11_dispose(b);'));
-const dispose=cut(cpp,'static uint64_t p1574_lifetime[','void HakiosMaliReap(void)');
+const dispose=cut(cpp,'static uint64_t p1580_close_size','void HakiosMaliReap(void)');
 fs.writeFileSync(process.argv[2],`
 #include <cassert>
 #include <cstdint>
@@ -60,7 +60,7 @@ static void reset(){
  flushes=cleared=locks=updates=freed=trips=complete_calls=releases=drops=0;
  p11_dma_uncertain=0;g3d_awake=on=update_ok=true;pt_top=top;
  g3d_lab_gpu_safe=true;p1272_live=1;
- memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));
+ memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));memset(p1580_close_size,0,sizeof(p1580_close_size));
 }
 int main(){
  reset();uint64_t stats[2]={};uint64_t addr=508ull*4096;
@@ -76,9 +76,10 @@ int main(){
  reset();on=g3d_awake=false;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&flushes==1&&!updates&&freed==1);
  reset();update_ok=false;Memory mem;mali_buffer b={addr,24ull*4096,true,false,nullptr,&mem};
  assert(!p11_dispose(&b)&&b.memory==&mem&&!releases&&!freed&&trips==1&&p11_dma_uncertain);
- assert(HakiosMaliP1574Lifetime(1)==1);
+ assert(HakiosMaliP1574Lifetime(1)==1&&HakiosMaliP1580Close(1,0)==0);
  reset();assert(p11_dispose(&b)&&!b.memory&&releases==1&&flushes==3);
  assert(HakiosMaliP1574Lifetime(3)==1&&HakiosMaliP1574Lifetime(4)==24&&HakiosMaliP1574Lifetime(5)==3);
+ assert(HakiosMaliP1580Close(1,0)==1&&HakiosMaliP1580Close(1,1)==24ull*4096&&HakiosMaliP1580Close(1,4)==24);
  reset();mali_buffer imported={addr,24ull*4096,true,true,(void*)1,&mem};
  assert(p11_dispose(&imported)&&flushes==24&&complete_calls==1&&releases==1&&drops==1);
  assert(HakiosMaliP1574Lifetime(3)==0);

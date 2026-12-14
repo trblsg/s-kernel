@@ -354,6 +354,17 @@ void HakiosMaliP12712Backing(unsigned page,char *out,size_t size){
 }
 #define P11_ZOMBIE_LIMIT 128u
 #define P11_ZOMBIE_BYTES (128ull<<20)
+// Size bins distinguish different BO populations without a new clock,
+ // allocation, log or ownership operation. Successful disposal only.
+static uint64_t p1580_close_size[3][5];
+extern "C" uint64_t HakiosMaliP1580Close(unsigned bin,unsigned slot){
+    return bin<3 && slot<5?__atomic_load_n(&p1580_close_size[bin][slot],__ATOMIC_RELAXED):0;
+}
+static void p1580_close_account(uint64_t bytes,uint64_t unmap,uint64_t release,uint64_t pages){
+    unsigned bin=bytes<65536u?0u:bytes<1048576u?1u:2u;
+    uint64_t values[5]={1,bytes,unmap,release,pages};
+    for(unsigned i=0;i<5;i++)__atomic_fetch_add(&p1580_close_size[bin][i],values[i],__ATOMIC_RELAXED);
+}
 static uint64_t p1574_lifetime[18];
 extern "C" uint64_t HakiosMaliP1574Lifetime(unsigned i){return i<18?__atomic_load_n(&p1574_lifetime[i],__ATOMIC_RELAXED):0;}
 static void p1574_add(unsigned i,uint64_t n){__atomic_fetch_add(&p1574_lifetime[i],n,__ATOMIC_RELAXED);}
@@ -373,10 +384,10 @@ static bool p1575_gate(unsigned slot){
 static bool p11_dispose(struct mali_buffer *b){
     bool trace=p1575_gate(4);
     bool priv=trace && b->p1568_private_wc && !b->user && !b->surface;
-    uint64_t start=trace?mach_absolute_time():0,stats[2]={0};
+    uint64_t start=trace?mach_absolute_time():0,stats[2]={0},unmap80=0,release80=0;
     bool ok=priv?hakios_mali_unmap_private_checked(b->address,b->size,stats):hakios_mali_unmap_checked(b->address,b->size);
     if(trace){
-        p1574_add(0,1);p1574_add(1,!ok);p1574_add(2,p1574_us(start));
+        unmap80=p1574_us(start);p1574_add(0,1);p1574_add(1,!ok);p1574_add(2,unmap80);
         if(priv){p1574_add(3,ok);p1574_add(4,stats[0]);p1574_add(5,stats[1]);}
         start=mach_absolute_time();
     }
@@ -384,9 +395,9 @@ static bool p11_dispose(struct mali_buffer *b){
     if(b->user)b->memory->complete();
     if(trace){p1574_add(6,p1574_us(start));start=mach_absolute_time();}
     b->memory->release();
-    if(trace){p1574_add(7,p1574_us(start));start=mach_absolute_time();}
+    if(trace){release80=p1574_us(start);p1574_add(7,release80);start=mach_absolute_time();}
     if(b->surface)MiniIOSurfaceDrop(b->surface);
-    if(trace){p1574_add(8,p1574_us(start));p1574_add(9,1);}
+    if(trace){p1574_add(8,p1574_us(start));p1574_add(9,1);p1580_close_account(b->size,unmap80,release80,priv?stats[0]:0);}
     bzero(b,sizeof(*b));
     return true;
 }

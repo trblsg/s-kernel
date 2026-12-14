@@ -163,6 +163,25 @@ static int p1573_close_stats(__unused struct sysctl_oid *o,__unused void *a,__un
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1573_close_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1573_close_stats,"A","P1573 cumulative Mali evidence");
+extern uint64_t HakiosMaliP1580Close(unsigned bin,unsigned slot);
+static int p1580_close_sizes(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[512];size_t used=0;
+    int n=snprintf(out,sizeof(out),"version=1 scope=count_bytes_unmap_us_release_us_private_pages");
+    if(n<0 || (size_t)n>=sizeof(out))return EINVAL;
+    used=(size_t)n;
+    const char *names[3]={"lt64k","lt1m","ge1m"};
+    for(unsigned bin=0;bin<3;bin++){
+        n=snprintf(out+used,sizeof(out)-used," %s=%llu/%llu/%llu/%llu/%llu",names[bin],
+          (unsigned long long)HakiosMaliP1580Close(bin,0),(unsigned long long)HakiosMaliP1580Close(bin,1),
+          (unsigned long long)HakiosMaliP1580Close(bin,2),(unsigned long long)HakiosMaliP1580Close(bin,3),
+          (unsigned long long)HakiosMaliP1580Close(bin,4));
+        if(n<0 || (size_t)n>=sizeof(out)-used)return EINVAL;
+        used+=(size_t)n;
+    }
+    return SYSCTL_OUT(req,out,used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1580_close_sizes,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1580_close_sizes,"A","P1580 BO disposition by size");
 extern uint64_t HakiosMaliP1574Lifetime(unsigned i);
 static int p1574_lifetime_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;

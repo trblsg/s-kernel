@@ -1487,11 +1487,7 @@ surface_changed(struct eagl *e, struct image *image)
             unrolled=p1550_render_on && !p1551_render_on && size>=256;
             if(unrolled){
                 sum=s9_ioshash4_unroll(base,size);e->p1550_unrolled++;e->p1550_unrolled_bytes+=size;
-            }else if(sample77 && (sample79&1u) && size>=1048576u){
-                // c68 bounded, alternating existing hash samples; no new reads
-                // and no production-wide enable based on unmatched timings.
-                pair79=true;sum=s9_ioshash4_pair79(base,size);
-            }else sum=s9_ioshash4_fast(base,size);
+            }else sum=s9_ioshash4_fast(base,size); // P1580: retire unqualified 64-byte trial.
 			e->p0_hashes++;
 			bool verify=(p0verify_on || e->p1231_hash_mode==2) && (++e->p0_serial % 128u)==1u;
 			if(verify && e->p1231_hash_mode==2){

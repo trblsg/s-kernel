@@ -49,6 +49,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
+#include <dispatch/dispatch.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -811,6 +812,8 @@ initWithAcceleratorPort(id self, SEL selector, unsigned port)
             if(sysctlbyname("kern.bootargs",args79,&n79,NULL,0)==0 && n79<sizeof(args79) && s9_has_boot_flag(args79,"c68=1")){
                 char from79[384];callers(from79,sizeof(from79));
                 say("p1579-poster-init: pid=%d at_us=%llu callers=%s scope=device_init_not_activation_callback",getpid(),(unsigned long long)at79,from79);
+                const char *label80=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+                say("p1580-poster-dispatch: pid=%d at_us=%llu queue=%.96s scope=current_queue_not_submitter",getpid(),(unsigned long long)at79,label80?label80:"?");
             }
         }
 		say("a device for the accelerator port %u; it is opened at the first message that needs the GPU", port);
