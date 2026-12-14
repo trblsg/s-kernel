@@ -1,0 +1,253 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/create.rs b/crates/metal2vulkan-runtime/src/device/create.rs
+--- a/crates/metal2vulkan-runtime/src/device/create.rs
++++ b/crates/metal2vulkan-runtime/src/device/create.rs
+@@ -1050,22 +1050,24 @@
+ 
+ /// A device on `physical`, made from `instance`, answering at `level`.
+ // P1577: scope-only observer for the bridge's real device creation.
+-type P1577Observer = Option<extern "C" fn(u32, u32, u32)>;
++pub(crate) type P1577Observer = Option<extern "C" fn(u32, u32, u32)>;
+ thread_local! {
+     static P1577_OBSERVER: std::cell::Cell<P1577Observer> = const { std::cell::Cell::new(None) };
+ }
+-struct P1577Scope {
++pub(crate) struct P1577Scope {
+     observer: P1577Observer,
+     stage: u32,
+     ok: bool,
+ }
+ impl P1577Scope {
+-    fn new(stage: u32) -> Self {
+-        let observer = P1577_OBSERVER.with(|v| v.get());
++    pub(crate) fn new(stage: u32) -> Self {
++        Self::observed(stage, P1577_OBSERVER.with(|v| v.get()))
++    }
++    pub(crate) fn observed(stage: u32, observer: P1577Observer) -> Self {
+         if let Some(f) = observer { f(stage, 1, 0); }
+         Self { observer, stage, ok: false }
+     }
+-    fn finish(mut self) { self.ok = true; }
++    pub(crate) fn finish(mut self) { self.ok = true; }
+ }
+ impl Drop for P1577Scope {
+     fn drop(&mut self) {
+diff --git a/crates/metal2vulkan-runtime/src/device/mod.rs b/crates/metal2vulkan-runtime/src/device/mod.rs
+--- a/crates/metal2vulkan-runtime/src/device/mod.rs
++++ b/crates/metal2vulkan-runtime/src/device/mod.rs
+@@ -850,6 +850,7 @@
+         } = parts;
+         // Every pipeline made on the device from here on is made at the user-initiated class.
+         // SAFETY: the device is live (the caller's contract), and its functions are its own.
++        let phase78 = create::P1577Scope::new(42);
+         let raw = unsafe { compiles::route(raw) };
+         // What the runtime made from the device, destroyed with it when a later step fails.
+         let undo = |timelines: &[vk::Semaphore]| {
+@@ -882,6 +883,8 @@
+                 }
+             }
+         }
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(43);
+         let threads = Contexts::start(THREADS).and_then(|contexts| {
+             match Completion::start(queue_places.len()) {
+                 Ok(completion) => match Scheduler::start(queue_places.len()) {
+@@ -905,6 +908,8 @@
+                 return Err(error);
+             }
+         };
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(44);
+         let queues: Vec<QueueSlot> = queue_places
+             .iter()
+             .zip(&timelines)
+@@ -978,6 +983,8 @@
+         // SAFETY: the device is live, of `physical`, and enables timeline semaphores, and
+         // `bufferDeviceAddress` where `device_address` says so; `queues` holds at least one of
+         // its queues, which nothing uses yet.
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(45);
+         let priming_has = prime::Has {
+             timestamps: timestamp_bits > 0,
+             device_addresses: device_address,
+@@ -1013,6 +1020,8 @@
+             undo(&timelines);
+             return Err(error);
+         }
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(46);
+         // SAFETY: `physical` belongs to `instance`, created at Vulkan 1.2 or later (the compile
+         // device exists, so the description's version passed the floor).
+         let (identity, max_allocation) =
+@@ -1046,6 +1055,8 @@
+         );
+         // SAFETY: as above; the device is live, made with `enabled` enabled, and `loader_word`
+         // is its loader word.
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(47);
+         let host_import = unsafe {
+             Importer::new(
+                 &instance.raw,
+@@ -1169,6 +1180,8 @@
+             loader_word.restore();
+             Functions::new(&instance.raw, raw.clone())
+         };
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(48);
+         let shader_cache = match ShaderCache::start(
+             cache,
+             &physical_properties,
+@@ -1190,6 +1203,8 @@
+         // before their destructors. The device's identity: its driver's and its own UUIDs, and
+         // the entry points its sections reach.
+         // SAFETY: as above.
++        phase78.finish();
++        let phase78 = create::P1577Scope::new(49);
+         let uuids = unsafe { properties::uuids(&instance.raw, physical) };
+         let identity = uuids
+             .iter()
+@@ -1322,6 +1337,7 @@
+         if let Some((kind, notice)) = metal_level.announcement() {
+             device.degrade(kind, || notice);
+         }
++        phase78.finish();
+         Ok(device)
+     }
+ }
+diff --git a/crates/metal2vulkan-runtime/src/device/prime.rs b/crates/metal2vulkan-runtime/src/device/prime.rs
+--- a/crates/metal2vulkan-runtime/src/device/prime.rs
++++ b/crates/metal2vulkan-runtime/src/device/prime.rs
+@@ -240,17 +240,32 @@
+     };
+     // SAFETY: the caller's.
+     let primed = unsafe {
+-        primer
+-            .batch(queue_family, queues, has.timestamps)
+-            .and_then(|()| primer.objects(queue_family, has.device_addresses))
+-            .and_then(|()| match generated {
++        let phase78 = super::create::P1577Scope::new(50);
++        let batch = primer.batch(queue_family, queues, has.timestamps);
++        if batch.is_ok() { phase78.finish(); } else { drop(phase78); }
++        batch.and_then(|()| {
++            let phase78 = super::create::P1577Scope::new(51);
++            let result = primer.objects(queue_family, has.device_addresses);
++            if result.is_ok() { phase78.finish(); }
++            result
++        }).and_then(|()| {
++            let phase78 = super::create::P1577Scope::new(52);
++            let result = match generated {
+                 Some(commands) => primer.generated(commands),
+                 None => Ok(()),
+-            })
+-            .and_then(|()| primer.sparse(queues, has.sparse_binding))
++            };
++            if result.is_ok() { phase78.finish(); }
++            result
++        }).and_then(|()| {
++            let phase78 = super::create::P1577Scope::new(53);
++            let result = primer.sparse(queues, has.sparse_binding);
++            if result.is_ok() { phase78.finish(); }
++            result
++        })
+     };
+     // SAFETY: the submission completed, or was never made, or the device is lost; nothing else
+     // uses the objects held.
++    let phase78 = super::create::P1577Scope::new(54);
+     unsafe {
+         let _ = device.device_wait_idle();
+         primer.made(Call::DeviceWaitIdle);
+@@ -263,6 +278,7 @@
+             primer.made(call);
+         }
+     }
++    phase78.finish();
+     if primed.is_ok() && cfg!(debug_assertions) {
+         let missing = missing(primer.calls, has);
+         assert!(
+diff --git a/crates/metal2vulkan-runtime/src/queue.rs b/crates/metal2vulkan-runtime/src/queue.rs
+--- a/crates/metal2vulkan-runtime/src/queue.rs
++++ b/crates/metal2vulkan-runtime/src/queue.rs
+@@ -28,7 +28,8 @@
+ use super::degradation::Degradation;
+ use super::device::{lock, Device};
+ use super::error::{Error, Invalid, Problem};
+-use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use crate::device::create::{P1577Observer, P1577Scope};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+ 
+ /// The uncompleted command buffers a queue holds when made with `new_command_queue`: Metal's
+@@ -60,6 +61,9 @@
+     /// so far, which the completion thread places in its order (`gpu_time.rs`). A leaf lock:
+     /// taken under a command buffer's, never held while another is taken.
+     latest_gpu_end: Mutex<u64>,
++    // Optional room preparation moved only for the paired probe path.
++    room_prepared78: AtomicBool,
++    room_observer78: P1577Observer,
+ }
+ 
+ /// A queue's slots: one per uncompleted command buffer, at most `max`.
+@@ -182,6 +186,15 @@
+         Ok(self.command_queue(id, vk_queue, count))
+     }
+ 
++    /// Paired probe path: real queue, same device-lost check, queue identity and slot limit.
++    /// Only the best-effort room preparation is deferred; sampler and texture setup remain eager.
++    #[doc(hidden)]
++    pub fn new_command_queue_observed78(&self, observer: Option<extern "C" fn(u32,u32,u32)>) -> Result<CommandQueue, Error> {
++        if self.is_lost() { return Err(Error::DeviceLost); }
++        let (id, vk_queue) = self.next_queue();
++        Ok(self.command_queue78(id, vk_queue, DEFAULT_MAX_COMMAND_BUFFER_COUNT, true, observer))
++    }
++
+     /// No Metal counterpart: a queue for presenting, of at most 64 uncompleted command buffers as
+     /// [`new_command_queue`](Self::new_command_queue)'s, whose `VkQueue` is one the device
+     /// reserved for presenting queues, which no queue of `new_command_queue` submits to. A
+@@ -221,9 +234,19 @@
+     /// A queue of identity `id` on the device's `VkQueue` at `vk_queue`, of at most `count`
+     /// uncompleted command buffers.
+     fn command_queue(&self, id: u64, vk_queue: usize, count: usize) -> CommandQueue {
++        self.command_queue78(id, vk_queue, count, false, None)
++    }
++
++    fn command_queue78(&self, id: u64, vk_queue: usize, count: usize, defer_room: bool, observer: P1577Observer) -> CommandQueue {
++        let phase78 = P1577Scope::observed(56, observer);
+         self.take_device_sampler();
++        phase78.finish();
++        let phase78 = P1577Scope::observed(57, observer);
+         self.make_texture_pool();
+-        self.keep_room();
++        phase78.finish();
++        if !defer_room {
++            self.keep_room();
++        }
+         CommandQueue(Arc::new(QueueShared {
+             device: self.clone(),
+             id,
+@@ -231,6 +254,8 @@
+             label: Mutex::new(None),
+             slots: Slots::new(count, Arc::clone(&self.shared().uncommitted)),
+             latest_gpu_end: Mutex::new(0),
++            room_prepared78: AtomicBool::new(!defer_room),
++            room_observer78: observer,
+         }))
+     }
+ }
+@@ -258,6 +283,18 @@
+         if self.0.device.is_lost() {
+             return Err(Error::DeviceLost);
+         }
++        // No slot, encoding or scheduler lock held while preparing room.
++        // Concurrent first users may both prepare; memory::keep_room already
++        // handles concurrent makers by checking room again before insertion.
++        // A host-step call is a no-op in the original keep_room; do not mark
++        // that call prepared for a later ordinary caller.
++        if !self.0.room_prepared78.load(Ordering::Acquire) && !crate::exit_guard::in_host_step() {
++            let phase78 = P1577Scope::observed(58, self.0.room_observer78);
++            self.0.device.keep_room();
++            self.0.room_prepared78.store(true, Ordering::Release);
++            phase78.finish();
++            if self.0.device.is_lost() { return Err(Error::DeviceLost); }
++        }
+         let slot = self.slot()?;
+         if self.0.device.is_lost() {
+             return Err(Error::DeviceLost);

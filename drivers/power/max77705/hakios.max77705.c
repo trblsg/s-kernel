@@ -612,6 +612,29 @@ static bool p1553_irq_drain(bool force,uint8_t *latch){
 static void p1553_irq_observe(void){(void)p1553_irq_drain(false,NULL);}
 static unsigned p1565_cc_classes[5],p1565_cc_cdp_no_conn,p1565_cc_coherent_sink,p1570_cc_clean_sink;
 static uint64_t p1565_cc_first,p1565_cc_last,p1565_boot_switch;
+// Independent raw observations only, not an attach generation or lease.
+static uint64_t p1578_cc_counts[7],p1578_cc_first,p1578_cc_last;
+static unsigned p1578_cc_last_tuple,p1578_cc_seen;
+static void p1578_cc_observe(bool raw,uint8_t bc,const uint8_t cc[4],uint64_t now){
+    if(!raw){__atomic_fetch_add(&p1578_cc_counts[0],1,__ATOMIC_RELAXED);return;}
+    __atomic_fetch_add(&p1578_cc_counts[1],1,__ATOMIC_RELAXED);
+    bool block=__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE)!=0;
+    bool exact=bc==0x82 && cc[0]==0 && cc[1]==8 && cc[2]==0 && cc[3]==7;
+    if(exact){
+        __atomic_fetch_add(&p1578_cc_counts[2],1,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1578_cc_counts[block?3:4],1,__ATOMIC_RELAXED);
+        if(!block){
+            uint64_t zero=0;
+            (void)__atomic_compare_exchange_n(&p1578_cc_first,&zero,now,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+            __atomic_store_n(&p1578_cc_last,now,__ATOMIC_RELAXED);
+        }
+    }
+    if((cc[0]&7u)==1u)__atomic_fetch_add(&p1578_cc_counts[5],1,__ATOMIC_RELAXED);
+    // Sole observer owns these transition fields; only counters exported.
+    unsigned tuple=(unsigned)cc[0]|((unsigned)cc[1]<<8)|((unsigned)cc[2]<<16)|((unsigned)cc[3]<<24);
+    if(p1578_cc_seen && tuple!=p1578_cc_last_tuple)__atomic_fetch_add(&p1578_cc_counts[6],1,__ATOMIC_RELAXED);
+    p1578_cc_last_tuple=tuple;p1578_cc_seen=1;
+}
 static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     uint8_t cc[4]={0};
     bool watch=__atomic_load_n(&p1552_watch_cc,__ATOMIC_ACQUIRE)!=0;
@@ -626,6 +649,7 @@ static void p1552_cc_observe(bool bc_ok,uint8_t bc,bool lifecycle){
     bool raw=(watch || passive) && bc_ok && locked_read(MUIC,0x0a,cc,sizeof(cc))==0;
     if(passive)say("p1568-cc-passive: at=%llu valid=%u bc=%02x cc=%02x/%02x pd=%02x/%02x irq_block=%u scope=independent_raw_not_generation\n",
         (unsigned long long)now68,raw,bc,cc[0],cc[1],cc[2],cc[3],__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE));
+    if(profile68 && (watch || passive))p1578_cc_observe(raw,bc,cc,now68);
     bool valid=watch && raw;
     /* Nonzero PD message invalidates an elevated c53 candidate even
      * when the original CC and role tuple stays unchanged. */
@@ -923,6 +947,15 @@ static int p1558_cc_reason(__unused struct sysctl_oid *o,__unused void *a,__unus
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1558_cc_reason,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1558_cc_reason,"A","Read audit gate not input authority");
+static int p1578_cc_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t c[7];for(unsigned i=0;i<7;i++)c[i]=__atomic_load_n(&p1578_cc_counts[i],__ATOMIC_RELAXED);
+    char out[384];snprintf(out,sizeof(out),"version=1 invalid=%llu raw=%llu exact_cdp_no_conn=%llu blocked=%llu unblocked=%llu raw_sink=%llu tuple_changes=%llu unblocked_first=%llu unblocked_last=%llu scope=raw_samples_not_attach_permission",
+       (unsigned long long)c[0],(unsigned long long)c[1],(unsigned long long)c[2],(unsigned long long)c[3],(unsigned long long)c[4],(unsigned long long)c[5],(unsigned long long)c[6],
+       (unsigned long long)__atomic_load_n(&p1578_cc_first,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1578_cc_last,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1578_cc_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1578_cc_stats,"A","Independent raw CDP no-connection sample counts");
 static int p1565_attach_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned c[5];for(unsigned i=0;i<5;i++)c[i]=__atomic_load_n(&p1565_cc_classes[i],__ATOMIC_RELAXED);

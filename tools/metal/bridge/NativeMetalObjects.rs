@@ -1615,6 +1615,13 @@ pub extern "C" fn nmb_queue_new(device: *mut NmbDevice) -> *mut NmbQueue {
     guard(std::ptr::null_mut(), || Ok(boxed(NmbQueue(get(device)?.0.new_command_queue().map_err(e("queue"))?))))
 }
 
+// Explicit paired probe path; ordinary callers and the m2v smoke keep
+// the original eager new_command_queue and its behavior.
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_queue_new_observed78(device: *mut NmbDevice, observer: Option<extern "C" fn(u32,u32,u32)>) -> *mut NmbQueue {
+    guard(std::ptr::null_mut(), || Ok(boxed(NmbQueue(get(device)?.0.new_command_queue_observed78(observer).map_err(e("queue"))?))))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_queue_release(queue: *mut NmbQueue) {
     release(queue)

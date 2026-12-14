@@ -76,6 +76,19 @@ static void p1575NativeRow(const char *line){
  if(native_bridge_metal_log_hook)native_bridge_metal_log_hook(line);else NSLog(@"%s",line);
 }
 static std::atomic<unsigned> p1575SamplerIds,p1575FirstWork[3],p1576QueueIds,p1576BufferIds;
+static std::atomic<unsigned> p1578WarmRows;
+static void p1578QueueObserver(uint32_t stage,uint32_t begin,uint32_t success){
+ if(stage<56 || stage>58)return;
+ struct Warm {uint64_t wall,cpu;};
+ static thread_local Warm warm[3];
+ auto &w=warm[stage-56];
+ if(begin){w.wall=nowUs();w.cpu=p1274_thread_ns();return;}
+ if(!w.wall)return;
+ uint64_t wall=nowUs()-w.wall,cpu=p1274_thread_ns(),start=w.cpu;w.wall=0;
+ if(p1578WarmRows.fetch_add(1,std::memory_order_relaxed)>=64)return;
+ char line[224];snprintf(line,sizeof(line),"p1578-queue-warm: pid=%d stage=%u wall_us=%llu thread_cpu_ns=%llu ok=%u scope=actual_optional_preparation",getpid(),stage,(unsigned long long)wall,(unsigned long long)(cpu==UINT64_MAX || start==UINT64_MAX || cpu<start?UINT64_MAX:cpu-start),success);
+ p1575NativeRow(line);
+}
 static void p1575Work(unsigned kind,const char *what){
  if(p1575Collections() && !p1575FirstWork[kind].exchange(1)){
   char line[192];snprintf(line,sizeof(line),"p1575-vt-work: pid=%d at=%llu kind=%s scope=first_resource_request_not_gpu_execution",getpid(),(unsigned long long)mach_absolute_time(),what);p1575NativeRow(line);
@@ -2617,10 +2630,10 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  struct p1274_stage t=p1274_stage_begin();
  unsigned trace76=p1575Collections()?++p1576QueueIds:0;if(trace76>16)trace76=0;
  uint64_t began76=trace76?nowUs():0,cpu77=trace76?p1274_thread_ns():UINT64_MAX;
- NmbQueue *handle=nmb_queue_new(gDevice);
+ NmbQueue *handle=trace76?nmb_queue_new_observed78(gDevice,p1578QueueObserver):nmb_queue_new(gDevice);
  uint64_t wall77=trace76?nowUs()-began76:0,after77=trace76?p1274_thread_ns():UINT64_MAX;
  p1274_stage_end(t,6,handle!=nullptr);
- if(trace76){char line[256];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=create ok=%u us=%llu runtime_wall_us=%llu runtime_cpu_ns=%llu",getpid(),trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76),(unsigned long long)wall77,(unsigned long long)(cpu77==UINT64_MAX || after77==UINT64_MAX || after77<cpu77?UINT64_MAX:after77-cpu77));p1575NativeRow(line);}
+ if(trace76){char line[256];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=create ok=%u us=%llu runtime_wall_us=%llu runtime_cpu_ns=%llu room_deferred=1",getpid(),trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76),(unsigned long long)wall77,(unsigned long long)(cpu77==UINT64_MAX || after77==UINT64_MAX || after77<cpu77?UINT64_MAX:after77-cpu77));p1575NativeRow(line);}
  if(!handle)return nil;
  NBQueue *queue=[NBQueue new];queue.handle=handle;queue.p1576Id=trace76;queue.p1576Born=began76;return (id<MTLCommandQueue>)queue;
 }
@@ -3188,9 +3201,9 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
  struct Query76 {uint64_t began,wall,count,failed;};
  static thread_local Query76 query76[4];
  struct Phase77 {uint64_t at,cpu,wall,cpu_ns,count,fail,invalid;};
- static thread_local Phase77 phase77[10];
+ static thread_local Phase77 phase77[23];
  static thread_local uint64_t stage8wall76,stage8cpu76;
- if(stage>=32 && stage<=41){
+ if(stage>=32 && stage<=54){
   if(!stage8wall76)return;
   auto &p=phase77[stage-32];
   if(begin){p.at=nowUs();p.cpu=p1274_thread_ns();}
@@ -3221,9 +3234,9 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
     (unsigned long long)query76[2].count,(unsigned long long)query76[2].wall,(unsigned long long)query76[2].failed,
     (unsigned long long)query76[3].count,(unsigned long long)query76[3].wall,(unsigned long long)query76[3].failed);
    stage8wall76=0;p1575NativeRow(line);
-   for(unsigned i=0;i<10;i++)if(phase77[i].count){
+   for(unsigned i=0;i<23;i++)if(phase77[i].count){
     const auto &p=phase77[i];
-    char detail[240];snprintf(detail,sizeof(detail),"p1577-native-phase: pid=%d stage=%u count=%llu wall_us=%llu thread_cpu_ns=%llu fail=%llu cpu_invalid=%llu scope=actual_runtime_section",getpid(),i+32,(unsigned long long)p.count,(unsigned long long)p.wall,(unsigned long long)p.cpu_ns,(unsigned long long)p.fail,(unsigned long long)p.invalid);
+    char detail[240];snprintf(detail,sizeof(detail),"%s: pid=%d stage=%u count=%llu wall_us=%llu thread_cpu_ns=%llu fail=%llu cpu_invalid=%llu scope=actual_runtime_section",i<10?"p1577-native-phase":"p1578-native-phase",getpid(),i+32,(unsigned long long)p.count,(unsigned long long)p.wall,(unsigned long long)p.cpu_ns,(unsigned long long)p.fail,(unsigned long long)p.invalid);
     p1575NativeRow(detail);
    }
   }

@@ -197,6 +197,7 @@ NmbDepthStencil *nmb_depth_stencil_new(NmbDevice *, const struct NmbDepthStencil
 void nmb_depth_stencil_release(NmbDepthStencil *);
 
 NmbQueue *nmb_queue_new(NmbDevice *);
+NmbQueue *nmb_queue_new_observed78(NmbDevice *, NmbOpenObserver);
 void nmb_queue_release(NmbQueue *);
 NmbCommandBuffer *nmb_command_buffer_new(NmbQueue *);
 void nmb_command_buffer_release(NmbCommandBuffer *);
