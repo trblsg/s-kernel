@@ -8,7 +8,7 @@ const patch=read('tools/metal/m2v/0015-p1579-prime-cache-evidence.patch');
 for(let i=60;i<=81;i++)assert(patch.includes('P1577Scope::new('+i+')'),i);
 for(const x of ['self.render_step(RenderStep','Call::CreateGraphicsPipelines','Call::CreateComputePipelines','device.device_wait_idle()','primer.disk.keep','while let Some(release)','Lookup::Hit(bytes)','self.loaded = Some(bytes)','check_vulkan_header','write_record','self.store.write_failed()'])assert(patch.includes(x),x);
 const n=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm');
-assert(n.includes('phase77[77]')&&n.includes('(stage>=60 && stage<=108)')&&n.includes('p1579-native-phase'));
+assert(n.includes('phase77[83]')&&n.includes('(stage>=60 && stage<=114)')&&n.includes('p1579-native-phase'));
 assert(n.includes('capture79.emit(trace76,"create");')&&n.includes('capture79.emit(_p1576Id,"buffer");'));
 const a=n.indexOf('static std::atomic<unsigned> p1578WarmRows;'),z=n.indexOf('static void p1575Work(',a);
 assert(a>=0&&z>a);

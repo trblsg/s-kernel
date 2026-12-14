@@ -8,7 +8,7 @@ const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios
 const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)};
 const legacy=cut(c,'static void\nunmap_pages(', '/* P1574: same leaf');
 const span=cut(c,'static void\np1574_unmap_private_pages(', '/* PLL_G3D');
-const checked=cut(c,'static bool\np1574_unmap_checked(', '/*\n * After entries change');
+const checked=cut(c,'static unsigned p1581_unmap_reserved;',  '/*\n * After entries change');
 assert(cpp.includes('trace && b->p1568_private_wc && !b->user && !b->surface'));
 assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);') && cpp.includes('bool disposed75=safe75 && p11_dispose(b);'));
 const dispose=cut(cpp,'static uint64_t p1580_close_size','void HakiosMaliReap(void)');
@@ -60,6 +60,7 @@ static void reset(){
  flushes=cleared=locks=updates=freed=trips=complete_calls=releases=drops=0;
  p11_dma_uncertain=0;g3d_awake=on=update_ok=true;pt_top=top;
  g3d_lab_gpu_safe=true;p1272_live=1;
+ p1581_unmap_reserved=0;memset(p1581_unmap_ticks,0,sizeof(p1581_unmap_ticks));
  memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));memset(p1580_close_size,0,sizeof(p1580_close_size));
 }
 int main(){
@@ -74,6 +75,10 @@ int main(){
  reset();p11_dma_uncertain=1;assert(!hakios_mali_unmap_private_checked(addr,4096,stats)&&!flushes&&!freed&&!mali_lock&&!mali_job_lock);
  reset();on=false;assert(!hakios_mali_unmap_private_checked(addr,4096,stats)&&!flushes&&!freed);
  reset();on=g3d_awake=false;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&flushes==1&&!updates&&freed==1);
+ assert(p1581_unmap_ticks[0]==1&&p1581_unmap_ticks[3]==1&&p1581_unmap_ticks[7]==0);
+ reset();assert(hakios_mali_unmap_private_checked(addr,4096,stats));
+ assert(p1581_unmap_ticks[0]==1&&p1581_unmap_ticks[2]==1&&p1581_unmap_ticks[4]==1&&p1581_unmap_ticks[5]==1&&p1581_unmap_ticks[6]==1&&p1581_unmap_ticks[7]==1&&p1581_unmap_ticks[9]==p1581_unmap_ticks[8]);
+ reset();p1581_unmap_reserved=128;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&p1581_unmap_ticks[0]==0);
  reset();update_ok=false;Memory mem;mali_buffer b={addr,24ull*4096,true,false,nullptr,&mem};
  assert(!p11_dispose(&b)&&b.memory==&mem&&!releases&&!freed&&trips==1&&p11_dma_uncertain);
  assert(HakiosMaliP1574Lifetime(1)==1&&HakiosMaliP1580Close(1,0)==0);

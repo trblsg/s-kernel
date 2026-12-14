@@ -2365,20 +2365,42 @@ hakios_mali_unmap(uint64_t gpu, uint64_t size)
 
 /* BO disposal, unlike rollback of a never-submitted mapping, must retain
  * the physical backing when a TLB update cannot be proved complete. */
+// P1581: first 128 already-qualified small private disposals. Tick
+// aggregates only, no serial/MMIO/ownership change. Publish after unlock.
+static unsigned p1581_unmap_reserved;
+static uint64_t p1581_unmap_ticks[10];
+static void
+p1581_unmap_account(const uint64_t values[9],uint64_t total)
+{
+    for(unsigned i=0;i<9;i++)__atomic_fetch_add(&p1581_unmap_ticks[i],values[i],__ATOMIC_RELAXED);
+    uint64_t old=__atomic_load_n(&p1581_unmap_ticks[9],__ATOMIC_RELAXED);
+    while(old<total && !__atomic_compare_exchange_n(&p1581_unmap_ticks[9],&old,total,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){}
+}
 static bool
 p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
 {
     if(stats && (!size || ((gpu|size)&4095u) || gpu>=(1ull<<GPU_VA_BITS) || size>(1ull<<GPU_VA_BITS)-gpu))return false;
-    bool ok=false,on=false,off=false;
+    bool ok=false,on=false,off=false,asok81=true;
+    bool trace81=stats && size<65536u && __atomic_fetch_add(&p1581_unmap_reserved,1u,__ATOMIC_RELAXED)<128u;
+    uint64_t began81=trace81?mach_absolute_time():0,job81=0,mmu81=0,pte81=0,as81=0,start81=0;
     lck_mtx_lock(&mali_job_lock);
+    if(trace81)job81=mach_absolute_time();
     lck_mtx_lock(&mali_lock);
+    if(trace81)mmu81=mach_absolute_time();
     if(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE))goto out;
     on=p1272_mmio_ok();
     off=!g3d_awake && pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==0;
     if(!on && !off)goto out;
+    if(trace81)start81=mach_absolute_time();
     if(stats)p1574_unmap_private_pages(gpu,size,stats);
     else unmap_pages(gpu,size);
-    if(on && !as0_update(pt_transtab,pt_transcfg())){
+    if(trace81)pte81=mach_absolute_time()-start81;
+    if(on){
+        if(trace81)start81=mach_absolute_time();
+        asok81=as0_update(pt_transtab,pt_transcfg());
+        if(trace81)as81=mach_absolute_time()-start81;
+    }
+    if(on && !asok81){
         __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
         g3d_lab_gpu_safe=false;
         __atomic_store_n(&p1272_live,0,__ATOMIC_RELEASE);
@@ -2392,6 +2414,11 @@ p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
 out:
     lck_mtx_unlock(&mali_lock);
     lck_mtx_unlock(&mali_job_lock);
+    if(trace81){
+        uint64_t total=mach_absolute_time()-began81;
+        const uint64_t values[9]={1,!ok,on,off,job81-began81,mmu81-job81,pte81,as81,total};
+        p1581_unmap_account(values,total);
+    }
     return ok;
 }
 bool

@@ -220,7 +220,10 @@ pub unsafe extern "C" fn nmb_device_open_observed_mode(loader:*const c_char,cach
         if let Some(f) = observer { f(8,1,0); }
         let detail77=if flags&16!=0{observer}else{None};
         let device = crate::icd::with_observer(detail77,||if detail77.is_some(){
-            Device::system_default_with_observed(&options,detail77)
+            if flags&32!=0 {
+                // SAFETY: select_observed resolved the paired symbol on the retained ICD.
+                unsafe { Device::system_default_with_observed81(&options,detail77,crate::icd::priming_cache_hook81()) }
+            } else { Device::system_default_with_observed(&options,detail77) }
         }else{Device::system_default_with(&options)});
         if let Some(f) = observer { f(8,0,device.is_ok() as u32); }
         Ok(boxed(NmbDevice(device.map_err(e("device"))?, std::sync::OnceLock::new(), std::sync::Mutex::new(()))))

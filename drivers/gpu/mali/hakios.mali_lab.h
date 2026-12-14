@@ -234,6 +234,14 @@ static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 extern uint64_t hakios_p1576_map_evidence(unsigned i);
+static int p1581_small_unmap(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[10];for(unsigned i=0;i<10;i++)v[i]=__atomic_load_n(&p1581_unmap_ticks[i],__ATOMIC_RELAXED);
+    char out[384];snprintf(out,sizeof(out),"version=1 count=%llu fail=%llu on=%llu off=%llu job_wait_ticks=%llu mmu_wait_ticks=%llu pte_ticks=%llu as0_ticks=%llu total_ticks=%llu max_ticks=%llu scope=first128_small_private_relaxed",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7],(unsigned long long)v[8],(unsigned long long)v[9]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1581_small_unmap,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1581_small_unmap,"A","P1581 bounded small private unmap timings");
 static int p1576_map_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     char out[256];snprintf(out,sizeof(out),"version=1 calls=%llu pages=%llu flushes=%llu fail=%llu scope=private_unpublished_leaf_spans",

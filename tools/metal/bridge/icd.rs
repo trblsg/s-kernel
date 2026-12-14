@@ -50,6 +50,11 @@ pub type Observer = Option<extern "C" fn(u32,u32,u32)>;
 // Pointer belongs to the selected, process-lifetime ICD.
 type MetaObserver80 = unsafe extern "C" fn(Observer)->Observer;
 static META_OBSERVER80: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static META_CACHE81: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+pub fn priming_cache_hook81() -> Option<unsafe extern "C" fn(u64,u64)->u32> {
+    let p=META_CACHE81.load(Ordering::Acquire);
+    if p.is_null(){None}else{Some(unsafe{std::mem::transmute(p)})}
+}
 thread_local! {
     static OBSERVER: std::cell::Cell<Observer> = const { std::cell::Cell::new(None) };
     static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -282,6 +287,8 @@ pub fn select_observed(path: &CStr,observer:Observer,lazy:bool) -> Result<PathBu
     if path.to_bytes().ends_with(b"/libvulkan_panfrost_opt.dylib") || path.to_bytes().ends_with(b"/libvulkan_panfrost.dylib"){
         let observer80=unsafe{dlsym(handle,c"hakios_p1580_meta_observer".as_ptr())};
         META_OBSERVER80.store(observer80,Ordering::Release);
+        let cache81=unsafe{dlsym(handle,c"hakios_p1581_priming_cache".as_ptr())};
+        META_CACHE81.store(cache81,Ordering::Release);
     }
     ENTRY.store(entry, Ordering::Release);
     *selected = Some(Selected { path: path.to_owned(), entry_name, interface });

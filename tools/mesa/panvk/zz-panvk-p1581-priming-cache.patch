@@ -1,0 +1,164 @@
+diff --git a/src/vulkan/runtime/vk_meta.c b/src/vulkan/runtime/vk_meta.c
+--- a/src/vulkan/runtime/vk_meta.c
++++ b/src/vulkan/runtime/vk_meta.c
+@@ -39,6 +39,35 @@
+ #if defined(__APPLE__)
+ typedef void (*p1580_meta_observer)(uint32_t, uint32_t, uint32_t);
+ static _Thread_local p1580_meta_observer p1580_meta_cb;
++/* Borrow only a cache of the exact device on this recording thread.
++ * Do not set meta->pipeline_cache, retain a reference, or own destruction. */
++static _Thread_local uint64_t p1581_device, p1581_cache;
++__attribute__((visibility("default"))) uint32_t
++hakios_p1581_priming_cache(uint64_t device, uint64_t cache);
++__attribute__((visibility("default"))) uint32_t
++hakios_p1581_priming_cache(uint64_t device, uint64_t cache)
++{
++   if (!device)
++      return 0;
++   if (!cache) {
++      if (device != p1581_device)
++         return 0;
++      p1581_device = p1581_cache = 0;
++      return 1;
++   }
++   if (p1581_cache || !p1580_meta_cb)
++      return 0;
++   p1581_device = device;
++   p1581_cache = cache;
++   return 1;
++}
++__attribute__((visibility("hidden"))) bool
++hakios_p1581_cache_matches(uint64_t device, uint64_t cache);
++__attribute__((visibility("hidden"))) bool
++hakios_p1581_cache_matches(uint64_t device, uint64_t cache)
++{
++   return cache && cache == p1581_cache && device == p1581_device;
++}
+ __attribute__((visibility("default"))) p1580_meta_observer
+ hakios_p1580_meta_observer(p1580_meta_observer observer);
+ __attribute__((visibility("default"))) p1580_meta_observer
+@@ -65,6 +94,18 @@
+ #define p1580_meta_event(stage, begin, ok) ((void)0)
+ #endif
+ 
++static inline VkPipelineCache
++p1581_effective_cache(struct vk_device *device, struct vk_meta_device *meta)
++{
++   (void)device;
++#ifdef __APPLE__
++   if (!meta->pipeline_cache && p1581_cache &&
++       p1581_device == (uint64_t)(uintptr_t)vk_device_to_handle(device))
++      return (VkPipelineCache)(uintptr_t)p1581_cache;
++#endif
++   return meta->pipeline_cache;
++}
++
+ struct cache_key {
+    VkObjectType obj_type;
+    uint32_t key_size;
+@@ -400,7 +441,7 @@
+ 
+    info_local.pDynamicState = &dyn_info;
+ 
+-   VkResult result = disp->CreateGraphicsPipelines(_device, meta->pipeline_cache,
++   VkResult result = disp->CreateGraphicsPipelines(_device, p1581_effective_cache(device, meta),
+                                                    1, &info_local, NULL,
+                                                    pipeline_out);
+ 
+@@ -493,7 +534,7 @@
+ 
+    VkPipeline pipeline;
+    p1580_meta_event(99, 1, 0);
+-   p1580_meta_event(99, 0, meta->pipeline_cache != VK_NULL_HANDLE);
++   p1580_meta_event(99, 0, p1581_effective_cache(device, meta) != VK_NULL_HANDLE);
+    p1580_meta_event(97, 1, 0);
+    if (meta->use_rect_list_pipeline &&
+        info_local.pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_META_RECT_LIST_MESA) {
+@@ -501,7 +542,7 @@
+                                          &info_local,
+                                          &pipeline);
+    } else {
+-      result = disp->CreateGraphicsPipelines(_device, meta->pipeline_cache,
++      result = disp->CreateGraphicsPipelines(_device, p1581_effective_cache(device, meta),
+                                              1, &info_local,
+                                              NULL, &pipeline);
+    }
+@@ -528,9 +569,9 @@
+ 
+    VkPipeline pipeline;
+    p1580_meta_event(99, 1, 0);
+-   p1580_meta_event(99, 0, meta->pipeline_cache != VK_NULL_HANDLE);
++   p1580_meta_event(99, 0, p1581_effective_cache(device, meta) != VK_NULL_HANDLE);
+    p1580_meta_event(98, 1, 0);
+-   VkResult result = disp->CreateComputePipelines(_device, meta->pipeline_cache,
++   VkResult result = disp->CreateComputePipelines(_device, p1581_effective_cache(device, meta),
+                                                   1, info, NULL, &pipeline);
+    p1580_meta_event(98, 0, result == VK_SUCCESS);
+    if (result != VK_SUCCESS)
+diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
+--- a/src/vulkan/runtime/vk_pipeline.c
++++ b/src/vulkan/runtime/vk_pipeline.c
+@@ -41,6 +41,19 @@
+ 
+ #include "util/mesa-sha1.h"
+ 
++#ifdef __APPLE__
++__attribute__((visibility("hidden"))) bool
++hakios_p1581_cache_matches(uint64_t device, uint64_t cache);
++__attribute__((visibility("hidden"))) void
++hakios_p1580_device_phase(uint32_t stage, uint32_t begin, uint32_t ok);
++#define P1581_MATCH(d,c) hakios_p1581_cache_matches( \
++   (uint64_t)(uintptr_t)vk_device_to_handle(d), (uint64_t)(uintptr_t)vk_pipeline_cache_to_handle(c))
++#define P1581_PHASE(stage,begin,ok) hakios_p1580_device_phase(stage,begin,ok)
++#else
++#define P1581_MATCH(d,c) false
++#define P1581_PHASE(stage,begin,ok) ((void)0)
++#endif
++
+ bool
+ vk_pipeline_shader_stage_is_null(const VkPipelineShaderStageCreateInfo *info)
+ {
+@@ -832,10 +845,13 @@
+    vk_pipeline_hash_shader_stage(pipeline_flags, info, &rs, stage_sha1);
+ 
+    if (cache != NULL) {
++      const bool observed81 = P1581_MATCH(device,cache);
++      if (observed81) P1581_PHASE(110,1,0);
+       struct vk_pipeline_cache_object *cache_obj =
+          vk_pipeline_cache_lookup_object(cache, stage_sha1, sizeof(stage_sha1),
+                                          &pipeline_precomp_shader_cache_ops,
+                                          NULL /* cache_hit */);
++      if (observed81) P1581_PHASE(110,0,cache_obj != NULL);
+       if (cache_obj != NULL) {
+          *ps_out = vk_pipeline_precomp_shader_from_cache_obj(cache_obj);
+          return VK_SUCCESS;
+@@ -1277,11 +1293,14 @@
+             }
+ 
+             bool cache_hit = false;
++            const bool observed81 = P1581_MATCH(device,cache);
++            if (observed81) P1581_PHASE(111,1,0);
+             struct vk_pipeline_cache_object *cache_obj =
+                vk_pipeline_cache_lookup_object(cache, &shader_key,
+                                                sizeof(shader_key),
+                                                &pipeline_shader_cache_ops,
+                                                &cache_hit);
++            if (observed81) P1581_PHASE(111,0,cache_obj != NULL);
+             if (cache_obj != NULL) {
+                assert(stage->shader == NULL);
+                stage->shader = vk_shader_from_cache_obj(cache_obj);
+@@ -1392,11 +1411,14 @@
+        * returns, we own the shaders but not the NIR in infos.
+        */
+       struct vk_shader *shaders[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
++      const bool observed81 = cache && P1581_MATCH(device,cache);
++      if (observed81) P1581_PHASE(112,1,0);
+       result = ops->compile(device, partition[p + 1] - partition[p],
+                             &infos[partition[p]],
+                             state,
+                             &device->alloc,
+                             &shaders[partition[p]]);
++      if (observed81) P1581_PHASE(112,0,result == VK_SUCCESS);
+       if (result != VK_SUCCESS)
+          return result;
+ 

@@ -21,7 +21,7 @@ const header='#include "s9_bootarg_flag.h"';
 assert(native.indexOf(header)>=0 && native.indexOf(header)<native.indexOf('s9_has_boot_flag('),'boot matcher must be declared before first use');
 const collections=cut(native,'static bool p1575Collections(){','static void p1575NativeRow(');
 const bootHeader=read('userland/src/metalvk/s9_bootarg_flag.h');
-for(const t of ['p1575-vt-sampler:','event=release binds=','p1575Bind:stage','p1575-vt-work:','p1575-native-adopt:','p1575-native-icd:','nmb_device_open_observed_mode(loader,cache,p1274OpenObserver,16u)'])assert(native.includes(t),t);
+for(const t of ['p1575-vt-sampler:','event=release binds=','p1575Bind:stage','p1575-vt-work:','p1575-native-adopt:','p1575-native-icd:','nmb_device_open_observed_mode(loader,cache,p1274OpenObserver,16u|32u)'])assert(native.includes(t),t);
 for(const t of ['PFN_vkCreateInstance','PFN_vkEnumeratePhysicalDevices','PFN_vkCreateDevice','first(23)','first(24)','first(25)','old==Err(ptr)','wrap_create75(symbol,wrapped)'])assert(icd.includes(t),t);
 fs.writeFileSync(process.argv[2],`
 #include <cstdint>

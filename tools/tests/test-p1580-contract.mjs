@@ -16,7 +16,7 @@ assert(read('userland/src/metalvk/HakiosMetalVK.mm').includes('scope=current_que
 const icd=read('tools/metal/bridge/icd.rs');
 assert(icd.includes('dlsym(handle,c"hakios_p1580_meta_observer".as_ptr())')&&icd.includes('unsafe{set(prior);}')&&icd.includes('begin(observer,100);end(observer,100,meta80.is_some());'));
 const n=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm');
-assert(n.includes('phase77[77]')&&n.includes('stage<=108')&&n.includes('p1580-native-phase'));
+assert(n.includes('phase77[83]')&&n.includes('stage<=114')&&n.includes('p1580-native-phase'));
 assert(n.includes('trace76?nmb_queue_new_observed78(gDevice,p1578QueueObserver):nmb_queue_new(gDevice)'));
 const gl=read('userland/src/eagl.c');
 assert(!gl.includes('s9_ioshash4_pair79(base,size)')&&gl.includes('else sum=s9_ioshash4_fast(base,size);')&&gl.includes('scalar=s9_ioshash4_reference(base,size)'));

@@ -1,0 +1,77 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/create.rs b/crates/metal2vulkan-runtime/src/device/create.rs
+--- a/crates/metal2vulkan-runtime/src/device/create.rs
++++ b/crates/metal2vulkan-runtime/src/device/create.rs
+@@ -1051,7 +1051,34 @@
+ /// A device on `physical`, made from `instance`, answering at `level`.
+ // P1577: scope-only observer for the bridge's real device creation.
+ pub(crate) type P1577Observer = Option<extern "C" fn(u32, u32, u32)>;
++type P1581CacheHook = Option<unsafe extern "C" fn(u64, u64) -> u32>;
+ thread_local! {
++    static P1581_CACHE_HOOK: std::cell::Cell<P1581CacheHook> = const { std::cell::Cell::new(None) };
++}
++// The primer retains ownership of both handles. The paired driver borrows
++// only on the recording thread, only until this guard drops, even on error.
++pub(crate) struct P1581CacheScope {
++    hook: P1581CacheHook,
++    device: u64,
++}
++impl P1581CacheScope {
++    pub(crate) fn new(raw: &ash::Device, cache: vk::PipelineCache) -> Self {
++        use ash::vk::Handle;
++        let phase = P1577Scope::new(109);
++        let device = raw.handle().as_raw();
++        let hook = P1581_CACHE_HOOK.with(|v| v.get()).filter(|f| unsafe {
++            f(device, cache.as_raw()) == 1
++        });
++        if hook.is_some() { phase.finish(); }
++        Self { hook, device }
++    }
++}
++impl Drop for P1581CacheScope {
++    fn drop(&mut self) {
++        if let Some(f) = self.hook { unsafe { f(self.device, 0); } }
++    }
++}
++thread_local! {
+     static P1577_OBSERVER: std::cell::Cell<P1577Observer> = const { std::cell::Cell::new(None) };
+ }
+ pub(crate) struct P1577Scope {
+@@ -1533,6 +1560,19 @@
+         Self::system_default_with(options)
+     }
+ 
++    /// # Safety
++    /// The hook must be the selected ICD's paired ABI and never retain the handles.
++    #[doc(hidden)]
++    pub unsafe fn system_default_with_observed81(options: &DeviceOptions, observer: Option<extern "C" fn(u32,u32,u32)>,
++        hook: Option<unsafe extern "C" fn(u64, u64) -> u32>) -> Result<Device, Error> {
++        struct Reset81(P1581CacheHook);
++        impl Drop for Reset81 {
++            fn drop(&mut self) { P1581_CACHE_HOOK.with(|v| v.set(self.0)); }
++        }
++        let _reset = Reset81(P1581_CACHE_HOOK.with(|v| v.replace(hook)));
++        Self::system_default_with_observed(options, observer)
++    }
++
+     /// `MTLCopyAllDevices`: [`Device::all_with`] the default options.
+     pub fn all() -> Result<Vec<Device>, Error> {
+         Device::all_with(&DeviceOptions::default())
+diff --git a/crates/metal2vulkan-runtime/src/device/prime.rs b/crates/metal2vulkan-runtime/src/device/prime.rs
+--- a/crates/metal2vulkan-runtime/src/device/prime.rs
++++ b/crates/metal2vulkan-runtime/src/device/prime.rs
+@@ -926,6 +926,7 @@
+             self.made(Call::GetPipelineCacheData);
+ 
+             phase79.finish();
++            let cache81 = super::create::P1581CacheScope::new(device, cache);
+             let phase79 = super::create::P1577Scope::new(68);
+             let phase80 = super::create::P1577Scope::new(82);
+             // A host step's recording, in a command buffer never submitted, which its pool
+@@ -1087,6 +1088,7 @@
+             })?;
+             device.end_command_buffer(recorded).map_err(vulkan)?;
+             phase79.finish();
++            drop(cache81);
+         }
+         Ok(())
+     }
