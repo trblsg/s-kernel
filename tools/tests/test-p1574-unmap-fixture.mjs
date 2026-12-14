@@ -8,6 +8,7 @@ const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios
 const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)};
 const legacy=cut(c,'static void\nunmap_pages(', '/* P1574: same leaf');
 const span=cut(c,'static void\np1574_unmap_private_pages(', '/* PLL_G3D');
+const owner=cut(c,'enum { P1582_UNKNOWN,','void\nhakios_mali_unmap(');
 const checked=cut(c,'static unsigned p1581_unmap_reserved;',  '/*\n * After entries change');
 assert(cpp.includes('trace && b->p1568_private_wc && !b->user && !b->surface'));
 assert(cpp.includes('bool safe75=hakios_mali_reclaim_safe(b->last_seq);') && cpp.includes('bool disposed75=safe75 && p11_dispose(b);'));
@@ -51,7 +52,7 @@ static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n){*n=t*1000;}
 struct Memory {void complete(){complete_calls++;}void release(){releases++;}};
 struct mali_buffer{uint64_t address,size;bool p1568_private_wc,user;void *surface;Memory *memory;};
 static void MiniIOSurfaceDrop(void *){drops++;}
-`+legacy+span+checked+dispose+`
+`+legacy+span+owner+checked+dispose+`
 static void reset(){
  memset(top,0,sizeof(top));memset(middle,0,sizeof(middle));
  for(auto &v:leaf0)v=0x55;
@@ -61,6 +62,7 @@ static void reset(){
  p11_dma_uncertain=0;g3d_awake=on=update_ok=true;pt_top=top;
  g3d_lab_gpu_safe=true;p1272_live=1;
  p1581_unmap_reserved=0;memset(p1581_unmap_ticks,0,sizeof(p1581_unmap_ticks));
+ p1582_job_owner=0;memset(p1582_job_hold,0,sizeof(p1582_job_hold));memset(p1582_job_wait,0,sizeof(p1582_job_wait));
  memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));memset(p1580_close_size,0,sizeof(p1580_close_size));
 }
 int main(){
@@ -77,7 +79,9 @@ int main(){
  reset();on=g3d_awake=false;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&flushes==1&&!updates&&freed==1);
  assert(p1581_unmap_ticks[0]==1&&p1581_unmap_ticks[3]==1&&p1581_unmap_ticks[7]==0);
  reset();assert(hakios_mali_unmap_private_checked(addr,4096,stats));
- assert(p1581_unmap_ticks[0]==1&&p1581_unmap_ticks[2]==1&&p1581_unmap_ticks[4]==1&&p1581_unmap_ticks[5]==1&&p1581_unmap_ticks[6]==1&&p1581_unmap_ticks[7]==1&&p1581_unmap_ticks[9]==p1581_unmap_ticks[8]);
+ assert(p1581_unmap_ticks[0]==1&&p1581_unmap_ticks[2]==1&&p1581_unmap_ticks[4]==1&&p1581_unmap_ticks[5]==2&&p1581_unmap_ticks[6]==1&&p1581_unmap_ticks[7]==1&&p1581_unmap_ticks[9]==p1581_unmap_ticks[8]);
+ assert(p1582_job_hold[P1582_UNMAP][0]==1 && p1582_job_hold[P1582_UNMAP][1]>0 && p1582_job_owner==P1582_UNKNOWN && p1582_job_wait[P1582_UNKNOWN][0]==1);
+ reset();p1582_job_owner=P1582_SUBMIT;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&p1582_job_wait[P1582_SUBMIT][0]==1&&p1582_job_owner==P1582_UNKNOWN);
  reset();p1581_unmap_reserved=128;assert(hakios_mali_unmap_private_checked(addr,4096,stats)&&p1581_unmap_ticks[0]==0);
  reset();update_ok=false;Memory mem;mali_buffer b={addr,24ull*4096,true,false,nullptr,&mem};
  assert(!p11_dispose(&b)&&b.memory==&mem&&!releases&&!freed&&trips==1&&p11_dma_uncertain);

@@ -234,6 +234,34 @@ static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 extern uint64_t hakios_p1576_map_evidence(unsigned i);
+extern uint64_t hakios_p1582_iobmd_read(unsigned i);
+static int p1582_iobmd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[8];for(unsigned i=0;i<8;i++)v[i]=hakios_p1582_iobmd_read(i);
+    char out[384];snprintf(out,sizeof(out),"version=1 count=%llu success=%llu fail=%llu alloc_ticks=%llu prefetch_ticks=%llu descriptor_ticks=%llu dma_ticks=%llu total_ticks=%llu scope=first32_exact_32m_shared_wc_not_caller",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1582_iobmd,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1582_iobmd,"A","P1582 exact wired buffer allocation stages");
+static int p1582_job_lock(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[768];int n=snprintf(out,sizeof(out),"version=1 scope=hold_count_ticks_max_wait_count_ticks_sampled_not_causal");
+    if(n<0 || (size_t)n>=sizeof(out))return EINVAL;
+    size_t used=(size_t)n;
+    const char *names[P1582_JOB_CLASSES]={"unknown","submit","gov","gate","unmap","legacy","mapped"};
+    for(unsigned i=0;i<P1582_JOB_CLASSES;i++){
+        n=snprintf(out+used,sizeof(out)-used," %s=%llu/%llu/%llu/%llu/%llu",names[i],
+          (unsigned long long)__atomic_load_n(&p1582_job_hold[i][0],__ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&p1582_job_hold[i][1],__ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&p1582_job_hold[i][2],__ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&p1582_job_wait[i][0],__ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&p1582_job_wait[i][1],__ATOMIC_RELAXED));
+        if(n<0 || (size_t)n>=sizeof(out)-used)return EINVAL;
+        used+=(size_t)n;
+    }
+    return SYSCTL_OUT(req,out,used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1582_job_lock,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1582_job_lock,"A","P1582 bounded job lock holder timings and pre-wait samples");
 static int p1581_small_unmap(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     uint64_t v[10];for(unsigned i=0;i<10;i++)v[i]=__atomic_load_n(&p1581_unmap_ticks[i],__ATOMIC_RELAXED);

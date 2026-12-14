@@ -258,6 +258,10 @@ main(int argc, char **argv)
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
     unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
+    // Reuse names/time from the existing top list, not additional libproc reads.
+    const char *context82[6]={"runningboardd","dasd","SpringBoard","UserEventAgent","contextstored","backboardd"};
+    struct {int pid;uint64_t ticks;} prior82[6]={{0}},current82[6]={{0}};
+    uint64_t context_span82=0;
     unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};uint64_t p1575_last_second=UINT64_MAX;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
@@ -357,6 +361,7 @@ main(int argc, char **argv)
 			    span > 0 ? 100.0 * (double)all / span : 0);
             int p1552_backboard=0,p1566_poster=0,p1566_running=0;double p1562_poster_percent=0;
             unsigned p1577_top=0;int p1577_pid[8]={0};
+            memset(current82,0,sizeof(current82));
 			for (int i = 0; i < n && shown < SHOWN; i++) {
 				char name[64] = "?";
 				double percent = span > 0 ? 100.0 * (double)shares[i].time / span : 0;
@@ -366,6 +371,8 @@ main(int argc, char **argv)
 				}
 				proc_name(shares[i].pid, name, sizeof(name));
                 if(p1562_cpu_on && (strstr(name,"Poster") || !strcmp(name,"PosterBoard")))p1562_poster_percent+=percent;
+                if(p1571_cpu_on)for(unsigned c82=0;c82<6;c82++)
+                    if(!strcmp(name,context82[c82])){current82[c82].pid=shares[i].pid;current82[c82].ticks=shares[i].time;break;}
                 if(p1571_cpu_on && percent>=5.0){
                     unsigned rank77=p1565_poster_rank(name);
                     if(rank77){p1577_top|=1u<<(rank77-1);p1577_pid[rank77-1]=shares[i].pid;}
@@ -416,6 +423,12 @@ main(int argc, char **argv)
                         unsigned entered77=p1577_top & ~p1577_prev_top;
                         if(entered77 && p1577_event_budget[slot74]){
                             p1577_event_budget[slot74]--;
+                            if(entered77&1u){
+                                printf("p1582-context: at=%llu prior_at=%llu prior_span=%llu span=%llu scope=top_list_pid_ticks_prior_current_not_ipc",(unsigned long long)at,(unsigned long long)before,(unsigned long long)context_span82,(unsigned long long)(at-before));
+                                for(unsigned c82=0;c82<6;c82++)
+                                    printf(" %s=%d/%llu/%d/%llu",context82[c82],prior82[c82].pid,(unsigned long long)prior82[c82].ticks,current82[c82].pid,(unsigned long long)current82[c82].ticks);
+                                printf("\n");
+                            }
                             printf("p1577-reactivation: at=%llu prior_at=%llu mask=%02x entered=%02x left=%u hottest=%d scope=top_share_crossing_not_callback\n",
                               (unsigned long long)at,(unsigned long long)before,p1577_top,entered77,p1577_event_budget[slot74],mc);
                             for(unsigned r77=0;r77<8;r77++)if(p1577_pid[r77]){
@@ -448,6 +461,7 @@ main(int argc, char **argv)
                 }
             }
             p1577_prev_top=p1577_top;
+            memcpy(prior82,current82,sizeof(prior82));context_span82=at-before;
             if(p1566_cpu_on && (p1566_poster || p1566_running) && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
                 bool late=(p1560_fast_left && boot_s>=330 && boot_s<345) || (p1571_watch && p1562_poster_percent>=18.0);

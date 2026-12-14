@@ -2332,6 +2332,41 @@ hakios_mali_address(uint64_t size, bool executable)
 	return address;
 }
 
+/* P1582: observational job-lock owner classes. The sample before waiting
+ * is not proof of which holder delayed the waiter. A zero class is unknown.
+ * Keep the actual lock/unlock and all MMIO/ordering checks unchanged. */
+enum { P1582_UNKNOWN, P1582_SUBMIT, P1582_GOV, P1582_GATE, P1582_UNMAP,
+       P1582_LEGACY_UNMAP, P1582_MAPPED, P1582_JOB_CLASSES };
+static unsigned p1582_job_owner;
+static uint64_t p1582_job_hold[P1582_JOB_CLASSES][3];
+static uint64_t p1582_job_wait[P1582_JOB_CLASSES][2];
+unsigned hakios_p1575_mali_profile(void);
+static uint64_t p1582_hold_begin(unsigned kind)
+{
+    if(!hakios_p1575_mali_profile() ||
+       __atomic_load_n(&p1582_job_hold[kind][0],__ATOMIC_RELAXED)>=65536u)return 0;
+    uint64_t now=mach_absolute_time();
+    __atomic_store_n(&p1582_job_owner,kind,__ATOMIC_RELEASE);
+    return now;
+}
+static void p1582_hold_end(unsigned kind,uint64_t start)
+{
+    if(!start)return;
+    uint64_t held=mach_absolute_time()-start;
+    __atomic_fetch_add(&p1582_job_hold[kind][0],1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1582_job_hold[kind][1],held,__ATOMIC_RELAXED);
+    // Writers here hold mali_job_lock, so no competing writer to this maximum.
+    if(held>__atomic_load_n(&p1582_job_hold[kind][2],__ATOMIC_RELAXED))
+        __atomic_store_n(&p1582_job_hold[kind][2],held,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1582_job_owner,P1582_UNKNOWN,__ATOMIC_RELEASE);
+}
+static void p1582_wait_sample(unsigned kind,uint64_t ticks)
+{
+    if(kind>=P1582_JOB_CLASSES)kind=P1582_UNKNOWN;
+    __atomic_fetch_add(&p1582_job_wait[kind][0],1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1582_job_wait[kind][1],ticks,__ATOMIC_RELAXED);
+}
+
 void
 hakios_mali_unmap(uint64_t gpu, uint64_t size)
 {
@@ -2343,7 +2378,7 @@ hakios_mali_unmap(uint64_t gpu, uint64_t size)
 	}
 	unmap_pages(gpu, size);
 	lck_mtx_unlock(&mali_lock);
-	lck_mtx_lock(&mali_job_lock);                   /* an entry taken out: the TLB may hold it */
+	lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_LEGACY_UNMAP);                   /* an entry taken out: the TLB may hold it */
 	lck_mtx_lock(&mali_lock);
 	/* With the G3D off (g3d_sleep=1) its MMU has nothing cached: g3d_ensure_on() does the full update when it powers on. */
 	if (p1272_mmio_ok()) {
@@ -2354,13 +2389,13 @@ hakios_mali_unmap(uint64_t gpu, uint64_t size)
          * Explicit recovery resets the GPU and rebuilds its tables. */
         (void)p1272_require_mmio();
         lck_mtx_unlock(&mali_lock);
-        lck_mtx_unlock(&mali_job_lock);
+        p1582_hold_end(P1582_LEGACY_UNMAP,hold82);lck_mtx_unlock(&mali_job_lock);
         return;
     }
 	/* only now, with nothing of the buffer left in the tables or the MMU, are its addresses free to be given again */
 	(void)mali_va_free(&mali_va, gpu, size);
 	lck_mtx_unlock(&mali_lock);
-	lck_mtx_unlock(&mali_job_lock);
+	p1582_hold_end(P1582_LEGACY_UNMAP,hold82);lck_mtx_unlock(&mali_job_lock);
 }
 
 /* BO disposal, unlike rollback of a never-submitted mapping, must retain
@@ -2383,8 +2418,10 @@ p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
     bool ok=false,on=false,off=false,asok81=true;
     bool trace81=stats && size<65536u && __atomic_fetch_add(&p1581_unmap_reserved,1u,__ATOMIC_RELAXED)<128u;
     uint64_t began81=trace81?mach_absolute_time():0,job81=0,mmu81=0,pte81=0,as81=0,start81=0;
+    unsigned owner82=trace81?__atomic_load_n(&p1582_job_owner,__ATOMIC_ACQUIRE):0;
     lck_mtx_lock(&mali_job_lock);
     if(trace81)job81=mach_absolute_time();
+    uint64_t hold82=p1582_hold_begin(P1582_UNMAP);
     lck_mtx_lock(&mali_lock);
     if(trace81)mmu81=mach_absolute_time();
     if(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE))goto out;
@@ -2413,11 +2450,12 @@ p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats)
     ok=true;
 out:
     lck_mtx_unlock(&mali_lock);
-    lck_mtx_unlock(&mali_job_lock);
+    p1582_hold_end(P1582_UNMAP,hold82);lck_mtx_unlock(&mali_job_lock);
     if(trace81){
         uint64_t total=mach_absolute_time()-began81;
         const uint64_t values[9]={1,!ok,on,off,job81-began81,mmu81-job81,pte81,as81,total};
         p1581_unmap_account(values,total);
+        p1582_wait_sample(owner82,job81-began81);
     }
     return ok;
 }
@@ -2445,17 +2483,17 @@ hakios_mali_mapped(void)
 	if (mali_fastmap) {
 		return;         /* see TRANSCFG_WALK_NC */
 	}
-	lck_mtx_lock(&mali_job_lock);
+	lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_MAPPED);
 	/* With the G3D off (g3d_sleep=1) its MMU has nothing cached; the power-on in g3d_ensure_on() updates it. */
 	if (!p1272_mmio_ok()) {
         if(!pmu || (rd(pmu,PMU_G3D_STATUS)&G3D_ON)!=0)(void)p1272_require_mmio();
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_MAPPED,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
 	lck_mtx_lock(&mali_lock);
 	as0_update(pt_transtab, pt_transcfg());
 	lck_mtx_unlock(&mali_lock);
-	lck_mtx_unlock(&mali_job_lock);
+	p1582_hold_end(P1582_MAPPED,hold82);lck_mtx_unlock(&mali_job_lock);
 }
 
 /* The entries of each level for GPU address `gpu`, as far as there are tables (with the lock held). */
@@ -2487,7 +2525,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
 	uint32_t slot = fragment ? 0 : 1, js = fragment ? JS0 : JS1, raw, status = 0;
 	bool finished;
 
-	lck_mtx_lock(&mali_job_lock);
+	lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_SUBMIT);
 	if(obs){
 		obs->attempted=!g3d_awake;
 		obs->begin=mach_absolute_time();
@@ -2510,13 +2548,13 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
 #endif
 	}
 	if (!on) {
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
 		return 0xff;
 	}
     if(p1277_dvs_live && hakios_p12714_enabled() &&
         (hakios_p12714_frame_budget()!=60 || hakios_exynos_tmu_zone_mc(2)>=70000 ||
          hakios_exynos_tmu_zone_mc(2)<1000 || hakios_exynos_tmu_age_ms()>2000)){
-        if(!p1277_dvs_fallback_locked()){lck_mtx_unlock(&mali_job_lock);return 0xff;}
+        if(!p1277_dvs_fallback_locked()){p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);return 0xff;}
     }
 	lck_mtx_lock(&mali_lock);
 	/* No previous job remains under this serialization. A stale IRQ
@@ -2572,7 +2610,7 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
             if(!high){
                 __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
                 __atomic_store_n(&mali_irq_armed,0,__ATOMIC_RELEASE);
-                lck_mtx_unlock(&mali_lock);lck_mtx_unlock(&mali_job_lock);
+                lck_mtx_unlock(&mali_lock);p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
                 return MALI_HUNG;
             }
         }
@@ -2580,14 +2618,14 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
             __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
             g3d_lab_gpu_safe=false;g3d_lab_trip(4);
             __atomic_store_n(&mali_irq_armed,0,__ATOMIC_RELEASE);
-            lck_mtx_unlock(&mali_lock);lck_mtx_unlock(&mali_job_lock);
+            lck_mtx_unlock(&mali_lock);p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
             return MALI_HUNG;
         }
         if(!as0_update(pt_transtab,pt_transcfg())){
             __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
             g3d_lab_gpu_safe=false;g3d_lab_trip(4);
             __atomic_store_n(&mali_irq_armed,0,__ATOMIC_RELEASE);
-            lck_mtx_unlock(&mali_lock);lck_mtx_unlock(&mali_job_lock);
+            lck_mtx_unlock(&mali_lock);p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
             return MALI_HUNG;
         }
         __atomic_store_n(&p1272_live,1,__ATOMIC_RELEASE);
@@ -2613,9 +2651,13 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
     }
 	__atomic_store_n(&g3d_last_busy, mach_absolute_time(), __ATOMIC_RELAXED);
 	lck_mtx_unlock(&mali_lock);
-    if(adaptive_wake && finished && !status)
-        say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",p1547_present_ticket(p1539_gpu_jobs),(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE));
-	lck_mtx_unlock(&mali_job_lock);
+    // Capture under the existing lock; format/emit outside it.
+    bool log82=adaptive_wake && finished && !status;
+    unsigned ticket82=log82?p1547_present_ticket(p1539_gpu_jobs):0;
+    unsigned grace82=log82?__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE):0;
+    p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
+    if(log82)
+        say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",ticket82,(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,grace82);
 	return status;
 }
 
@@ -3324,17 +3366,17 @@ static void
 gov_set(unsigned level)
 {
     bool switched;
-    lck_mtx_lock(&mali_job_lock);
+    lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_GOV);
     if (level == gov_level || level >= GOV_LEVELS || gov_level >= GOV_LEVELS ||
         !gov_on || !p1272_mmio_ok()) {
-        lck_mtx_unlock(&mali_job_lock);return;
+        p1582_hold_end(P1582_GOV,hold82);lck_mtx_unlock(&mali_job_lock);return;
     }
     /* Voltage first on increase, clock first on decrease. The Rev7 pilot
      * validates every supported OPP against its fixed 850mV floor. */
     if (gov_dvs && level > gov_level && gov_vsel(level) > gov_vsel(gov_level) &&
         !rail_set(gov_vsel(level))) {
         say("mali: mali_dvs: BUCK6 not raised for %u MHz: no switch\n",g3d_rates[level].mhz);
-        lck_mtx_unlock(&mali_job_lock);return;
+        p1582_hold_end(P1582_GOV,hold82);lck_mtx_unlock(&mali_job_lock);return;
     }
     pll_quiet=true;
     switched=pll_switch(&g3d_rates[level]);
@@ -3353,7 +3395,7 @@ gov_set(unsigned level)
         gov_ups += level > gov_level;
         gov_downs += level < gov_level;
         gov_level=level;gov_switches++;gov_failed=0;
-        lck_mtx_unlock(&mali_job_lock);return;
+        p1582_hold_end(P1582_GOV,hold82);lck_mtx_unlock(&mali_job_lock);return;
     }
     if(p1277_dvs_live)(void)p1277_dvs_fallback_locked();
     if ((gov_level=gov_level_now())>=GOV_LEVELS || ++gov_failed>=3) {
@@ -3369,7 +3411,7 @@ gov_set(unsigned level)
         say("mali: mali_gov: PLL_G3D did not switch to %u MHz (%u times in a row; it runs at %u MHz): the governor stops\n",
             g3d_rates[level].mhz,gov_failed,pll_mhz());
     }
-    lck_mtx_unlock(&mali_job_lock);
+    p1582_hold_end(P1582_GOV,hold82);lck_mtx_unlock(&mali_job_lock);
 }
 
 /* `busy` more of the GPU's time at `now` (mach_absolute_time); a window that has ended decides. No locks held. */
@@ -3700,22 +3742,22 @@ g3d_idle_gate(void)
 		return;
 	}
 
-	lck_mtx_lock(&mali_job_lock);
+	lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_GATE);
 	/* Recheck after locking, so a concurrent display-ON request never
 	 * authorizes a new OFF transition based on the earlier observation. */
 	if (gate_mode == 2 && hakios_display_requested_on() != 0) {
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
     now = mach_absolute_time();
-    if(gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)){lck_mtx_unlock(&mali_job_lock);return;}
+    if(gate_mode!=(g3d_lab_gate?g3d_lab_gate:2)){p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);return;}
     ms=g3d_lab_gate!=0?g3d_lab_idle_ms:g3d_sleep_ms;
     if(gate_mode==3 && ms<1500)ms=1500;
     if(gate_mode==3 && p1542_gpu_adaptive && p1539_gpu_lease)ms=__atomic_load_n(&p1542_gpu_grace,__ATOMIC_ACQUIRE);
     if(p1537_gpu_active && (gate_mode!=3 || now>=p1537_gpu_until || hakios_display_requested_on()!=1 || !p1537_gpu_thermal() ||
         !hakios_p123_input_quiet(now) ||
         (p1539_gpu_lease?(g3d_lab_off_count-p1537_gpu_off0!=p1539_gpu_jobs || p1539_gpu_jobs>=p1539_gpu_limit):g3d_lab_off_count!=p1537_gpu_off0) || p1277_dvs_live)){
-        lck_mtx_unlock(&mali_job_lock);return;
+        p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);return;
     }
 	job_age = g3d_lab_age_ms(now, __atomic_load_n(&g3d_last_busy, __ATOMIC_RELAXED));
 	frame_age = g3d_lab_age_ms(now, __atomic_load_n(&gov_frame_last, __ATOMIC_RELAXED));
@@ -3730,14 +3772,14 @@ g3d_idle_gate(void)
 		unsigned bucket=reason==S9_G3D_LAB_QUEUED?4:reason==S9_G3D_LAB_VOLTAGE?5:reason==S9_G3D_LAB_JOB_RECENT?2:reason==S9_G3D_LAB_FRAME_RECENT?3:6;
 		__atomic_fetch_add(&p148_gpu_block[bucket],1,__ATOMIC_RELAXED);
 		g3d_lab_denied_count++;
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
 	if (gate_mode == 3 && g3d_lab_last_wake_at != 0 &&
 	    g3d_lab_age_ms(now, g3d_lab_last_wake_at) < (gate_mode==3 && p1542_gpu_adaptive && p1539_gpu_lease?ms:10000u)) {
 		/* Never power-cycle the full SMC/MMU/PLL path at 10fps. */
 		g3d_lab_denied_count++;
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
 	if (gate_mode == 1) {
@@ -3748,11 +3790,11 @@ g3d_idle_gate(void)
 			say("g3d-lab: shadow eligible: no job for %llums, no frame for %llums; no power write\n",
 			    job_age, frame_age);
 		}
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
 	if (!g3d_sleep) {          /* runtime sysctl may have disabled it */
-		lck_mtx_unlock(&mali_job_lock);
+		p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 		return;
 	}
 	/* Rev7: every reset during the OFF path also needs the high rail.
@@ -3760,7 +3802,7 @@ g3d_idle_gate(void)
 	if (p1277_dvs_live) {
 		if (!p1272_power_present() || !rail_set(B6OUT_950MV)) {
 			(void)p1277_dvs_fallback_locked();
-			lck_mtx_unlock(&mali_job_lock);
+			p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 			return;
 		}
 		rail_changed=true;
@@ -3785,7 +3827,7 @@ g3d_idle_gate(void)
 		/* OFF was refused after raising the rail. Do not resume DVS
 		 * until a new boot; retain the verified stock rail. */
 		if (p1277_dvs_live && !p1277_dvs_fallback_locked()) {
-			lck_mtx_unlock(&mali_job_lock); return;
+			p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock); return;
 		}
 		if (!g3d_lab_gpu_safe && g3d_lab_protection_ok && p1272_power_present()) {
 			/* A reset may have run before DTZPC SAVE refused.
@@ -3819,7 +3861,7 @@ g3d_idle_gate(void)
 		g3d_lab_gpu_safe = false;    /* do not touch GPU MMIO in a partial PMU state */
 		say("g3d-lab: G3D PMU partial state %#x: GPU MMIO forbidden until recovery\n", state);
 	}
-	lck_mtx_unlock(&mali_job_lock);
+	p1582_hold_end(P1582_GATE,hold82);lck_mtx_unlock(&mali_job_lock);
 }
 
 /*
