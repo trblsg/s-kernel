@@ -105,6 +105,14 @@ int main(void){
  assert(p1572_late_cap(949000,0,1,390894)==949000);
  assert(p1572_late_cap(1066000,1,1,450000)==1066000);
  assert(p1572_late_cap(1066000,1,0,390894)==1066000);
+ assert(p1577_reactivation_cap(962000,1,1,324999)==962000);
+ assert(p1577_reactivation_cap(962000,1,1,325000)==858000);
+ assert(p1577_reactivation_cap(0,1,1,339888)==858000);
+ assert(p1577_reactivation_cap(741000,1,1,339888)==741000);
+ assert(p1577_reactivation_cap(1053000,0,1,339888)==1053000);
+ assert(p1577_reactivation_cap(962000,1,0,339888)==962000);
+ assert(p1577_reactivation_cap(962000,1,1,399999)==858000);
+ assert(p1577_reactivation_cap(962000,1,1,400000)==962000);
  for(unsigned cc=0;cc<256;cc++){unsigned state=cc&7;assert(p1565_cc_class(true,(uint8_t)cc)==(state<=2?state:3));assert(p1565_cc_class(false,(uint8_t)cc)==4);}
  size_t room=0;unsigned allocations=0;
  for(size_t n=0;n<506;n++){size_t next=p1564_forward_room(n,room);assert(next>n);if(next!=room)allocations++;room=next;}

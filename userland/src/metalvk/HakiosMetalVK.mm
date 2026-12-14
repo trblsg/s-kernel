@@ -103,7 +103,6 @@ static int p1569LoaderLock(unsigned phase,const char *name,uint64_t began){
     }
     close(fd);return -1;
 }
-static unsigned p1576RegistrationCredit;
 static bool p1564RegistrationOn(){
     static const bool on=[] {
         if(!p1565_poster_rank(getprogname()))return false;
@@ -341,12 +340,6 @@ openDevice(SEL why)
         if(on69 && phase65==2)delay65=delay69;
         unsigned delay70=p1570_early_stagger_us(on69,phase65,getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
         if(delay70)delay65=delay70;
-        if(on69 && phase65==2 && p1576RegistrationCredit){
-            unsigned before76=delay65;
-            delay65=p1576_remaining_us(delay65,p1576RegistrationCredit,phase65);
-            delay69=delay65;
-            say("p1576-admission: pid=%d event=cold_open original_us=%u credit_us=%u remaining_us=%u scope=existing_budget",getpid(),before76,p1576RegistrationCredit,delay65);
-        }
         if(delay65){
             uint64_t stagger69=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             usleep(delay65);
@@ -920,18 +913,14 @@ registerDevice(void)
 	if (!shown) {
 		return;
 	}
-    // Earliest Metal plugin entry, not a process-wide scheduling grant.
-    // No advisory lock held here, no wait for another process.
-    if(p1565_poster_rank(p1542_proc)>1){
-        char args76[4096]={};size_t n76=sizeof(args76)-1;
-        bool paired76=sysctlbyname("kern.bootargs",args76,&n76,NULL,0)==0 && n76<sizeof(args76) && s9_has_boot_flag(args76,"c68=1");
-        uint64_t before76=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;
-        unsigned delay76=p1576_registration_us(paired76,p1542_proc,before76);
-        if(paired76){
-            if(delay76)usleep(delay76);
-            uint64_t elapsed76=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000-before76;
-            p1576RegistrationCredit=(unsigned)(elapsed76<delay76?elapsed76:delay76);
-            say("p1576-admission: pid=%d at_us=%llu event=registration rank=%u requested_us=%u elapsed_us=%llu credit_us=%u scope=plugin_entry_not_process_launch",getpid(),(unsigned long long)before76,p1565_poster_rank(p1542_proc),delay76,(unsigned long long)elapsed76,p1576RegistrationCredit);
+    // P1576 registration delay began after the thermal stop. Restore
+    // the original bounded cold-open stagger, no registration sleep.
+    if(p1565_poster_rank(p1542_proc)){
+        char args77[4096]={};size_t n77=sizeof(args77)-1;
+        bool paired77=sysctlbyname("kern.bootargs",args77,&n77,NULL,0)==0 && n77<sizeof(args77) && s9_has_boot_flag(args77,"c68=1");
+        if(paired77){
+            uint64_t before77=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;
+            say("p1577-registration: pid=%d at_us=%llu rank=%u delay_us=0 scope=plugin_entry_not_activation_callback",getpid(),(unsigned long long)before77,p1565_poster_rank(p1542_proc));
         }
     }
 	if ((gBase = objc_getClass("_MTLDevice")) == Nil) {

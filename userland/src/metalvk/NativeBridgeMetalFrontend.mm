@@ -2616,9 +2616,11 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  p1575Work(0,"queue");
  struct p1274_stage t=p1274_stage_begin();
  unsigned trace76=p1575Collections()?++p1576QueueIds:0;if(trace76>16)trace76=0;
- uint64_t began76=trace76?nowUs():0;
- NmbQueue *handle=nmb_queue_new(gDevice);p1274_stage_end(t,6,handle!=nullptr);
- if(trace76){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=create ok=%u us=%llu",getpid(),trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76));p1575NativeRow(line);}
+ uint64_t began76=trace76?nowUs():0,cpu77=trace76?p1274_thread_ns():UINT64_MAX;
+ NmbQueue *handle=nmb_queue_new(gDevice);
+ uint64_t wall77=trace76?nowUs()-began76:0,after77=trace76?p1274_thread_ns():UINT64_MAX;
+ p1274_stage_end(t,6,handle!=nullptr);
+ if(trace76){char line[256];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=create ok=%u us=%llu runtime_wall_us=%llu runtime_cpu_ns=%llu",getpid(),trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76),(unsigned long long)wall77,(unsigned long long)(cpu77==UINT64_MAX || after77==UINT64_MAX || after77<cpu77?UINT64_MAX:after77-cpu77));p1575NativeRow(line);}
  if(!handle)return nil;
  NBQueue *queue=[NBQueue new];queue.handle=handle;queue.p1576Id=trace76;queue.p1576Born=began76;return (id<MTLCommandQueue>)queue;
 }
@@ -2976,6 +2978,10 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
  uint64_t began75=id75?nowUs():0;
  NmbSampler *handle=nmb_sampler_new(gDevice,&s);
  if(id75){char line[256];snprintf(line,sizeof(line),"p1575-vt-sampler: pid=%d id=%u event=create us=%llu ok=%u min=%llu mag=%llu mip=%llu normalized=%llu aniso=%llu",getpid(),id75,(unsigned long long)(nowUs()-began75),(unsigned)(handle!=nullptr),(unsigned long long)s.min_filter,(unsigned long long)s.mag_filter,(unsigned long long)s.mip_filter,(unsigned long long)s.normalized,(unsigned long long)s.max_anisotropy);p1575NativeRow(line);}
+ if(id75){
+  uint32_t lo77=0,hi77=0;memcpy(&lo77,&s.lod_min,sizeof(lo77));memcpy(&hi77,&s.lod_max,sizeof(hi77));
+  char line[256];snprintf(line,sizeof(line),"p1577-sampler-key: pid=%d id=%u address=%llu/%llu/%llu border=%llu compare=%llu lod_average=%llu lod_bits=%08x/%08x scope=remaining_bridge_fields",getpid(),id75,(unsigned long long)s.s_address,(unsigned long long)s.t_address,(unsigned long long)s.r_address,(unsigned long long)s.border_color,(unsigned long long)s.compare,(unsigned long long)s.lod_average,(unsigned)lo77,(unsigned)hi77);p1575NativeRow(line);
+ }
  if(!handle){NBLOG(@"native-metal: sampler refused: %@",lastError());return nil;}
  NBSampler *sampler=[NBSampler new];sampler.handle=handle;sampler.p1575Id=id75;sampler.p1575Born=began75;return (id<MTLSamplerState>)sampler;
 }
@@ -3181,7 +3187,22 @@ static void p12751_stage_observe(unsigned stage,bool begin,bool success){
 static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
  struct Query76 {uint64_t began,wall,count,failed;};
  static thread_local Query76 query76[4];
+ struct Phase77 {uint64_t at,cpu,wall,cpu_ns,count,fail,invalid;};
+ static thread_local Phase77 phase77[10];
  static thread_local uint64_t stage8wall76,stage8cpu76;
+ if(stage>=32 && stage<=41){
+  if(!stage8wall76)return;
+  auto &p=phase77[stage-32];
+  if(begin){p.at=nowUs();p.cpu=p1274_thread_ns();}
+  else if(p.at){
+   uint64_t now=nowUs(),cpu=p1274_thread_ns();
+   p.wall+=now-p.at;p.count++;p.fail+=!success;
+   if(cpu==UINT64_MAX || p.cpu==UINT64_MAX || cpu<p.cpu)p.invalid++;
+   else p.cpu_ns+=cpu-p.cpu;
+   p.at=0;
+  }
+  return;
+ }
  if(stage>=26 && stage<=29){
   if(!stage8wall76)return;
   auto &q=query76[stage-26];
@@ -3190,7 +3211,7 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
   return;
  }
  if(stage==8 && p1571OpenEnabled()){
-  if(begin){for(auto &q:query76)q={};stage8wall76=nowUs();stage8cpu76=p1274_thread_ns();}
+  if(begin){for(auto &q:query76)q={};for(auto &p:phase77)p={};stage8wall76=nowUs();stage8cpu76=p1274_thread_ns();}
   else if(stage8wall76){
    uint64_t wall=nowUs()-stage8wall76,cpu=p1274_thread_ns();
    uint64_t delta=cpu==UINT64_MAX || stage8cpu76==UINT64_MAX || cpu<stage8cpu76?UINT64_MAX:cpu-stage8cpu76;
@@ -3200,6 +3221,11 @@ static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
     (unsigned long long)query76[2].count,(unsigned long long)query76[2].wall,(unsigned long long)query76[2].failed,
     (unsigned long long)query76[3].count,(unsigned long long)query76[3].wall,(unsigned long long)query76[3].failed);
    stage8wall76=0;p1575NativeRow(line);
+   for(unsigned i=0;i<10;i++)if(phase77[i].count){
+    const auto &p=phase77[i];
+    char detail[240];snprintf(detail,sizeof(detail),"p1577-native-phase: pid=%d stage=%u count=%llu wall_us=%llu thread_cpu_ns=%llu fail=%llu cpu_invalid=%llu scope=actual_runtime_section",getpid(),i+32,(unsigned long long)p.count,(unsigned long long)p.wall,(unsigned long long)p.cpu_ns,(unsigned long long)p.fail,(unsigned long long)p.invalid);
+    p1575NativeRow(detail);
+   }
   }
  }
  if(stage>=23 && stage<=25){

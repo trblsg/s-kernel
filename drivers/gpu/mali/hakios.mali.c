@@ -850,14 +850,18 @@ pt_below(uint64_t *entry)
 /* One 4 KB page of physical memory at GPU address `gpu`, read only unless `writable` (with the lock held, or before
  * anyone else runs). */
 static bool
-map_page_entry(uint64_t gpu, uint64_t phys, bool writable, uint64_t **written)
+map_page_entry(uint64_t gpu, uint64_t phys, bool writable, bool managed_only, uint64_t **written)
 {
 	uint64_t *middle, *bottom, *entry;
 
 	if (gpu >= (1ull << GPU_VA_BITS)) {
 		return false;
 	}
-	if (phys == 0 || (!pmap_valid_address(phys) && !hakios_scanout_carved(phys) && !hakios_mfc_carved(phys))) {
+    // Private createBO already requires kernel-managed memory. Validate
+    // exactly once here; never admit either carved import exception.
+    if (managed_only) {
+        if (!phys || !pmap_valid_address(phys)) return false;
+    } else if (phys == 0 || (!pmap_valid_address(phys) && !hakios_scanout_carved(phys) && !hakios_mfc_carved(phys))) {
 		/*
 		 * The GPU is given memory the kernel manages and nothing else (not a register block, not firmware memory),
 		 * except the DPU's scan-out pool, where the display surfaces the window server draws into are.
@@ -891,7 +895,7 @@ static bool
 map_page_as(uint64_t gpu,uint64_t phys,bool writable)
 {
     uint64_t *entry=NULL;
-    if(!map_page_entry(gpu,phys,writable,&entry))return false;
+    if(!map_page_entry(gpu,phys,writable,false,&entry))return false;
     FlushPoC_DcacheRegion((vm_offset_t)entry,sizeof(*entry));
     return true;
 }
@@ -2134,7 +2138,7 @@ hakios_mali_map_private_batch(uint64_t gpu,uint64_t phys,unsigned pages)
         for(;written<span;written++){
             uint64_t p=phys+(uint64_t)(done+written)*P1572_PAGE;
             uint64_t *entry=NULL;
-            if(!pmap_valid_address(p) || !map_page_entry(at+(uint64_t)written*P1572_PAGE,p,true,&entry)){
+            if(!map_page_entry(at+(uint64_t)written*P1572_PAGE,p,true,true,&entry)){
                 ok=false;break;
             }
             if(!first)first=entry;

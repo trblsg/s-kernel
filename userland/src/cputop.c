@@ -257,6 +257,7 @@ main(int argc, char **argv)
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
+    unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
     unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};uint64_t p1575_last_second=UINT64_MAX;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
@@ -355,6 +356,7 @@ main(int argc, char **argv)
 			printf("cputop: %llu s: %.0f%% in all:", (unsigned long long)((at - start) * timebase.numer / timebase.denom / 1000000000ull),
 			    span > 0 ? 100.0 * (double)all / span : 0);
             int p1552_backboard=0,p1566_poster=0,p1566_running=0;double p1562_poster_percent=0;
+            unsigned p1577_top=0;int p1577_pid[8]={0};
 			for (int i = 0; i < n && shown < SHOWN; i++) {
 				char name[64] = "?";
 				double percent = span > 0 ? 100.0 * (double)shares[i].time / span : 0;
@@ -364,6 +366,10 @@ main(int argc, char **argv)
 				}
 				proc_name(shares[i].pid, name, sizeof(name));
                 if(p1562_cpu_on && (strstr(name,"Poster") || !strcmp(name,"PosterBoard")))p1562_poster_percent+=percent;
+                if(p1571_cpu_on && percent>=5.0){
+                    unsigned rank77=p1565_poster_rank(name);
+                    if(rank77){p1577_top|=1u<<(rank77-1);p1577_pid[rank77-1]=shares[i].pid;}
+                }
                 if(p1552 && !strcmp(name,"backboardd"))p1552_backboard=shares[i].pid;
                 if(p1566_cpu_on && percent>=10.0){if(!strcmp(name,"PosterBoard"))p1566_poster=shares[i].pid;else if(!strcmp(name,"runningboardd"))p1566_running=shares[i].pid;}
 				printf(" %s[%d] %.0f%%", name, shares[i].pid, percent);
@@ -403,6 +409,33 @@ main(int argc, char **argv)
                     int mc=p141_read_int("kern.hakios.thermal_max_mc");
                     if(mc>=1000 && mc<67000){
                         p1571_watch=true;
+                        /* Reuse the already collected proc_taskinfo samples.
+                         * A new bit is a top-list share crossing, NOT a spawn
+                         * or proof of a specific IPC request. No new thread
+                         * reads, syscalls, sampling cadence or scheduler policy. */
+                        unsigned entered77=p1577_top & ~p1577_prev_top;
+                        if(entered77 && p1577_event_budget[slot74]){
+                            p1577_event_budget[slot74]--;
+                            printf("p1577-reactivation: at=%llu prior_at=%llu mask=%02x entered=%02x left=%u hottest=%d scope=top_share_crossing_not_callback\n",
+                              (unsigned long long)at,(unsigned long long)before,p1577_top,entered77,p1577_event_budget[slot74],mc);
+                            for(unsigned r77=0;r77<8;r77++)if(p1577_pid[r77]){
+                                int found77=0;const struct sample *prev77=NULL;
+                                (void)time_before(p1577_pid[r77],&found77,&prev77);
+                                for(int i77=0;i77<count;i77++)if(now[i77].pid==p1577_pid[r77]){
+                                    const struct sample *q77=&now[i77];
+                                    bool valid77=found77 && prev77 && q77->user>=prev77->user && q77->sys>=prev77->sys &&
+                                      prev77->sent>=0 && prev77->received>=0 && prev77->faults>=0 && prev77->csw>=0 &&
+                                      q77->sent>=prev77->sent && q77->received>=prev77->received &&
+                                      q77->faults>=prev77->faults && q77->csw>=prev77->csw;
+                                    printf("p1577-reactivation-pid: at=%llu rank=%u pid=%d prior_pid_seen=%u valid=%u user_ticks=%llu sys_ticks=%llu sent=%d recv=%d faults=%d csw=%d threads=%d running=%d scope=proc_taskinfo_delta\n",
+                                      (unsigned long long)at,r77+1,p1577_pid[r77],(unsigned)found77,(unsigned)valid77,
+                                      (unsigned long long)(valid77?q77->user-prev77->user:0),(unsigned long long)(valid77?q77->sys-prev77->sys:0),
+                                      valid77?q77->sent-prev77->sent:0,valid77?q77->received-prev77->received:0,
+                                      valid77?q77->faults-prev77->faults:0,valid77?q77->csw-prev77->csw:0,q77->threads,q77->running);
+                                    break;
+                                }
+                            }
+                        }
                         bool regular75=p1575_last_second!=boot_s && p1574_budget[slot74];
                         bool event75=!regular75 && p1575_event_budget[slot74] && p1562_poster_percent>=18.0;
                         if(regular75 || event75){
@@ -414,6 +447,7 @@ main(int argc, char **argv)
                     }
                 }
             }
+            p1577_prev_top=p1577_top;
             if(p1566_cpu_on && (p1566_poster || p1566_running) && span>0){
                 uint64_t boot_s=at*timebase.numer/timebase.denom/1000000000ull;
                 bool late=(p1560_fast_left && boot_s>=330 && boot_s<345) || (p1571_watch && p1562_poster_percent>=18.0);

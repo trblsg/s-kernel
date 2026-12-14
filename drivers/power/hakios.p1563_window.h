@@ -34,6 +34,13 @@ static inline unsigned p1572_late_cap(unsigned existing,unsigned big,unsigned en
     unsigned cap=big?962000u:1053000u;
     return !existing || existing>cap?cap:existing;
 }
+/* P1577: existing BIG 858 MHz OPP before the observed 339–391s
+ * reactivation. Intersect the prior ceiling only, never change the
+ * LITTLE stock restore or thermal policy. Half-open boot-age window. */
+static inline unsigned p1577_reactivation_cap(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
+    if(!enabled || !big || ms<325000u || ms>=400000u)return existing;
+    return !existing || existing>858000u?858000u:existing;
+}
 /* P1566 uses the original busy window for safety, never subtracts
  * cluster maxima, and rejects unknown or inconsistent deltas. */
 static inline bool p1566_fg_pct(uint64_t span,uint64_t busy,uint64_t before,uint64_t after,unsigned *fg){

@@ -218,7 +218,10 @@ pub unsafe extern "C" fn nmb_device_open_observed_mode(loader:*const c_char,cach
         options.announce_each.insert(metal2vulkan_runtime::Degradation::ShadowedTexture);
         let _ = NOTICE_DIR.set(PathBuf::from(cache.to_string_lossy().into_owned()));
         if let Some(f) = observer { f(8,1,0); }
-        let device = crate::icd::with_observer(if flags&16!=0{observer}else{None},||Device::system_default_with(&options));
+        let detail77=if flags&16!=0{observer}else{None};
+        let device = crate::icd::with_observer(detail77,||if detail77.is_some(){
+            Device::system_default_with_observed(&options,detail77)
+        }else{Device::system_default_with(&options)});
         if let Some(f) = observer { f(8,0,device.is_ok() as u32); }
         Ok(boxed(NmbDevice(device.map_err(e("device"))?, std::sync::OnceLock::new(), std::sync::Mutex::new(()))))
     })

@@ -1,0 +1,130 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/create.rs b/crates/metal2vulkan-runtime/src/device/create.rs
+--- a/crates/metal2vulkan-runtime/src/device/create.rs
++++ b/crates/metal2vulkan-runtime/src/device/create.rs
+@@ -1041,6 +1041,29 @@
+ }
+ 
+ /// A device on `physical`, made from `instance`, answering at `level`.
++// P1577: scope-only observer for the bridge's real device creation.
++type P1577Observer = Option<extern "C" fn(u32, u32, u32)>;
++thread_local! {
++    static P1577_OBSERVER: std::cell::Cell<P1577Observer> = const { std::cell::Cell::new(None) };
++}
++struct P1577Scope {
++    observer: P1577Observer,
++    stage: u32,
++    ok: bool,
++}
++impl P1577Scope {
++    fn new(stage: u32) -> Self {
++        let observer = P1577_OBSERVER.with(|v| v.get());
++        if let Some(f) = observer { f(stage, 1, 0); }
++        Self { observer, stage, ok: false }
++    }
++    fn finish(mut self) { self.ok = true; }
++}
++impl Drop for P1577Scope {
++    fn drop(&mut self) {
++        if let Some(f) = self.observer { f(self.stage, 0, self.ok as u32); }
++    }
++}
+ fn create_on(
+     instance: &Arc<InstanceShared>,
+     physical: vk::PhysicalDevice,
+@@ -1049,9 +1072,12 @@
+     level: Chosen,
+ ) -> Result<Device, Error> {
+     // SAFETY: `physical` was enumerated from the instance, created at `api_version`.
++    let phase77 = P1577Scope::new(35);
+     let description =
+         unsafe { DeviceDescription::query(&instance.raw, physical, instance.api_version) }
+             .map_err(device_error)?;
++    phase77.finish();
++    let phase77 = P1577Scope::new(36);
+     // SAFETY: as above.
+     unsafe { timeline_conformant(&instance.raw, physical) }?;
+     argument_buffers_kept(&description)?;
+@@ -1070,8 +1096,12 @@
+     if !generated_commands {
+         enabled.generated_commands = None;
+     }
++    phase77.finish();
++    let phase77 = P1577Scope::new(37);
+     let compile =
+         metal2vulkan::device::Device::new(enabled.clone(), options.policy).map_err(device_error)?;
++    phase77.finish();
++    let phase77 = P1577Scope::new(38);
+     // SAFETY: as above.
+     let listed: BTreeSet<CString> =
+         unsafe { instance.raw.enumerate_device_extension_properties(physical) }
+@@ -1219,6 +1249,8 @@
+         })
+         .collect();
+     // At the user-initiated class: MoltenVK compiles its command shaders as it makes the device.
++    phase77.finish();
++    let phase77 = P1577Scope::new(39);
+     let raw = enables
+         .with_create_info(&queues, |info| {
+             let asked = super::compiles::Sent::new(info);
+@@ -1230,6 +1262,8 @@
+             })
+         })
+         .map_err(vulkan)?;
++    phase77.finish();
++    let phase77 = P1577Scope::new(40);
+     // SAFETY: the device was just created: its word is the loader's.
+     let loader_word = unsafe { LoaderWord::of_device(raw.handle()) };
+     let parts = Parts {
+@@ -1281,6 +1315,7 @@
+             });
+         }
+     }
++    phase77.finish();
+     Ok(device)
+ }
+ 
+@@ -1445,15 +1480,24 @@
+     /// whose release cannot be read, refuses every device (`Unproven`,
+     /// `Problem::HostReleaseUnmeasured`).
+     pub fn system_default_with(options: &DeviceOptions) -> Result<Device, Error> {
++        let phase77 = P1577Scope::new(32);
+         let cache = CacheSetup::of(&options.shader_cache, "system_default_with")?;
+         let level = choose(options.metal_level, Host::this(), "system_default_with")?;
++        phase77.finish();
++        let phase77 = P1577Scope::new(33);
+         let mut made = lock(&MADE);
+         let (at, instance) = group(&mut made, options)?;
++        phase77.finish();
+         let mut refusal = None;
+-        for physical in ranked(&instance, options)? {
++        let phase77 = P1577Scope::new(34);
++        let ranked77 = ranked(&instance, options)?;
++        phase77.finish();
++        for physical in ranked77 {
+             match device_of(&mut made[at], &instance, physical, options, &cache, level) {
+                 Ok(device) => {
++                    let phase77 = P1577Scope::new(41);
+                     keep_drivers_loaded(&instance.entry);
++                    phase77.finish();
+                     return Ok(device);
+                 }
+                 Err(error) => {
+@@ -1464,6 +1508,18 @@
+         Err(refusal.unwrap_or(Error::NoDevice))
+     }
+ 
++    /// Observe the existing creation path without changing its options or results.
++    /// The callback must be non-panicking and must not re-enter device creation.
++    #[doc(hidden)]
++    pub fn system_default_with_observed(options: &DeviceOptions, observer: Option<extern "C" fn(u32, u32, u32)>) -> Result<Device, Error> {
++        struct Reset(P1577Observer);
++        impl Drop for Reset {
++            fn drop(&mut self) { P1577_OBSERVER.with(|v| v.set(self.0)); }
++        }
++        let _reset = Reset(P1577_OBSERVER.with(|v| v.replace(observer)));
++        Self::system_default_with(options)
++    }
++
+     /// `MTLCopyAllDevices`: [`Device::all_with`] the default options.
+     pub fn all() -> Result<Vec<Device>, Error> {
+         Device::all_with(&DeviceOptions::default())

@@ -9,8 +9,8 @@ const cut=(a,b)=>{const i=c.indexOf(a),j=c.indexOf(b,i+1);assert(i>=0&&j>i,a);re
 const table=cut('static uint64_t *\npt_below(', '/* The entries of');
 const batch=cut('static uint64_t p1576_map[','bool\nhakios_mali_map(');
 const h=read('userland/src/metalvk/HakiosMetalVK.mm'),n=read('userland/src/metalvk/NativeBridgeMetalFrontend.mm'),icd=read('tools/metal/bridge/icd.rs');
-assert(h.indexOf('static unsigned p1576RegistrationCredit;')<h.indexOf('p1576_remaining_us('));
-assert(h.includes('p1576_registration_us(paired76,p1542_proc,before76)')&&h.includes('p1576_remaining_us(delay65,p1576RegistrationCredit,phase65)'));
+assert(h.includes('p1577-registration:')&&!h.includes('p1576RegistrationCredit'));
+assert(h.includes('if(on69 && phase65==2)delay65=delay69;'));
 for(const s of ['p1576-vt-queue:','event=buffer_create','event=buffer_release','event=commit_request','p1576-native-query:','thread_cpu_ns='])assert(n.includes(s),s);
 for(const s of ['PFN_vkGetPhysicalDeviceFeatures2','PFN_vkGetPhysicalDeviceProperties2','PFN_vkGetPhysicalDeviceFormatProperties2','PFN_vkEnumerateDeviceExtensionProperties'])assert(icd.includes(s),s);
 const header=path.join(root,'drivers/gpu/mali/hakios.p1572_batch.h').replaceAll('\\','/');
@@ -50,7 +50,7 @@ int main(){
  reset();assert(hakios_mali_map_private_batch(508*4096,0x100000,16));
  assert(hakios_p1576_map_evidence(0)==1&&hakios_p1576_map_evidence(1)==16&&hakios_p1576_map_evidence(2)==2&&!hakios_p1576_map_evidence(3));
  for(unsigned i=0;i<16;i++)assert(entry((508+i)*4096ull)==((0x100000ull+i*4096)|PTE_AF|PTE_SH_INNER|PTE_AP_RW|PTE_PAGE));
- assert(valid_calls==32&&!mali_lock&&pt_transtab==pt_root_phys);
+ assert(valid_calls==16&&!mali_lock&&pt_transtab==pt_root_phys);
  reset();assert(hakios_mali_map_private_batch(0,0x1fe000,4)==false);
  assert(hakios_p1576_map_evidence(1)==2&&hakios_p1576_map_evidence(2)==1&&hakios_p1576_map_evidence(3)==1&&!mali_lock);
  assert(entry(4096)!=0&&entry(8192)==0);

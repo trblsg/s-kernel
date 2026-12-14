@@ -44,8 +44,8 @@ static uint64_t ptes[512];static unsigned flushes;
 using vm_offset_t=uintptr_t;
 static void FlushPoC_DcacheRegion(vm_offset_t p,size_t n){assert(locked && n && n<=16*8 && p>=(uintptr_t)ptes && p+n<=(uintptr_t)(ptes+512));flushes++;}
 static bool map_page(uint64_t gpu,uint64_t phys){assert(locked && !(gpu&4095)&&pmap_valid_address(phys));return ++maps!=fail_page;}
-static bool map_page_entry(uint64_t gpu,uint64_t phys,bool writable,uint64_t **entry){
-    assert(writable);if(!map_page(gpu,phys))return false;
+static bool map_page_entry(uint64_t gpu,uint64_t phys,bool writable,bool managed_only,uint64_t **entry){
+    assert(writable&&managed_only);if(!pmap_valid_address(phys)||!map_page(gpu,phys))return false;
     *entry=&ptes[(gpu>>12)&511];**entry=phys;return true;
 }
 static bool hakios_mali_map(uint64_t gpu,uint64_t phys){lck_mtx_lock(&mali_lock);bool ok=map_page(gpu,phys);lck_mtx_unlock(&mali_lock);return ok;}

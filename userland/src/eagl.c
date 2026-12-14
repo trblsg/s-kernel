@@ -1454,6 +1454,17 @@ surface_changed(struct eagl *e, struct image *image)
      * disjoint reason; advance regular sampling on every hash. */
     bool stride_hit=p1279_gl_on && (e->p1522_hash_serial++%stride)==0;
     bool p1522_timed=mandatory || stride_hit;
+    // Observe at most eight existing large hashes in the late window.
+    // Do not force a hash, alter the sampler budget or skip any bytes.
+    static unsigned p1577_hash_rows;
+    bool sample77=false;
+    uint64_t hash77_at=0;
+    if(p1570_upload_on && p1279_gl_on && size>=1048576u &&
+       __atomic_load_n(&p1577_hash_rows,__ATOMIC_RELAXED)<8u){
+        hash77_at=now_us();
+        if(hash77_at>=325000000ull && hash77_at<400000000ull)
+            sample77=__atomic_fetch_add(&p1577_hash_rows,1u,__ATOMIC_RELAXED)<8u;
+    }
 	uint64_t hash_began = p1522_timed ? now_us() : 0;
     uint32_t p10_seed_before=p1279_gl_on?IOSurfaceGetSeed(surface):0;
     size_t hash_bytes=hash4?size:size&~(size_t)7;
@@ -1505,6 +1516,9 @@ surface_changed(struct eagl *e, struct image *image)
 		}
 	}
 	uint64_t elapsed_hash_us = p1522_timed ? now_us()-hash_began : 0;
+    if(sample77)say("p1577-hash: at_us=%llu sid=%u bytes=%zu hash_bytes=%zu wall_us=%llu hash4=%u timed=%u dirty=%u scope=existing_full_hash_not_new_read\n",
+        (unsigned long long)hash77_at,IOSurfaceGetID(surface),size,hash_bytes,
+        (unsigned long long)(now_us()-hash77_at),(unsigned)hash4,(unsigned)p1522_timed,(unsigned)(sum!=image->sum || p0_force_dirty));
     if(unrolled && p1522_timed){e->p1550_timed_bytes+=hash_bytes;e->p1550_timed_us+=elapsed_hash_us;}
     if(p12_candidate){
         bool same=sum==image->sum && !p0_force_dirty && !image->p12710_baseline_stale &&
