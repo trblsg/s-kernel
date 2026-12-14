@@ -850,7 +850,7 @@ pt_below(uint64_t *entry)
 /* One 4 KB page of physical memory at GPU address `gpu`, read only unless `writable` (with the lock held, or before
  * anyone else runs). */
 static bool
-map_page_as(uint64_t gpu, uint64_t phys, bool writable)
+map_page_entry(uint64_t gpu, uint64_t phys, bool writable, uint64_t **written)
 {
 	uint64_t *middle, *bottom, *entry;
 
@@ -884,8 +884,16 @@ map_page_as(uint64_t gpu, uint64_t phys, bool writable)
 	}
 	entry = &bottom[(gpu >> 12) & 511];
 	*entry = (phys & PTE_ADDRESS) | PTE_AF | PTE_SH_INNER | (writable ? PTE_AP_RW : PTE_AP_RO) | PTE_PAGE;
-	FlushPoC_DcacheRegion((vm_offset_t)entry, sizeof(*entry));
+    *written=entry;
 	return true;
+}
+static bool
+map_page_as(uint64_t gpu,uint64_t phys,bool writable)
+{
+    uint64_t *entry=NULL;
+    if(!map_page_entry(gpu,phys,writable,&entry))return false;
+    FlushPoC_DcacheRegion((vm_offset_t)entry,sizeof(*entry));
+    return true;
 }
 
 static bool
@@ -2101,20 +2109,44 @@ static struct {
 } last_failure;
 
 #include "hakios.p1572_batch.h"
-/* Private createBO only. Keep per-PTE validation and PoC flush exactly
- * as map_page(), one bounded lock acquisition per contiguous run.
- * Caller owns the VA until publication; failure rolls back the whole VA. */
+/* Private createBO only, VA not published. Preserve validation and
+ * table allocation/parent flushes for every entry. Flush each bounded
+ * contiguous leaf span before releasing the lock, including on failure.
+ * Caller still rolls back the entire unpublished VA on any failure. */
+static uint64_t p1576_map[4];
+uint64_t hakios_p1576_map_evidence(unsigned i);
+uint64_t hakios_p1576_map_evidence(unsigned i){
+    return i<4?__atomic_load_n(&p1576_map[i],__ATOMIC_RELAXED):0;
+}
 bool
 hakios_mali_map_private_batch(uint64_t gpu,uint64_t phys,unsigned pages)
 {
     if(!p1572_batch_range(gpu,phys,pages,1ull<<GPU_VA_BITS))return false;
     bool ok=true;
+    unsigned done=0,flushes=0;
     lck_mtx_lock(&mali_lock);
-    for(unsigned i=0;i<pages && ok;i++){
-        uint64_t p=phys+(uint64_t)i*P1572_PAGE;
-        ok=pmap_valid_address(p) && map_page(gpu+(uint64_t)i*P1572_PAGE,p);
+    while(done<pages && ok){
+        uint64_t at=gpu+(uint64_t)done*P1572_PAGE;
+        unsigned span=512u-((at>>12)&511u);
+        if(span>pages-done)span=pages-done;
+        uint64_t *first=NULL;
+        unsigned written=0;
+        for(;written<span;written++){
+            uint64_t p=phys+(uint64_t)(done+written)*P1572_PAGE;
+            uint64_t *entry=NULL;
+            if(!pmap_valid_address(p) || !map_page_entry(at+(uint64_t)written*P1572_PAGE,p,true,&entry)){
+                ok=false;break;
+            }
+            if(!first)first=entry;
+        }
+        if(written){FlushPoC_DcacheRegion((vm_offset_t)first,written*sizeof(*first));flushes++;}
+        done+=written;
     }
     lck_mtx_unlock(&mali_lock);
+    __atomic_fetch_add(&p1576_map[0],1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1576_map[1],done,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1576_map[2],flushes,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1576_map[3],!ok,__ATOMIC_RELAXED);
     return ok;
 }
 

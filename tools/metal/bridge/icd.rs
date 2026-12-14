@@ -92,6 +92,39 @@ unsafe extern "system" fn create_device75(physical:ash::vk::PhysicalDevice,info:
     let obs=first(25);begin(obs,25);
     let rc=unsafe{f(physical,info,alloc,out)};end(obs,25,rc.as_raw()>=0);rc
 }
+// P1576: aggregate actual query calls during observed device creation.
+static FEATURES76: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+unsafe extern "system" fn features76(physical:ash::vk::PhysicalDevice,out:*mut ash::vk::PhysicalDeviceFeatures2<'_>){
+    let ptr=FEATURES76.load(Ordering::Acquire);
+    if ptr.is_null(){return;}
+    let f:ash::vk::PFN_vkGetPhysicalDeviceFeatures2=unsafe{std::mem::transmute(ptr)};
+    let obs=OBSERVER.with(|v|v.get());begin(obs,26);
+    unsafe{f(physical,out)};end(obs,26,true);
+}
+static PROPERTIES76: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+unsafe extern "system" fn properties76(physical:ash::vk::PhysicalDevice,out:*mut ash::vk::PhysicalDeviceProperties2<'_>){
+    let ptr=PROPERTIES76.load(Ordering::Acquire);
+    if ptr.is_null(){return;}
+    let f:ash::vk::PFN_vkGetPhysicalDeviceProperties2=unsafe{std::mem::transmute(ptr)};
+    let obs=OBSERVER.with(|v|v.get());begin(obs,27);
+    unsafe{f(physical,out)};end(obs,27,true);
+}
+static FORMAT76: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+unsafe extern "system" fn format76(physical:ash::vk::PhysicalDevice,format:ash::vk::Format,out:*mut ash::vk::FormatProperties2<'_>){
+    let ptr=FORMAT76.load(Ordering::Acquire);
+    if ptr.is_null(){return;}
+    let f:ash::vk::PFN_vkGetPhysicalDeviceFormatProperties2=unsafe{std::mem::transmute(ptr)};
+    let obs=OBSERVER.with(|v|v.get());begin(obs,28);
+    unsafe{f(physical,format,out)};end(obs,28,true);
+}
+static EXTENSIONS76: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+unsafe extern "system" fn extensions76(physical:ash::vk::PhysicalDevice,layer:*const c_char,count:*mut u32,out:*mut ash::vk::ExtensionProperties)->ash::vk::Result{
+    let ptr=EXTENSIONS76.load(Ordering::Acquire);
+    if ptr.is_null(){return ash::vk::Result::ERROR_INITIALIZATION_FAILED;}
+    let f:ash::vk::PFN_vkEnumerateDeviceExtensionProperties=unsafe{std::mem::transmute(ptr)};
+    let obs=OBSERVER.with(|v|v.get());begin(obs,29);
+    let rc=unsafe{f(physical,layer,count,out)};end(obs,29,rc.as_raw()>=0);rc
+}
 fn wrap_create75(symbol:&CStr,raw:VoidFunction)->VoidFunction{
     if !OBSERVER.with(|v|v.get().is_some()){return raw;}
     let Some(original)=raw else{return raw};
@@ -99,6 +132,10 @@ fn wrap_create75(symbol:&CStr,raw:VoidFunction)->VoidFunction{
         b"vkCreateInstance"=>{let f:ash::vk::PFN_vkCreateInstance=create_instance75;(&CREATE_INSTANCE75,Some(unsafe{std::mem::transmute(f)}))},
         b"vkEnumeratePhysicalDevices"=>{let f:ash::vk::PFN_vkEnumeratePhysicalDevices=enum_physical75;(&ENUM_PHYSICAL75,Some(unsafe{std::mem::transmute(f)}))},
         b"vkCreateDevice"=>{let f:ash::vk::PFN_vkCreateDevice=create_device75;(&CREATE_DEVICE75,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkGetPhysicalDeviceFeatures2"=>{let f:ash::vk::PFN_vkGetPhysicalDeviceFeatures2=features76;(&FEATURES76,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkGetPhysicalDeviceProperties2"=>{let f:ash::vk::PFN_vkGetPhysicalDeviceProperties2=properties76;(&PROPERTIES76,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkGetPhysicalDeviceFormatProperties2"=>{let f:ash::vk::PFN_vkGetPhysicalDeviceFormatProperties2=format76;(&FORMAT76,Some(unsafe{std::mem::transmute(f)}))},
+        b"vkEnumerateDeviceExtensionProperties"=>{let f:ash::vk::PFN_vkEnumerateDeviceExtensionProperties=extensions76;(&EXTENSIONS76,Some(unsafe{std::mem::transmute(f)}))},
         _=>return raw,
     };
     let ptr=original as *mut c_void;

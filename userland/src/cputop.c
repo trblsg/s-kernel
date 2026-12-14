@@ -22,6 +22,7 @@
 #include <errno.h>
 #include "p1274_user.h"
 #include "p127542_audio.h"
+#include "metalvk/p1564_init.h"
 
 /* libproc's, which the iPhoneOS SDK does not declare (XNU's bsd/sys/proc_info.h, libsyscall/wrappers/libproc) */
 #define PROC_ALL_PIDS           1
@@ -255,6 +256,7 @@ main(int argc, char **argv)
     const bool p1552=looks==0 && seconds==5 && p1552_boot();
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
+    unsigned p1576_birth_budget=32;
     unsigned p1574_budget[3]={50,50,50},p1575_event_budget[3]={8,8,8};uint64_t p1575_last_second=UINT64_MAX;bool p1571_watch=false;
     bool audio_enabled=looks==0 && seconds<=5 && geteuid()==0 && audio_read("kern.hakios.p12754_revision")>=3;
 	for (unsigned look = 0; looks == 0 || look <= looks; look++) {
@@ -290,6 +292,16 @@ main(int argc, char **argv)
 				int found;
 				const struct sample *prior=NULL;
 				uint64_t then = time_before(now[i].pid, &found,&prior);
+                if(p1571_cpu_on && !found && p1576_birth_budget &&
+                   at>=before && (double)at*timebase.numer/timebase.denom>=300000000000.0 &&
+                   (double)at*timebase.numer/timebase.denom<450000000000.0){
+                    char name76[64]={};
+                    if(proc_name(now[i].pid,name76,sizeof(name76))>0 && p1565_poster_rank(name76)){
+                        p1576_birth_budget--;
+                        printf("p1576-poster-seen: at=%llu prior_at=%llu pid=%d proc=%s cpu_ticks=%llu scope=new_to_sampler_not_launch_time\n",
+                          (unsigned long long)at,(unsigned long long)before,now[i].pid,name76,(unsigned long long)now[i].time);
+                    }
+                }
 				if((p1274_observe || p12751_observe) && (!found || now[i].time>then)){
 					char name[64]={0};
 					if(proc_name(now[i].pid,name,sizeof(name))>0){

@@ -62,6 +62,15 @@ static inline unsigned p1569_stagger_us(bool enabled,unsigned phase,const char *
     unsigned delay=(rank-1)*90000u;
     return 380000000ull-now>delay?delay:0;
 }
+/* P1576: move half of the existing late stagger to plugin registration.
+ * This is not a process launch gate. No extra requested delay, no lock
+ * or sleep for PosterBoard, SpringBoard, or other critical services. */
+static inline unsigned p1576_registration_us(bool paired,const char *name,uint64_t now){
+    return p1569_stagger_us(paired,2,name,now)/2u;
+}
+static inline unsigned p1576_remaining_us(unsigned delay,unsigned credit,unsigned phase){
+    return phase==2?(credit>=delay?0:delay-credit):delay;
+}
 /* Early extension cold-open only; bounded below the existing 80ms
  * coordination budget. No SpringBoard, PosterBoard or critical service delay. */
 static inline unsigned p1570_early_stagger_us(bool enabled,unsigned phase,const char *name,uint64_t now){

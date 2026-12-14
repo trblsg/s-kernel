@@ -6,7 +6,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const src=read('userland/src/metalvk/HakiosMetalVK.mm');
 const header=read('userland/src/metalvk/p1564_init.h');
-const a=src.indexOf('static int p1569LoaderLock('),b=src.indexOf('static bool p1564RegistrationOn()',a);
+const a=src.indexOf('static int p1569LoaderLock('),b=src.indexOf('static unsigned p1576RegistrationCredit;',a);
 assert(a>=0&&b>a);
 const acquire=src.indexOf('int lock69=coordinate69?p1569LoaderLock');
 const load=src.indexOf('opener=dlopen(path, RTLD_NOW | RTLD_LOCAL);',acquire);

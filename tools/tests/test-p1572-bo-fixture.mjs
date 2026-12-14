@@ -6,7 +6,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios.mali.cpp');
 const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);return s.slice(i,j)};
-const batch=cut(c,'bool\nhakios_mali_map_private_batch','bool\nhakios_mali_map(');
+const batch=cut(c,'static uint64_t p1576_map[','bool\nhakios_mali_map(');
 const impl=cut(cpp,'struct mali_buffer *\nHakiosMaliUserClient::newBuffer','/* Monotonic counters survive a lost serial prefix.');
 const counters=cut(cpp,'static uint64_t p1573_bo[','static uint64_t p1573_elapsed(');
 const lifetime=cut(cpp,'static uint64_t p1574_lifetime[','static bool p11_dispose(');
@@ -40,7 +40,14 @@ static uint64_t base=0x2000000,unmap_size,now;
 static void lck_mtx_lock(unsigned *){assert(!locked);locked=true;locks++;}
 static void lck_mtx_unlock(unsigned *){assert(locked);locked=false;unlock_count++;}
 static bool pmap_valid_address(uint64_t p){return p>=0x100000 && p<0x200000;}
+static uint64_t ptes[512];static unsigned flushes;
+using vm_offset_t=uintptr_t;
+static void FlushPoC_DcacheRegion(vm_offset_t p,size_t n){assert(locked && n && n<=16*8 && p>=(uintptr_t)ptes && p+n<=(uintptr_t)(ptes+512));flushes++;}
 static bool map_page(uint64_t gpu,uint64_t phys){assert(locked && !(gpu&4095)&&pmap_valid_address(phys));return ++maps!=fail_page;}
+static bool map_page_entry(uint64_t gpu,uint64_t phys,bool writable,uint64_t **entry){
+    assert(writable);if(!map_page(gpu,phys))return false;
+    *entry=&ptes[(gpu>>12)&511];**entry=phys;return true;
+}
 static bool hakios_mali_map(uint64_t gpu,uint64_t phys){lck_mtx_lock(&mali_lock);bool ok=map_page(gpu,phys);lck_mtx_unlock(&mali_lock);return ok;}
 static bool hakios_mali_map_read_only(uint64_t gpu,uint64_t phys){ro_maps++;return hakios_mali_map(gpu,phys);}
 static uint64_t hakios_mali_address(uint64_t,bool){return base;}
@@ -91,7 +98,7 @@ public:
     IOReturn createBO(drm_panfrost_create_bo *);
 };
 `.replace('uint64_t *=nullptr','uint64_t * =nullptr')+batch+impl+counters+lifetime+create+`
-static void reset(){maps=locks=unlock_count=queries=unmaps=publishes=ro_maps=fail_page=0;unmap_size=0;gMaliBuffers=0;locked=false;base=0x2000000;}
+static void reset(){maps=locks=unlock_count=queries=unmaps=publishes=ro_maps=fail_page=flushes=0;unmap_size=0;gMaliBuffers=0;locked=false;base=0x2000000;}
 int main(){
     assert(p1572_segment_pages(0x100000,65536,65536)==16);
     assert(p1572_segment_pages(0x100000,65536,12288)==3);
@@ -102,7 +109,7 @@ int main(){
     assert(!p1572_batch_range(0x2000000,UINT64_MAX-4095,2,1ull<<35));
     reset();IOMemoryDescriptor mem;uint32_t h=0;uint64_t stats[5]={};
     HakiosMaliUserClient a;auto *b=a.newBuffer(&mem,0,131072,&h,0,true,stats);
-    assert(b&&maps==32&&queries==2&&locks==2&&unlock_count==2&&publishes==1&&stats[3]==2&&stats[4]==32);
+    assert(b&&maps==32&&queries==2&&locks==2&&unlock_count==2&&publishes==1&&stats[3]==2&&stats[4]==32&&flushes==2);
     reset();HakiosMaliUserClient legacy;
     assert(legacy.newBuffer(&mem,0,131072,&h,0));assert(maps==32&&queries==32&&locks==32&&publishes==1);
     reset();HakiosMaliUserClient split;mem.run=16384;
@@ -112,12 +119,14 @@ int main(){
     reset();HakiosMaliUserClient offset;
     assert(offset.newBuffer(&mem,4096,65536,&h,0,true));assert(queries==16&&locks==16);
     reset();HakiosMaliUserClient fault;fail_page=3;
-    assert(!fault.newBuffer(&mem,0,65536,&h,0,true));assert(maps==3&&unmaps==1&&unmap_size==65536&&!publishes&&!locked);
+    assert(!fault.newBuffer(&mem,0,65536,&h,0,true));assert(maps==3&&flushes==1&&unmaps==1&&unmap_size==65536&&!publishes&&!locked);
     assert(!fault.fBuffers[0].address&&!fault.fBuffers[0].memory);
     reset();HakiosMaliUserClient bad;mem.invalid_at=16384;
     assert(!bad.newBuffer(&mem,0,65536,&h,0,true));assert(maps==4&&unmaps==1&&!publishes&&!locked);
     reset();assert(!hakios_mali_map_private_batch(base,0x1ff000,2));assert(maps==1&&locks==1&&unlock_count==1);
     reset();assert(!hakios_mali_map_private_batch(base,0x100000,17));assert(!locks&&!maps);
+    reset();assert(hakios_mali_map_private_batch(base+508*4096,0x100000,16));assert(maps==16&&flushes==2&&locks==1);
+    assert(hakios_p1576_map_evidence(1)>0&&hakios_p1576_map_evidence(2)>0&&hakios_p1576_map_evidence(3)>0&&hakios_p1576_map_evidence(4)==0);
     reset();drm_panfrost_create_bo r={131072,0,0,0};HakiosMaliUserClient fresh;
     assert(fresh.createBO(&r)==0&&r.handle==1&&r.offset==base);
     assert(HakiosMaliP1573BO(0)==1&&HakiosMaliP1573BO(1)==1&&HakiosMaliP1573BO(2)==1);

@@ -75,7 +75,7 @@ static bool p1575Collections(){
 static void p1575NativeRow(const char *line){
  if(native_bridge_metal_log_hook)native_bridge_metal_log_hook(line);else NSLog(@"%s",line);
 }
-static std::atomic<unsigned> p1575SamplerIds,p1575FirstWork[3];
+static std::atomic<unsigned> p1575SamplerIds,p1575FirstWork[3],p1576QueueIds,p1576BufferIds;
 static void p1575Work(unsigned kind,const char *what){
  if(p1575Collections() && !p1575FirstWork[kind].exchange(1)){
   char line[192];snprintf(line,sizeof(line),"p1575-vt-work: pid=%d at=%llu kind=%s scope=first_resource_request_not_gpu_execution",getpid(),(unsigned long long)mach_absolute_time(),what);p1575NativeRow(line);
@@ -1366,6 +1366,9 @@ static void s9P11Trace(const char *event,id object,void *handle,id dictionary,bo
 }
 @interface NBQueue : NBObject
 @property(nonatomic) NmbQueue *handle;
+@property(nonatomic) unsigned p1576Id;
+@property(nonatomic) uint64_t p1576Born;
+@property(nonatomic) unsigned p1576Buffers;
 @property(atomic,strong) dispatch_queue_t completionQueue;   // SPI: where command buffers' handlers run (nil: the runtime's thread)
 @end
 @interface NBCommandBuffer : NBObject {
@@ -1378,6 +1381,7 @@ static void s9P11Trace(const char *event,id object,void *handle,id dictionary,bo
  BOOL earlyEligible;   // made by the render server's thread: its completed handlers may run at submission (see fireEarly)
 }
 @property(nonatomic) NmbCommandBuffer *handle;
+@property(nonatomic) unsigned p1576Id;
 @property(nonatomic,strong) NBQueue *queue;
 @property(atomic,copy) NSString *encodeFailure;
 @property(atomic) BOOL committed,failedLocally;
@@ -1842,6 +1846,7 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
  return self;
 }
 - (void)dealloc {
+ if(_p1576Id){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u buffer=%u event=buffer_release committed=%u age_us=%llu",getpid(),_queue.p1576Id,_p1576Id,(unsigned)self.committed,(unsigned long long)(nowUs()-createdUs));p1575NativeRow(line);}
  if(_s9UserDictionary) s9P11Trace("command-dealloc",self,_handle,_s9UserDictionary,false);
  nmb_command_buffer_release(_handle);
 }
@@ -2067,6 +2072,7 @@ extern "C" void NBWaitInFlight(uint64_t beforeUs);
  if(_s9UserDictionary) s9P11Trace("command-commit",self,_handle,_s9UserDictionary,false);
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
  self.committed=YES;
+ if(_p1576Id){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u buffer=%u event=commit_request draws=%u dispatches=%u blits=%u scope=not_gpu_completion",getpid(),_queue.p1576Id,_p1576Id,encodedWork.draws,encodedWork.dispatches,encodedWork.blits);p1575NativeRow(line);}
  self.committedUs=nowUs();
  commitCpu=threadCpuUs();commitTid=threadIdLow();sampleWindowClose();
  {
@@ -2178,12 +2184,19 @@ static void completed(void *context) {
 }
 
 @implementation NBQueue
-- (void)dealloc {nmb_queue_release(_handle);}
+- (void)dealloc {
+ if(_p1576Id){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=release buffers=%u age_us=%llu",getpid(),_p1576Id,self.p1576Buffers,(unsigned long long)(nowUs()-_p1576Born));p1575NativeRow(line);}
+ nmb_queue_release(_handle);
+}
 - (void)insertDebugCaptureBoundary {}   // GPU capture tools only
 - (id<MTLCommandBuffer>)commandBuffer {
+ unsigned trace76=_p1576Id?++p1576BufferIds:0;if(trace76>32)trace76=0;
+ uint64_t began76=trace76?nowUs():0;
  NmbCommandBuffer *handle=nmb_command_buffer_new(_handle);
+ if(trace76){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u buffer=%u event=buffer_create ok=%u us=%llu",getpid(),_p1576Id,trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76));p1575NativeRow(line);}
  if(!handle){NBLOG(@"native-metal: commandBuffer refused: %@",lastError());return nil;}
- NBCommandBuffer *commandBuffer=[NBCommandBuffer new];commandBuffer.handle=handle;commandBuffer.queue=self;return (id<MTLCommandBuffer>)commandBuffer;
+ if(_p1576Id)@synchronized(self){self.p1576Buffers++;}
+ NBCommandBuffer *commandBuffer=[NBCommandBuffer new];commandBuffer.handle=handle;commandBuffer.queue=self;commandBuffer.p1576Id=trace76;return (id<MTLCommandBuffer>)commandBuffer;
 }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {return [self commandBuffer];}
 - (void)setSubmissionQueue:(dispatch_queue_t)queue {(void)queue;}   // submission happens on the caller's thread here
@@ -2602,8 +2615,12 @@ static void p1273LayoutPlan(MTLTextureDescriptor *d,unsigned selector,bool backe
 - (id<MTLCommandQueue>)newCommandQueue {
  p1575Work(0,"queue");
  struct p1274_stage t=p1274_stage_begin();
- NmbQueue *handle=nmb_queue_new(gDevice);p1274_stage_end(t,6,handle!=nullptr);if(!handle)return nil;
- NBQueue *queue=[NBQueue new];queue.handle=handle;return (id<MTLCommandQueue>)queue;
+ unsigned trace76=p1575Collections()?++p1576QueueIds:0;if(trace76>16)trace76=0;
+ uint64_t began76=trace76?nowUs():0;
+ NmbQueue *handle=nmb_queue_new(gDevice);p1274_stage_end(t,6,handle!=nullptr);
+ if(trace76){char line[192];snprintf(line,sizeof(line),"p1576-vt-queue: pid=%d queue=%u event=create ok=%u us=%llu",getpid(),trace76,(unsigned)(handle!=nullptr),(unsigned long long)(nowUs()-began76));p1575NativeRow(line);}
+ if(!handle)return nil;
+ NBQueue *queue=[NBQueue new];queue.handle=handle;queue.p1576Id=trace76;queue.p1576Born=began76;return (id<MTLCommandQueue>)queue;
 }
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)d {
  if(!d)return nil;
@@ -3162,6 +3179,29 @@ static void p12751_stage_observe(unsigned stage,bool begin,bool success){
  }
 }
 static void p1274OpenObserver(uint32_t stage,uint32_t begin,uint32_t success) {
+ struct Query76 {uint64_t began,wall,count,failed;};
+ static thread_local Query76 query76[4];
+ static thread_local uint64_t stage8wall76,stage8cpu76;
+ if(stage>=26 && stage<=29){
+  if(!stage8wall76)return;
+  auto &q=query76[stage-26];
+  if(begin)q.began=nowUs();
+  else if(q.began){q.wall+=nowUs()-q.began;q.count++;q.failed+=!success;q.began=0;}
+  return;
+ }
+ if(stage==8 && p1571OpenEnabled()){
+  if(begin){for(auto &q:query76)q={};stage8wall76=nowUs();stage8cpu76=p1274_thread_ns();}
+  else if(stage8wall76){
+   uint64_t wall=nowUs()-stage8wall76,cpu=p1274_thread_ns();
+   uint64_t delta=cpu==UINT64_MAX || stage8cpu76==UINT64_MAX || cpu<stage8cpu76?UINT64_MAX:cpu-stage8cpu76;
+   char line[384];snprintf(line,sizeof(line),"p1576-native-query: pid=%d wall_us=%llu thread_cpu_ns=%llu features=%llu/%llu/%llu properties=%llu/%llu/%llu formats=%llu/%llu/%llu extensions=%llu/%llu/%llu scope=count_wall_us_fail_not_all_stage8",getpid(),(unsigned long long)wall,(unsigned long long)delta,
+    (unsigned long long)query76[0].count,(unsigned long long)query76[0].wall,(unsigned long long)query76[0].failed,
+    (unsigned long long)query76[1].count,(unsigned long long)query76[1].wall,(unsigned long long)query76[1].failed,
+    (unsigned long long)query76[2].count,(unsigned long long)query76[2].wall,(unsigned long long)query76[2].failed,
+    (unsigned long long)query76[3].count,(unsigned long long)query76[3].wall,(unsigned long long)query76[3].failed);
+   stage8wall76=0;p1575NativeRow(line);
+  }
+ }
  if(stage>=23 && stage<=25){
   // Exact Vulkan create/enumerate calls, first occurrence only.
   static thread_local uint64_t start75[3];

@@ -44,6 +44,16 @@ int main(void){
  assert(!p1569_stagger_us(false,2,"WeatherPoster",337000000));
  assert(!p1569_stagger_us(true,2,"ExtragalacticPoster",379900000));
  assert(!p1569_stagger_us(true,2,"backboardd",337000000));
+ assert(p1576_registration_us(true,"CollectionsPoster",337000000)==45000);
+ assert(p1576_registration_us(true,"ExtragalacticPoster",337000000)==315000);
+ assert(!p1576_registration_us(true,"PosterBoard",337000000));
+ assert(!p1576_registration_us(true,"SpringBoard",337000000));
+ assert(!p1576_registration_us(false,"CollectionsPoster",337000000));
+ assert(!p1576_registration_us(true,"CollectionsPoster",314999999));
+ assert(!p1576_registration_us(true,"CollectionsPoster",380000000));
+ assert(p1576_remaining_us(90000,45000,2)==45000);
+ assert(!p1576_remaining_us(90000,100000,2));
+ assert(p1576_remaining_us(90000,45000,3)==90000);
  assert(p1571_open_phase(true,true,"WeatherPoster",90000000)==3);
  assert(p1571_open_phase(true,true,"WeatherPoster",337000000)==2);
  assert(p1571_open_phase(true,true,"WeatherPoster",380000000)==3);
