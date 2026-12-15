@@ -19,6 +19,17 @@ function openFile(p){
   return b;
  },close(){fs.closeSync(fd);}};
 }
+// P1590 records only call instruction class and target (if direct), not
+// machine-code bytes. An ARM64 return address points after BL/BLR.
+export function callsiteWitness(read,base,offset,size){
+ if(offset<4||offset>=size||offset%4)return {offset:hex(offset),kind:'OUT_OF_RANGE'};
+ try{
+  const word=U32(read(base+offset-4,4),0);
+  if((word>>>26)===0x25){const delta=((word&0x03ffffff)<<6>>6)*4;return {offset:hex(offset),kind:'BL',target:hex(base+offset-4+delta)};}
+  if(((word&0xfffffc1f)>>>0)===0xd63f0000)return {offset:hex(offset),kind:'BLR'};
+  return {offset:hex(offset),kind:'NOT_CALL'};
+ }catch(e){return {offset:hex(offset),kind:'UNREADABLE'};}
+}
 function header(read,addr){
  const h=read(addr,32);
  if(U32(h,0)!==0xfeedfacf||U32(h,4)!==0x0100000c)throw Error('not arm64 Mach-O');
@@ -172,6 +183,10 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
       return readVa(mh.link.vm+off-mh.link.fo,n);
      }));
     }
+    if(imagePath.endsWith('/CoreFoundation.framework/CoreFoundation')&&mh.uuid==='14b73572a1bc3c77a58aa64a28663d46')
+     entry.p1590Callsites=[callsiteWitness(readVa,mh.text.vm,0xbb8e8,mh.text.len)];
+    if(imagePath.endsWith('/PosterBoard.framework/PosterBoard'))
+     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
     images.push(entry);
    }catch(e){if(errors.length<100)errors.push('cache image '+i+': '+e.message);}
   }
@@ -188,7 +203,14 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
     let f;try{
      f=openFile(p);const mh=header((o,n)=>f.read(o,n),0);
      const row={path:path.relative(rootDir,p).split(path.sep).join('/'),uuid:mh.uuid,base:hex(mh.text.vm),size:hex(mh.text.len)};
-     if(mainNames.has(e.name))mains.push({...row,...detail(mh,(o,n)=>f.read(o,n))});
+     if(mainNames.has(e.name)){
+      const main={...row,...detail(mh,(o,n)=>f.read(o,n))};
+      if(e.name==='locationd'&&mh.uuid==='9d82fa3bf3c7355cb696e235718bea1c'){
+       const readText=(a,n)=>f.read(mh.text.fo+a-mh.text.vm,n);
+       main.p1590Callsites=[0x1fadf8,0x1c210c,0x1c02f4,0x1c028c,0x1bf45c,0x1bf650].map(o=>callsiteWitness(readText,mh.text.vm,o,mh.text.len));
+      }
+      mains.push(main);
+     }
      else modules.push({...row,...(e.name.startsWith('libhakios')||selected.test(e.name)?detail(mh,(o,n)=>f.read(o,n)):{})});
     }
     catch(err){if(errors.length<100)errors.push('main '+e.name+': '+err.message);}finally{if(f)f.close();}
@@ -213,5 +235,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   result.kernel={commit:kernelCommit,uuid:meta.uuid,sha256:meta.shipped_sha256,sections:meta.executable_sections,symbols};
  }
  fs.writeFileSync(out,zlib.gzipSync(JSON.stringify(result),{level:6}));
+ for(const i of [...result.mains,...result.cache.images].filter(i=>i.p1590Callsites))
+  console.log('p1590-build-callsite: image='+i.path+' uuid='+i.uuid+' rows='+JSON.stringify(i.p1590Callsites));
  console.log('P1588 symbol metadata: cache='+result.cache.status+' images='+result.cache.images.length+' main='+result.mains.length+' errors='+result.errors.length);
 }

@@ -85,10 +85,15 @@ int main(void){
  hakios_p1589_namei("/private/var/db/dslocal/test",sizeof("/private/var/db/dslocal/test"));
  hakios_p1589_namei("/private/var/mobile/Library/Preferences/test",sizeof("/private/var/mobile/Library/Preferences/test"));
  assert(co->path_classes[2]==1&&co->path_classes[3]==1&&co->path_classes[5]==1);
+ assert(p1589_path_class("/private/etc/master.passwd",sizeof("/private/etc/master.passwd"))==13);
+ assert(p1589_path_class("/etc/pwd.db",sizeof("/etc/pwd.db"))==14);
+ assert(p1589_path_class("/private/var/mobile/Library/PosterBoard/test",sizeof("/private/var/mobile/Library/PosterBoard/test"))==18);
+ assert(p1589_path_class("/var/mobile/Containers/Data/test",sizeof("/var/mobile/Containers/Data/test"))==20);
+ assert(p1589_path_class("/private/var/mobile/Library/Caches/test",sizeof("/private/var/mobile/Library/Caches/test"))==6);
  hakios_p1588_set_phase(2);
  strcpy(proc.p_comm,"PosterBoard");hakios_p1588_ipc_recv(99,12,0,2);
  assert(p1589_edge_head==1&&p1589_edges[0].identity==123);
- hakios_p1589_dump_edges(1,wall,wall,emit);
+ unsigned edge_lines=lines;hakios_p1589_dump_edges(1,wall,wall,emit);assert(lines==edge_lines+3);
  strcpy(proc.p_comm,"locationd");
  wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);
  wall+=260000;th.state=TH_IDLE;hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_idle[0]==1);th.state=0;

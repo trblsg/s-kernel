@@ -11,7 +11,7 @@
 #define P1588_CODES 640u
 #define P1589_EVENTS 4u
 #define P1589_PHASES (2u+P1589_EVENTS)
-#define P1589_PATH_CLASSES 13u
+#define P1589_PATH_CLASSES 26u
 extern uint64_t hakios_p1589_task_identity(void);
 #define P1588_IPC 128u
 #define P1588_STACKS 32u
@@ -80,7 +80,28 @@ static struct p1588_cohort *p1588_cohort(unsigned slot){
 static unsigned p1589_path_class(const char *p,size_t n){
     if(!p||!n||p[n-1]!=0)return 0;
     if(p[0]!='/')return 1;
-    if(!strcmp(p,"/etc/passwd")||!strcmp(p,"/etc/group")||!strcmp(p,"/private/etc/passwd")||!strcmp(p,"/private/etc/group"))return 2;
+    /* Fixed public path categories only. No name, hash or user identifiers.
+     * Normalise the system's /private alias before matching. */
+    if(!strncmp(p,"/private/etc/",sizeof("/private/etc/")-1)||
+       !strncmp(p,"/private/var/",sizeof("/private/var/")-1))p+=sizeof("/private")-1;
+    if(!strcmp(p,"/etc/master.passwd"))return 13;
+    if(!strcmp(p,"/etc/pwd.db")||!strcmp(p,"/etc/spwd.db"))return 14;
+    if(!strcmp(p,"/etc/hosts"))return 15;
+    if(!strcmp(p,"/etc/services")||!strcmp(p,"/etc/protocols")||!strcmp(p,"/etc/networks"))return 16;
+    if(!strcmp(p,"/etc/nsswitch.conf")||!strcmp(p,"/etc/resolv.conf"))return 17;
+    if(!strncmp(p,"/var/mobile/Library/PosterBoard/",sizeof("/var/mobile/Library/PosterBoard/")-1)||
+       !strcmp(p,"/var/mobile/Library/PosterBoard"))return 18;
+    if(!strncmp(p,"/var/mobile/Library/Wallpaper/",sizeof("/var/mobile/Library/Wallpaper/")-1)||
+       !strncmp(p,"/var/mobile/Library/Wallpapers/",sizeof("/var/mobile/Library/Wallpapers/")-1))return 19;
+    if(!strncmp(p,"/var/mobile/Containers/Data/",sizeof("/var/mobile/Containers/Data/")-1))return 20;
+    if(!strncmp(p,"/var/mobile/Containers/Shared/",sizeof("/var/mobile/Containers/Shared/")-1))return 21;
+    if(!strncmp(p,"/var/mobile/Library/SpringBoard/",sizeof("/var/mobile/Library/SpringBoard/")-1))return 22;
+    if(!strncmp(p,"/var/mobile/Library/FrontBoard/",sizeof("/var/mobile/Library/FrontBoard/")-1))return 23;
+    if(!strncmp(p,"/var/root/Library/",sizeof("/var/root/Library/")-1))return 24;
+    if(!strncmp(p,"/var/mobile/Library/",sizeof("/var/mobile/Library/")-1)&&
+       strncmp(p,"/var/mobile/Library/Preferences/",sizeof("/var/mobile/Library/Preferences/")-1)&&
+       strncmp(p,"/var/mobile/Library/Caches/",sizeof("/var/mobile/Library/Caches/")-1))return 25;
+    if(!strcmp(p,"/etc/passwd")||!strcmp(p,"/etc/group"))return 2;
     if(!strncmp(p,"/var/db/dslocal/",16)||!strncmp(p,"/private/var/db/dslocal/",24))return 3;
     if(!strncmp(p,"/var/db/",8)||!strncmp(p,"/private/var/db/",16))return 4;
     if(!strncmp(p,"/var/mobile/Library/Preferences/",32)||!strncmp(p,"/private/var/mobile/Library/Preferences/",40))return 5;
@@ -217,6 +238,10 @@ void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...
 void hakios_p1589_dump_edges(unsigned event,uint64_t crossing,uint64_t now,int (*emit)(const char *,...)){
     uint64_t head=__atomic_load_n(&p1589_edge_head,__ATOMIC_ACQUIRE);
     unsigned before=0,after=0,printed_before=0,printed_after=0,unstable=0;
+    /* Bounded aggregate of the existing receive ring; no additional hook
+     * or scan of IPC payload. Group sender/receiver per time side. */
+    struct {unsigned sender,receiver,pre,count;} groups[32]={0};
+    unsigned ng=0,group_drop=0;
     for(uint64_t n=0;n<head && n<P1589_EDGES;n++){
         uint64_t ticket=head-n;
         struct p1589_edge *r=&p1589_edges[(ticket-1)%P1589_EDGES];
@@ -228,9 +253,23 @@ void hakios_p1589_dump_edges(unsigned event,uint64_t crossing,uint64_t now,int (
         if(at>now || (at<crossing && crossing-at>13000000ull))continue;
         unsigned pre=at<crossing;
         if(pre)before++;else after++;
+        unsigned g;
+        for(g=0;g<ng;g++)if(groups[g].sender==sender&&groups[g].receiver==pid&&groups[g].pre==pre)break;
+        if(g<ng)groups[g].count++;
+        else if(ng<32){groups[ng].sender=sender;groups[ng].receiver=pid;groups[ng].pre=pre;groups[ng].count=1;ng++;}
+        else group_drop++;
         if(pre?printed_before>=4:printed_after>=4)continue;
         if(pre)printed_before++;else printed_after++;
         emit("p1589-edge: event=%u at=%llu receiver=%u identity=%llu sender=%u id=%d pre=%u scope=dequeued_receive_not_activation\n",event,(unsigned long long)at,pid,(unsigned long long)identity,sender,id,pre);
+    }
+    for(unsigned pre=0;pre<2;pre++){
+        for(unsigned rank=0;rank<3;rank++){
+            unsigned best=ng;
+            for(unsigned i=0;i<ng;i++)if(groups[i].pre==pre && groups[i].count && (best==ng||groups[i].count>groups[best].count))best=i;
+            if(best==ng)break;
+            emit("p1590-edge-group: event=%u crossing=%llu receiver=%u sender=%u pre=%u count=%u dropped=%u scope=bounded_receive_not_cause\n",event,(unsigned long long)crossing,groups[best].receiver,groups[best].sender,pre,groups[best].count,group_drop);
+            groups[best].count=0;
+        }
     }
     emit("p1589-edge-summary: event=%u crossing=%llu before=%u after=%u unstable=%u dropped=%llu scope=bounded_recent_receives\n",event,(unsigned long long)crossing,before,after,unstable,(unsigned long long)__atomic_load_n(&p1589_edge_drop,__ATOMIC_RELAXED));
 }
@@ -261,7 +300,7 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
     for(unsigned j=0;j<P1588_IPC;j++){ipc+=P1588_GET(c->ipc[j].count);recv+=P1588_GET(c->recv[j].count);}
     if(!calls&&!ipc&&!cont&&!recv)return;
     emit("p1588-sys-total: phase=%u snapshot=%llu proc=%s pid_first=%u identity_first=%llu mixed=%u calls=%llu returned=%llu cont=%llu errors=%llu sys_drop=%llu send=%llu send_drop=%llu recv=%llu recv_drop=%llu\n",phase,snapshot,p1588_names[i],P1588_GET(c->pid),(unsigned long long)P1588_GET(c->identity_first),P1588_GET(c->mixed),(unsigned long long)calls,(unsigned long long)returned,(unsigned long long)cont,(unsigned long long)errors,(unsigned long long)P1588_GET(c->sys_drop),(unsigned long long)ipc,(unsigned long long)P1588_GET(c->ipc_drop),(unsigned long long)recv,(unsigned long long)P1588_GET(c->recv_drop));
-    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other"};
+    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other","master_passwd","pwd_db","hosts","network_db","name_config","posterboard_library","wallpaper_library","data_containers","shared_containers","springboard_library","frontboard_library","root_library","mobile_library_other"};
     for(unsigned j=0;j<P1589_PATH_CLASSES;j++){
         uint64_t n=P1588_GET(c->path_classes[j]);
         if(n)emit("p1589-path: phase=%u snapshot=%llu proc=%s class=%s calls=%llu scope=successful_path_copy_not_lookup_result\n",phase,snapshot,p1588_names[i],classes[j],(unsigned long long)n);

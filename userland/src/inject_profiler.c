@@ -14,7 +14,7 @@
 #include <unistd.h>
 static bool enabled(void){
     int rev=0;size_t n=sizeof(rev);
-    if(sysctlbyname("kern.hakios.p1589_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1589)return false;
+    if(sysctlbyname("kern.hakios.p1590_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1590)return false;
     char args[4096]={0};n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)||n>=sizeof(args))return false;
     args[n]=0;const char *p=args;
@@ -28,6 +28,7 @@ static void uuid_hex(char out[33],const unsigned char in[16]){
     static const char h[]="0123456789abcdef";
     for(unsigned i=0;i<16;i++){out[2*i]=h[in[i]>>4];out[2*i+1]=h[in[i]&15];}out[32]=0;
 }
+extern const struct mach_header_64 *_NSGetMachExecuteHeader(void);
 struct provenance {uint64_t base,size,unslid;unsigned char uuid[16];char name[96];};
 static bool image_info(const struct mach_header_64 *mh,intptr_t slide,struct provenance *m){
     if(!mh||mh->magic!=MH_MAGIC_64||mh->ncmds>1024||mh->sizeofcmds>1024*1024)return false;
@@ -41,7 +42,7 @@ static bool image_info(const struct mach_header_64 *mh,intptr_t slide,struct pro
         }
         if(lc->cmd==LC_SEGMENT_64 && lc->cmdsize>=sizeof(struct segment_command_64)){
             const struct segment_command_64 *s=(const struct segment_command_64 *)lc;
-            if(!strncmp(s->segname,"__TEXT",16)){m->unslid=s->vmaddr;m->base=s->vmaddr+(uint64_t)slide;m->size=s->vmsize;}
+            if(!strncmp(s->segname,"__TEXT",16)){if(mh->filetype==MH_EXECUTE && s->fileoff!=0)return false;m->unslid=s->vmaddr;m->base=s->vmaddr+(uint64_t)slide;m->size=s->vmsize;}
         }
         if(lc->cmd==LC_ID_DYLIB && lc->cmdsize>=sizeof(struct dylib_command)){
             unsigned off=((const struct dylib_command *)lc)->dylib.name.offset;
@@ -82,7 +83,13 @@ void p1589_image_map(void){
     uint64_t id=0;size_t n=sizeof(id);
     if(sysctlbyname("kern.hakios.p1588_task_identity",&id,&n,NULL,0)||n!=sizeof(id))id=0;
     struct provenance m={0};
-    (void)image_info((const struct mach_header_64 *)_dyld_get_image_header(0),_dyld_get_image_vmaddr_slide(0),&m);
+    /* Injected libraries can precede the executable in dyld enumeration.
+     * For MH_EXECUTE the Mach header is the start of __TEXT (fileoff 0).
+     * Refuse rather than label an injected dylib as the main image. */
+    const struct mach_header_64 *mh=_NSGetMachExecuteHeader();
+    if(mh && mh->filetype==MH_EXECUTE && image_info(mh,0,&m)){
+        m.base=(uintptr_t)mh;
+    }else memset(&m,0,sizeof(m));
     unsigned char cache_uuid[16]={0};
     typedef const void *(*range_fn)(size_t *);
     typedef bool (*uuid_fn)(unsigned char *);
@@ -90,16 +97,22 @@ void p1589_image_map(void){
     uuid_fn getuuid=(uuid_fn)dlsym(RTLD_DEFAULT,"_dyld_get_shared_cache_uuid");
     size_t cache_size=0;const void *cache=range?range(&cache_size):NULL;
     bool cache_ok=cache && cache_size && getuuid && getuuid(cache_uuid);
-    char u[33],cu[33],line[420];uuid_hex(u,m.uuid);uuid_hex(cu,cache_uuid);
+    /* Split long mapping into two immutable, independently parseable lines.
+     * Repeat the cache witness once after existing image callbacks. */
+    char u[33],cu[33],line[256],cache_line[256];uuid_hex(u,m.uuid);uuid_hex(cu,cache_uuid);
     const char *name=getprogname();
-    int len=snprintf(line,sizeof(line),"p1588-image: pid=%d identity=%llu at=%llu proc=%.48s main=%llx main_size=%llx unslid=%llx uuid=%s cache=%llx cache_size=%llx cache_uuid=%s cache_valid=%u scope=main_and_cache_only\n",
-        getpid(),(unsigned long long)id,(unsigned long long)mach_absolute_time(),name?name:"?",(unsigned long long)m.base,(unsigned long long)m.size,(unsigned long long)m.unslid,u,
-        (unsigned long long)(uintptr_t)cache,(unsigned long long)cache_size,cu,(unsigned)cache_ok);
+    unsigned long long at=(unsigned long long)mach_absolute_time();
+    int len=snprintf(line,sizeof(line),"p1590-main: pid=%d identity=%llu at=%llu proc=%.48s main=%llx main_size=%llx unslid=%llx uuid=%s scope=exec_header\n",
+        getpid(),(unsigned long long)id,at,name?name:"?",(unsigned long long)m.base,(unsigned long long)m.size,(unsigned long long)m.unslid,u);
+    int cn=snprintf(cache_line,sizeof(cache_line),"p1590-cache-map: pid=%d identity=%llu at=%llu cache=%llx cache_size=%llx cache_uuid=%s cache_valid=%u scope=shared_cache\n",
+        getpid(),(unsigned long long)id,at,(unsigned long long)(uintptr_t)cache,(unsigned long long)cache_size,cu,(unsigned)cache_ok);
     if(len>0 && (size_t)len<sizeof(line))(void)write(2,line,(size_t)len);
+    if(cn>0 && (size_t)cn<sizeof(cache_line))(void)write(2,cache_line,(size_t)cn);
     /* Immutable after publication by dyld registration. Do not call dlsym,
      * dlopen, or dyld enumeration from the callback. */
     map_id=id;map_main=m.base;map_cache=(uintptr_t)cache;map_cache_size=cache_size;
     if(id)_dyld_register_func_for_add_image(p1589_added);
+    if(cn>0 && (size_t)cn<sizeof(cache_line))(void)write(2,cache_line,(size_t)cn);
 }
 #ifndef P1589_EMBEDDED
 __attribute__((constructor)) static void p1589_image_init(void){p1589_image_map();}

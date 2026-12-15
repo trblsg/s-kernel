@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory() as root:
     job(dest, "search-alternate", "com.apple.icloud.searchpartyd.ownersession")
     job(src, "com.apple.syncdefaultsd", "com.apple.kvsd")
     job(dest, "different-label", "com.apple.kvsd")
+    job(src, "com.apple.usermanagerd", "com.apple.system.libinfo.muser")
+    job(dest, "com.apple.usermanagerd", "com.apple.system.libinfo.muser")
     (src / "broken.plist").write_bytes(b"not a plist")
     before = {p: p.read_bytes() for d in (src, angels, dest) for p in d.iterdir()}
     env = dict(os=os, plistlib=plistlib, src=str(src), angels=str(angels), dest=str(dest), DENY=("wifi", "com.apple.dmd"), labels=[], rest=True, present=lambda p: p == "/usr/libexec/test")
@@ -36,5 +38,6 @@ with tempfile.TemporaryDirectory() as root:
     assert "service=com.apple.dmd.policy declarations=0 enabled_decl=0" in result
     assert "service=com.apple.icloud.searchpartyd.ownersession declarations=1 enabled_decl=1 malformed=0" in result
     assert "service=com.apple.routined.registration declarations=0 enabled_decl=0 malformed=0" in result
+    assert "service=com.apple.system.libinfo.muser declarations=1 enabled_decl=1 malformed=0" in result
     assert before == {p: p.read_bytes() for d in (src, angels, dest) for p in d.iterdir()}
 print("PASS P1585 read-only exact provider audit")

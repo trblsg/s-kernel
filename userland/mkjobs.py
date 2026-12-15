@@ -391,7 +391,7 @@ def p1585_provider_audit():
     targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd',
                'com.apple.icloud.searchpartyd.ownersession', 'com.apple.icloud.searchpartyd.beaconmanager',
                'com.apple.routined.registration', 'com.apple.icloud.searchpartyd.finderstatemanager',
-               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon')
+               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon', 'com.apple.system.libinfo.muser')
     found = {service: 0 for service in targets}
     malformed = 0
     for directory in (src, angels):
@@ -445,7 +445,7 @@ def p1586_generated_audit():
     targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd',
                'com.apple.icloud.searchpartyd.ownersession', 'com.apple.icloud.searchpartyd.beaconmanager',
                'com.apple.routined.registration', 'com.apple.icloud.searchpartyd.finderstatemanager',
-               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon')
+               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon', 'com.apple.system.libinfo.muser')
     counts = dict.fromkeys(targets, 0)
     enabled = dict.fromkeys(targets, 0)
     malformed = 0
