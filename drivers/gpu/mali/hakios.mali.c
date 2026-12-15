@@ -459,7 +459,7 @@ static uint32_t gl_said, gl_middle;
  */
 extern void *cpu_to_processor(int cpu);
 extern void *thread_bind(void *processor);
-extern int thread_block(void *continuation);
+/* thread_block is declared by <kern/sched_prim.h>. */
 extern unsigned int real_ncpus;
 
 static int
@@ -475,7 +475,7 @@ bind_cpu(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg
 		return EINVAL;
 	}
 	(void)thread_bind(cpu < 0 ? NULL : cpu_to_processor(cpu));
-	(void)thread_block(NULL);             /* yield, so the new binding takes effect now */
+	(void)thread_block(THREAD_CONTINUE_NULL); /* yield, so the new binding takes effect now */
 	return 0;
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, bind_cpu, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,

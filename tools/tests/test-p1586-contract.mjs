@@ -5,6 +5,11 @@ import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const c=read('drivers/gpu/mali/hakios.mali.c');
+// The native XNU scheduler header owns the ABI. Never shadow it with
+// an old manually declared int/void* prototype (P1586 build regression).
+assert(c.includes('#include <kern/sched_prim.h>'));
+assert(!/\bextern\s+[^;{}]*\bthread_block\s*\(/.test(c),'stale thread_block declaration conflicts with XNU scheduler header');
+assert(c.includes('(void)thread_block(THREAD_CONTINUE_NULL); /* yield'));
 const start=c.indexOf('if (assert_wait_deadline((event_t)&mali_wait_event');
 const end=c.indexOf('\n\t\t}',start);
 assert(start>0&&end>start);
@@ -37,7 +42,9 @@ static int rd(int,int){assert(armed);read_calls++;return done;}
 static bool job_bits(int v,int,int){return v!=0;}
 static int current_thread(){return 1;}
 static int clear_wait(int,int){assert(armed);cancel=true;return 0;}
-static int thread_block(void*){assert(armed);block_calls++;return 0;}
+using wait_result_t=int;
+using thread_continue_t=void (*)(void*,wait_result_t);
+static wait_result_t thread_block(thread_continue_t){assert(armed);block_calls++;return 0;}
 static void run(){${wait}}
 int main(){
  done=true;run();assert(cancel&&block_calls==1&&read_calls==1&&p1586_irq_arm_recheck==1&&p1586_irq_blocks==0);
