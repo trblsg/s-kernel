@@ -388,7 +388,7 @@ if rest:
 # P1585: audit exact provider declarations in the source plists and generated
 # job set. This is build-time evidence only; no enabling or rewriting jobs.
 def p1585_provider_audit():
-    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager')
+    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd')
     found = {service: 0 for service in targets}
     malformed = 0
     for directory in (src, angels):
@@ -425,3 +425,38 @@ def p1585_provider_audit():
               (service, found[service], malformed))
 
 p1585_provider_audit()
+
+# P1586: generated declarations, not live bootstrap domain.
+def p1586_generated_audit():
+    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd')
+    counts = dict.fromkeys(targets, 0)
+    enabled = dict.fromkeys(targets, 0)
+    malformed = 0
+    for name in sorted(os.listdir(dest)):
+        if not name.endswith('.plist'):
+            continue
+        try:
+            with open(os.path.join(dest, name), 'rb') as f:
+                job = plistlib.load(f)
+            services = job.get('MachServices', {})
+            if not isinstance(services, dict):
+                continue
+            for service in targets:
+                if service not in services:
+                    continue
+                value = services[service]
+                active = value is True or isinstance(value, dict)
+                counts[service] += 1
+                enabled[service] += int(active)
+                print('p1586-job-generated: service=%s plist=%s label=%s enabled_decl=%u run_at_load=%u keep_alive=%u session=%r user=%r disabled=%u scope=generated_not_live_domain' %
+                      (service, name, job.get('Label', '-'), active,
+                       bool(job.get('RunAtLoad')), bool(job.get('KeepAlive')),
+                       job.get('LimitLoadToSessionType', '-'), job.get('UserName', '-'),
+                       bool(job.get('Disabled'))))
+        except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
+            malformed += 1
+    for service in targets:
+        print('p1586-job-summary: service=%s declarations=%u enabled_decl=%u malformed=%u scope=generated_not_live_domain' %
+              (service, counts[service], enabled[service], malformed))
+
+p1586_generated_audit()

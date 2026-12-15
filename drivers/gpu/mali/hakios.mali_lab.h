@@ -311,6 +311,16 @@ static int p1583_submit(__unused struct sysctl_oid *o,__unused void *a,__unused 
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1583_submit,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1583_submit,"A","P1583 serialized submit timings");
+static int p1586_gpu_wait(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 acquire_count=%llu acquire_ticks=%llu irq_recheck=%llu irq_blocks=%llu scope=submit_acquire_and_irq_arm_before_recheck",
+      (unsigned long long)__atomic_load_n(&p1586_submit_acquire_count,__ATOMIC_RELAXED),
+      (unsigned long long)__atomic_load_n(&p1586_submit_acquire_ticks,__ATOMIC_RELAXED),
+      (unsigned long long)__atomic_load_n(&p1586_irq_arm_recheck,__ATOMIC_RELAXED),
+      (unsigned long long)__atomic_load_n(&p1586_irq_blocks,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1586_gpu_wait,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1586_gpu_wait,"A","P1586 submit acquire and IRQ recheck");
 extern uint64_t hakios_p1582_iobmd_read(unsigned i);
 static int p1582_iobmd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;

@@ -56,6 +56,7 @@
 #endif
 #include <kern/locks.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
@@ -1830,6 +1831,11 @@ static const struct {
  * that completes without an interrupt 64 times in a row puts the driver back on the timer (mali_irq_fallback()).
  */
 static int mali_wait_event;
+/* P1586: IRQ sleep is armed before the final raw-status check. The
+ * watchdog, power ownership, serialization and completion test stay intact. */
+static uint64_t p1586_irq_arm_recheck, p1586_irq_blocks;
+static uint64_t p1586_submit_acquire_count, p1586_submit_acquire_ticks;
+unsigned hakios_p1575_mali_profile(void);
 static uint32_t mali_nap_us = 50;       /* boot-arg mali_nap_us (10 to 1000) */
 static LCK_MTX_DECLARE(mali_wait_lock, &mali_lock_group);
 
@@ -1985,11 +1991,24 @@ wait_job(uint32_t at, uint32_t mask, uint32_t want, uint32_t ms)
 			uint64_t nap;
 
 			clock_interval_to_deadline(MALI_IRQ_WATCH_US, NSEC_PER_USEC, &nap);
-			lck_mtx_lock(&mali_wait_lock);
-			(void)lck_mtx_sleep_deadline(&mali_wait_lock, LCK_SLEEP_DEFAULT, (event_t)&mali_wait_event, THREAD_UNINT,
-			    nap);
-			lck_mtx_unlock(&mali_wait_lock);
-			mali_naps++;p1278_naps_total++;
+			/* Register the waiter before re-reading completion. Otherwise an
+			 * IRQ between the raw read and sleep is lost until the watchdog.
+			 * No IRQ-context MMIO; raw slot bits remain authoritative. */
+			if (!hakios_p1575_mali_profile()) {
+				lck_mtx_lock(&mali_wait_lock);
+				(void)lck_mtx_sleep_deadline(&mali_wait_lock, LCK_SLEEP_DEFAULT, (event_t)&mali_wait_event, THREAD_UNINT, nap);
+				lck_mtx_unlock(&mali_wait_lock);
+				mali_naps++;p1278_naps_total++;
+			} else if (assert_wait_deadline((event_t)&mali_wait_event, THREAD_UNINT, nap) == THREAD_WAITING) {
+				if (job_bits(rd(mali, at), mask, want)) {
+					(void)clear_wait(current_thread(), THREAD_AWAKENED);
+					__atomic_fetch_add(&p1586_irq_arm_recheck, 1, __ATOMIC_RELAXED);
+				} else {
+					__atomic_fetch_add(&p1586_irq_blocks, 1, __ATOMIC_RELAXED);
+					mali_naps++;p1278_naps_total++;
+				}
+				(void)thread_block(THREAD_CONTINUE_NULL);
+			}
 		}
         bool done=job_bits(rd(mali,at),mask,want);
         if(!done && p1279_irq_auto){p1279_irq_state=3;mali_irq=0;p1278_irq_fallback_total++;mali_irq_detach();}
@@ -2546,7 +2565,13 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
 	uint32_t slot = fragment ? 0 : 1, js = fragment ? JS0 : JS1, raw, status = 0;
 	bool finished;
 
+	/* Acquisition latency is separate from GPU execution while holding the lock. */
+	uint64_t acquire86=hakios_p1575_mali_profile()?mach_absolute_time():0;
 	lck_mtx_lock(&mali_job_lock); uint64_t hold82=p1582_hold_begin(P1582_SUBMIT);
+	if(acquire86 && hold82 && hold82>=acquire86){
+	    __atomic_fetch_add(&p1586_submit_acquire_count,1,__ATOMIC_RELAXED);
+	    __atomic_fetch_add(&p1586_submit_acquire_ticks,hold82-acquire86,__ATOMIC_RELAXED);
+	}
 	if(obs){
 		obs->attempted=!g3d_awake;
 		obs->begin=mach_absolute_time();

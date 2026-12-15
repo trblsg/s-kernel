@@ -13,7 +13,7 @@ for(const k of ['#if !XNU_MONITOR','n<32768u && !(n&255u)','pmap_update_cache_at
 assert(read('xnu/fork.sh').includes('node "$HERE/p1585-pmap.mjs" osfmk/arm/pmap/pmap.c || return 1'));
 for(const k of ['p1585_pmap_wc','p1585_reclaim_age'])assert(lab.includes(k+',CTLTYPE_STRING|CTLFLAG_RD'));
 const jobs=read('userland/mkjobs.py');
-assert(jobs.includes("targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager')")&&jobs.includes('scope=declaration_not_live_service')&&jobs.includes('p1585_provider_audit()'));
+assert(jobs.includes("targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd')")&&jobs.includes('scope=declaration_not_live_service')&&jobs.includes('p1585_provider_audit()'));
 const sample=cut(ct,'struct sample {','static struct sample last');
 const identity=cut(ct,'static const char *const p1585_names[]','static int p141_read_int').replace('_Static_assert','static_assert');
 const pmap=cut(pm,'static unsigned p1585_wc_seen;','\n#endif\nuint64_t hakios_p1585_pmap_read');

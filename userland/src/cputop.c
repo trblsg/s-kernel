@@ -208,7 +208,7 @@ static int last_count;
 /* P1585: exact names, existing taskinfo snapshots. Extra metadata only:
  * proc_name up to 256 per look, unique-ID flavor17 only for selected names.
  * No new task CPU sample, timer, launchd hook or job configuration change. */
-static const char *const p1585_names[]={"SpringBoard","launchd.darwin","launchd","mediaserverd","suggestd","healthd","Spotlight","duetexpertd","mDNSResponder","apsd","configd","sharingd","imagent","carkitd","UserEventAgent","wifid","dmd","remotemanagementd"};
+static const char *const p1585_names[]={"SpringBoard","launchd.darwin","launchd","mediaserverd","suggestd","healthd","Spotlight","duetexpertd","mDNSResponder","apsd","configd","sharingd","imagent","carkitd","UserEventAgent","wifid","dmd","remotemanagementd","locationd","backboardd","PosterBoard","runningboardd","dasd","contextstored","aggregated","syncdefaultsd","contactsdonatio","CloudKeychainPr","identityservice","amsengagementd","routined","chronod"};
 struct p1585_unique {uint8_t uuid[16];uint64_t unique,parent;int32_t version;uint32_t reserved;uint64_t spare[2];};
 _Static_assert(sizeof(struct p1585_unique)==56,"PROC_PIDUNIQIDENTIFIERINFO ABI");
 static unsigned p1585_target(const char *name){
@@ -594,6 +594,8 @@ main(int argc, char **argv)
                 bool event84=(p1577_top&1u) && !(p1577_prev_top&1u);
                 if(boot84>=320 && boot84<400 && ((event84 && event_budget84) || (!event84 && base_budget84 && boot84>=next_boot84))){
                     int mc84=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(event84 && !(mc84>=1000 && mc84<64000))
+                        printf("p1586-poster-guard: at=%llu pid=%d hottest=%d scope=existing_process_event_thread_sample_refused\n",(unsigned long long)at,p1577_pid[0],mc84);
                     if(mc84>=1000 && mc84<64000){
                         if(event84 && p1577_pid[0])poster84=p1577_pid[0];
                         if(!poster84 && !poster_search84){
