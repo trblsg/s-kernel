@@ -56,7 +56,7 @@ fork_checkout() {
 			node "$HERE/p1584-named-entry.mjs" iokit/Kernel/IOMemoryDescriptor.cpp || return 1
 			node "$HERE/p1584-vm-entry.mjs" osfmk/vm/vm_user.c || return 1
 			node "$HERE/p1585-pmap.mjs" osfmk/arm/pmap/pmap.c || return 1
-			node "$HERE/p1588-profiler.mjs" bsd/dev/arm/systemcalls.c osfmk/arm64/sleh.c osfmk/ipc/mach_msg.c || return 1
+			node "$HERE/p1588-profiler.mjs" bsd/dev/arm/systemcalls.c osfmk/arm64/sleh.c osfmk/ipc/mach_msg.c bsd/vfs/vfs_lookup.c || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

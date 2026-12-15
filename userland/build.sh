@@ -232,7 +232,7 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
 /redwood/lib/libhakios.bluetoothd.dylib bluetoothd"
 if [ "$DEVICE" = starlte ]; then
 	INJECT="$INJECT
-/redwood/lib/libhakios.profiler.dylib locationd SpringBoard backboardd runningboardd PosterBoard CollectionsPoster PridePosterExtension EmojiPosterExtension GradientPosterExtension WeatherPoster UnityPosterExtension ExtragalacticPoster cfprefsd aggregated mediaserverd"
+/redwood/lib/libhakios.profiler.dylib locationd SpringBoard runningboardd PosterBoard CollectionsPoster PridePosterExtension EmojiPosterExtension GradientPosterExtension WeatherPoster UnityPosterExtension ExtragalacticPoster cfprefsd aggregated mediaserverd"
 fi
 mkdir -p obj
 
@@ -512,7 +512,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		grep -aq 'p1567-cache:' obj/gnssd || { echo 'build.sh: missing P1567 cache witness'; exit 1; }
 		# our library for inside stock Darwin programs (the jobs in INJECT are started with it)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc \
-			-o obj/libhakios.dylib src/inject.c
+			-DP1589_EMBEDDED -o obj/libhakios.dylib src/inject.c src/inject_profiler.c
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.sb.dylib -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework IOSurface -lobjc \
 			-o obj/libhakios.sb.dylib src/inject_sb.c
 		# ... the tweak loader of the package manager's prefix (src/inject_tweaks.c): it goes into a

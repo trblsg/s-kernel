@@ -5,6 +5,12 @@
 #define P1588_RING 256u
 #define P1588_BINS 2048u
 extern unsigned hakios_p1588_phase(void);
+/* OSFMK task serial, not BSD proc uniqueid. Same source as IRQ rows. */
+uint64_t hakios_p1589_task_identity(void);
+uint64_t hakios_p1589_task_identity(void){
+    task_t task=current_task();
+    return task?task->task_uniqueid:0;
+}
 static uint64_t p1588_last[P1588_CPUS],p1588_head[P1588_CPUS];
 struct p1588_irq_row { uint64_t seq,at,identity,tid,pc,lr; unsigned pid,mode,phase; };
 static struct p1588_irq_row p1588_ring[P1588_CPUS][P1588_RING];

@@ -1029,7 +1029,8 @@ struct service {
 	uint32_t last_type;
 	volatile int64_t interval_us;   /* a sensor's: the event server's "ReportInterval" (us); -1 until it sets one */
 	uint64_t sent_us;               /* a sensor's: when its last event went out */
-    bool p1555_compass;
+    bool p1555_compass,p1589_proximity;
+    unsigned p1589_placement_reads;
     unsigned p1555_notifies,p1555_interval_reads,p1555_interval_sets,p1555_copies;
 };
 
@@ -1037,6 +1038,8 @@ static void sensor_rates_changed(void);
 
 /* touch_fault=1: the touch screen first made answers no "PrimaryUsagePage" (tests the remake) */
 static bool touch_fault;
+static pthread_mutex_t p1589_property_lock=PTHREAD_MUTEX_INITIALIZER;
+extern void p1589_image_map(void);
 
 /* The properties of a service of ours; the event server asks for them one at a time. */
 static CFTypeRef
@@ -1044,27 +1047,41 @@ service_copy_property(__unused void *target, void *refcon, __unused IOHIDService
 {
 	static CFMutableSetRef asked;
     struct service *made=refcon;
+    if(!made || !made->properties || !key)return NULL;
     if(p1555_input_on && made->p1555_compass && key && CFEqual(key,CFSTR("ReportInterval"))){
         __atomic_fetch_add(&made->p1555_interval_reads,1,__ATOMIC_RELAXED);
         int64_t us=__atomic_load_n(&made->interval_us,__ATOMIC_ACQUIRE);
         if(us>=0)return CFNumberCreate(NULL,kCFNumberSInt64Type,&us);
     }
-	CFTypeRef value = CFDictionaryGetValue(((struct service *)refcon)->properties, key);
+	CFTypeRef value = CFDictionaryGetValue(made->properties, key);
+    if(p1558_input_on && made->p1589_proximity && CFEqual(key,CFSTR("Placement")) &&
+       __atomic_fetch_add(&made->p1589_placement_reads,1,__ATOMIC_RELAXED)<4){
+        int n=-1;
+        bool numeric=value && CFGetTypeID(value)==CFNumberGetTypeID();
+        bool exact=numeric && CFNumberGetValue(value,kCFNumberIntType,&n);
+        say("p1589-hid: at=%llu pid=%d op=placement_read numeric=%u exact=%u value=%d scope=existing_property\n",(unsigned long long)mach_absolute_time(),getpid(),numeric,exact,n);
+    }
 
 	if (touch_fault && ((struct service *)refcon)->judged == false && CFEqual(key, CFSTR("PrimaryUsagePage")) &&
 	    CFDictionaryContainsKey(((struct service *)refcon)->properties, CFSTR("DisplayIntegrated"))) {
 		return NULL;
 	}
-	if (asked == NULL) {
-		asked = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
-	}
-	if (value == NULL && !CFSetContainsValue(asked, key) && CFSetGetCount(asked) < 40) {
-		char name[96] = "?";
-
-		CFSetAddValue(asked, key);
-		CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8);
-		say("hakios: input: the event server asks for property \"%s\", which we do not have\n", name);
-	}
+    /* The diagnostic sets are shared across concurrent HID callbacks.
+     * Serialize only set operations; no logging or callback under this lock. */
+    bool first=false;
+    if(value==NULL){
+        pthread_mutex_lock(&p1589_property_lock);
+        if(!asked)asked=CFSetCreateMutable(NULL,0,&kCFTypeSetCallBacks);
+        if(asked && !CFSetContainsValue(asked,key) && CFSetGetCount(asked)<40){
+            CFSetAddValue(asked,key);first=true;
+        }
+        pthread_mutex_unlock(&p1589_property_lock);
+    }
+    if(first){
+        char name[96]="?";
+        CFStringGetCString(key,name,sizeof(name),kCFStringEncodingUTF8);
+        say("hakios: input: the event server asks for property \"%s\", which we do not have\n",name);
+    }
 	return value ? CFRetain(value) : NULL;
 }
 
@@ -1087,6 +1104,7 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	static CFMutableSetRef told;
 	char name[96] = "?", text[160] = "?";
 	CFStringRef description;
+    if(!refcon || !key)return false;
 
 	/* the last thing the event server does when it opens a service; see make_service() */
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
@@ -1122,11 +1140,14 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 		}
 		touch_mode = mode;
 	}
-	if (told == NULL) {
-		told = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
-	}
-	if (key != NULL && !CFSetContainsValue(told, key) && CFSetGetCount(told) < 24) {
-		CFSetAddValue(told, key);
+    bool first=false;
+    pthread_mutex_lock(&p1589_property_lock);
+    if(!told)told=CFSetCreateMutable(NULL,0,&kCFTypeSetCallBacks);
+    if(told && !CFSetContainsValue(told,key) && CFSetGetCount(told)<24){
+        CFSetAddValue(told,key);first=true;
+    }
+    pthread_mutex_unlock(&p1589_property_lock);
+    if(first){
 		CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8);
 		description = value ? CFCopyDescription(value) : NULL;
 		if (description != NULL) {
@@ -1174,6 +1195,7 @@ make_service_with(IOHIDEventSystemClientRef client, const char *product, int pag
 
 	made->interval_us = -1;
     made->p1555_compass=p1555_input_on && !strcmp(product,"HakiOS magnetometer");
+    made->p1589_proximity=!strcmp(product,"HakiOS proximity sensor");
 	CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
 	CFMutableDictionaryRef pair = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -1851,6 +1873,8 @@ sensors_thread(void *arg)
 		usleep(100000);
 	}
 	make_sensor_services();
+    /* Avoid a separate profiler dylib constructor in backboardd. */
+    if(p1558_input_on)p1589_image_map();
     const unsigned capacity=p1553_input_on?P1553_BATCH:1u;
     for(;;){
         ssize_t n=read(device,samples,capacity*sizeof(samples[0]));

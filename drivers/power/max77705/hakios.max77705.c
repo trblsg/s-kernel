@@ -630,10 +630,21 @@ static void p1579_handoff_save(unsigned phase,bool sv,bool cv,bool c12v,const ui
 }
 static uint64_t p1578_cc_counts[7],p1578_cc_first,p1578_cc_last;
 static unsigned p1578_cc_last_tuple,p1578_cc_seen;
+/* P1589 partitions the existing raw observations by IRQ state and
+ * CCStat low 3 bits. No register reads/writes or change to attach gates. */
+static uint64_t p1589_cc_class[2][8],p1589_cc_transition,p1589_cc_first[2],p1589_cc_last[2];
+static unsigned p1589_cc_prior,p1589_cc_prior_valid;
 static void p1578_cc_observe(bool raw,uint8_t bc,const uint8_t cc[4],uint64_t now){
     if(!raw){__atomic_fetch_add(&p1578_cc_counts[0],1,__ATOMIC_RELAXED);return;}
     __atomic_fetch_add(&p1578_cc_counts[1],1,__ATOMIC_RELAXED);
     bool block=__atomic_load_n(&p1553_irq_block,__ATOMIC_ACQUIRE)!=0;
+    unsigned side=block?1u:0u;
+    __atomic_fetch_add(&p1589_cc_class[side][cc[0]&7u],1,__ATOMIC_RELAXED);
+    uint64_t zero89=0;
+    (void)__atomic_compare_exchange_n(&p1589_cc_first[side],&zero89,now,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+    __atomic_store_n(&p1589_cc_last[side],now,__ATOMIC_RELAXED);
+    if(p1589_cc_prior_valid && p1589_cc_prior!=side)__atomic_fetch_add(&p1589_cc_transition,1,__ATOMIC_RELAXED);
+    p1589_cc_prior=side;p1589_cc_prior_valid=1;
     bool exact=bc==0x82 && cc[0]==0 && cc[1]==8 && cc[2]==0 && cc[3]==7;
     if(exact){
         __atomic_fetch_add(&p1578_cc_counts[2],1,__ATOMIC_RELAXED);
@@ -980,6 +991,17 @@ static int p1578_cc_stats(__unused struct sysctl_oid *o,__unused void *a,__unuse
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1578_cc_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1578_cc_stats,"A","Independent raw CDP no-connection sample counts");
+static int p1589_cc_partition(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned long long c[2][8];
+    for(unsigned i=0;i<2;i++)for(unsigned j=0;j<8;j++)c[i][j]=__atomic_load_n(&p1589_cc_class[i][j],__ATOMIC_RELAXED);
+    char out[512];snprintf(out,sizeof(out),"version=1 unblocked=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu blocked=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu first_u=%llu last_u=%llu first_b=%llu last_b=%llu transitions=%llu scope=existing_raw_cc_class_not_attach_permission",
+        c[0][0],c[0][1],c[0][2],c[0][3],c[0][4],c[0][5],c[0][6],c[0][7],c[1][0],c[1][1],c[1][2],c[1][3],c[1][4],c[1][5],c[1][6],c[1][7],
+        (unsigned long long)__atomic_load_n(&p1589_cc_first[0],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1589_cc_last[0],__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1589_cc_first[1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1589_cc_last[1],__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1589_cc_transition,__ATOMIC_RELAXED));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1589_cc_partition,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1589_cc_partition,"A","Existing CC observations by IRQ state");
 static int p1565_attach_stats(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned c[5];for(unsigned i=0;i<5;i++)c[i]=__atomic_load_n(&p1565_cc_classes[i],__ATOMIC_RELAXED);

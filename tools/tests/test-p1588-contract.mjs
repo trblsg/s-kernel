@@ -43,7 +43,7 @@ static thread_t current_thread(void){return &th;}
 static task_t current_task(void){return &task;}
 static task_t get_threadtask(thread_t t){assert(t==&th);return &task;}
 static unsigned task_pid(task_t t){assert(t==&task);return proc.pid;}
-static uint64_t get_task_uniqueid(task_t t){return t->task_uniqueid;}
+/* P1589 uses the exact OSFMK task serial bridge defined below. */
 static uint64_t thread_tid(thread_t t){return t->thread_id;}
 static bool interrupts=true;
 static bool ml_set_interrupts_enabled(bool v){bool old=interrupts;interrupts=v;return old;}
@@ -71,9 +71,25 @@ int main(void){
  hakios_p1588_ipc(99,0);hakios_p1588_ipc_recv(99,12,1,1);
  unsigned found=0;for(unsigned i=0;i<P1588_IPC;i++)if(co->recv[i].count){assert(co->recv[i].key==(((uint64_t)12<<32)|99)+1&&co->recv[i].errors==1);found++;}assert(found==1);
  hakios_p1588_dump_sys(1,0,0,emit);assert(lines>=5&&stacklines==1);
+ wall=27ull*26000000ull; p1588_stack(co,&proc,1);assert(co->stack_reserved_late==1&&co->stack[16].valid&&co->stack[16].identity==123);
  hakios_p1588_set_phase(2);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==P1588_TARGETS+1);
  hakios_p1588_set_event(1);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==2*P1588_TARGETS+1);
+ hakios_p1588_set_event(2);assert(hakios_p1588_sys_phase()==4);
+ assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==3*P1588_TARGETS+1);
+ assert(p1588_cohorts[2][0].sys[1].calls==1&&p1588_cohorts[3][0].sys[1].calls==1);
+ hakios_p1588_set_event(4);assert(hakios_p1588_sys_phase()==6);
+ hakios_p1588_set_event(5);assert(hakios_p1588_sys_phase()==2);
  hakios_p1588_set_event(0);assert(hakios_p1588_sys_phase()==2);
+ hakios_p1588_set_phase(1);
+ hakios_p1589_namei("/etc/passwd",sizeof("/etc/passwd"));
+ hakios_p1589_namei("/private/var/db/dslocal/test",sizeof("/private/var/db/dslocal/test"));
+ hakios_p1589_namei("/private/var/mobile/Library/Preferences/test",sizeof("/private/var/mobile/Library/Preferences/test"));
+ assert(co->path_classes[2]==1&&co->path_classes[3]==1&&co->path_classes[5]==1);
+ hakios_p1588_set_phase(2);
+ strcpy(proc.p_comm,"PosterBoard");hakios_p1588_ipc_recv(99,12,0,2);
+ assert(p1589_edge_head==1&&p1589_edges[0].identity==123);
+ hakios_p1589_dump_edges(1,wall,wall,emit);
+ strcpy(proc.p_comm,"locationd");
  wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);
  wall+=260000;th.state=TH_IDLE;hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_idle[0]==1);th.state=0;
  for(unsigned i=0;i<300;i++){wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);}

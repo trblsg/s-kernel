@@ -1,7 +1,7 @@
 // Exact pinned XNU, after P1562 overlay for sleh.c. No policy change.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-const [sys,irq,ipc]=process.argv.slice(2);
+const [sys,irq,ipc,vfs]=process.argv.slice(2);
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 function patch(file,pin,edits,restore=[]){
  let s=fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n');
@@ -41,4 +41,11 @@ patch(ipc,'e3f442e76cfa3a7fd9efb5b8c86bc460d11f20ad9ceee5d78d247873eaa4c915',[
  ['\tmr = ipc_kmsg_send(kmsg, option64, msg_timeout);','\tmr = ipc_kmsg_send(kmsg, option64, msg_timeout);\n\thakios_p1588_ipc((int)user_header.msgh_id,(unsigned)mr);'],
  ['\t/* MACH_MSG_SUCCESS */\n\tassert(mr == MACH_MSG_SUCCESS);','\t/* MACH_MSG_SUCCESS */\n\tassert(mr == MACH_MSG_SUCCESS);\n\tunsigned p1588_recv_phase=hakios_p1588_sys_phase(),p1588_sender=0;\n\tint p1588_id=0;\n\tif(p1588_recv_phase){\n\t\tp1588_id=ikm_header(kmsg)->msgh_id;\n\t\tp1588_sender=ipc_kmsg_get_trailer(kmsg,false)->msgh_audit.val[5];\n\t}'],
  ['\tself->ith_receiver_name = receiver_name;\n\n\treturn mr;','\tself->ith_receiver_name = receiver_name;\n\tif(p1588_recv_phase)hakios_p1588_ipc_recv(p1588_id,p1588_sender,(unsigned)mr,p1588_recv_phase);\n\n\treturn mr;']
+]);
+
+/* P1589: classify the already copied kernel pathname, never copy user
+ * memory again or emit path bytes. Only the successful copy path. */
+patch(vfs,'baae0e5d217b7a8ef6c38ec4627a13dac585a38447a0672f11c8478a5e060fda',[
+ ['int\nnamei(struct nameidata *ndp)','extern void hakios_p1589_namei(const char *,size_t);\nint\nnamei(struct nameidata *ndp)'],
+ ['\tndp->ni_pathlen = (u_int)bytes_copied;','\tif(UIO_SEG_IS_USER_SPACE(ndp->ni_segflg))hakios_p1589_namei(cnp->cn_pnbuf,bytes_copied);\n\tndp->ni_pathlen = (u_int)bytes_copied;']
 ]);

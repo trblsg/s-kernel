@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {buildIndex} from '../p1588-symbol-index.mjs';
+import {buildIndex,exportRows} from '../p1588-symbol-index.mjs';
+assert.deepEqual(exportRows(Buffer.from([0,1,95,102,0,6,2,0,32,0]),4096),[[32,'_f']]);
+assert.throws(()=>exportRows(Buffer.from([0,1,95,102,0,0]),4096),/cycle/);
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'p1588-index-'));
 try{
  const cache=path.join(dir,'cache'),root=path.join(dir,'root');fs.mkdirSync(cache);fs.mkdirSync(root);
@@ -13,6 +15,7 @@ try{
  o+=24;b.writeUInt32LE(0x26,o);b.writeUInt32LE(16,o+4);b.writeUInt32LE(288,o+8);b.writeUInt32LE(2,o+12);
  b.writeUInt32LE(1,256);b[260]=0x0f;b.writeBigUInt64LE(0x1020n,264);b.write('_fixture',273);b[288]=32;
  fs.writeFileSync(path.join(root,'locationd'),b);
- const r=buildIndex(cache,root);assert.equal(r.cache.status,'UNAVAILABLE');assert.equal(r.mains.length,1);assert.equal(r.mains[0].uuid,'12'.repeat(16));assert.deepEqual(r.mains[0].starts,[32]);assert.deepEqual(r.mains[0].symbols,[[32,'_fixture']]);
+ fs.writeFileSync(path.join(root,'libtest.dylib'),b);
+ const r=buildIndex(cache,root);assert.equal(r.cache.status,'UNAVAILABLE');assert.equal(r.mains.length,1);assert.equal(r.modules.length,1);assert.equal(r.modules[0].uuid,'12'.repeat(16));assert.equal(r.mains[0].uuid,'12'.repeat(16));assert.deepEqual(r.mains[0].starts,[32]);assert.deepEqual(r.mains[0].symbols,[[32,'_fixture']]);
  console.log('PASS P1588 Mach-O symbol/function-start metadata and absent cache fallback');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

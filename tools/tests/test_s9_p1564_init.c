@@ -120,7 +120,9 @@ int main(void){
  assert(p1587_poster_cap(1053000,0,1,375897)==1053000);
  assert(p1587_poster_cap(858000,1,0,375897)==858000);
  assert(p1587_poster_cap(858000,1,1,399999)==741000);
- assert(p1587_poster_cap(858000,1,1,400000)==858000);
+ assert(p1587_poster_cap(858000,1,1,400000)==741000);
+ assert(p1587_poster_cap(962000,1,1,469999)==741000);
+ assert(p1587_poster_cap(962000,1,1,470000)==962000);
  assert(p1587_late_stagger_us(true,3,"CollectionsPoster",380000000)==90000);
  assert(p1587_late_stagger_us(true,3,"ExtragalacticPoster",449000000)==630000);
  assert(!p1587_late_stagger_us(true,3,"ExtragalacticPoster",449500000));

@@ -10,7 +10,7 @@ assert(t.includes('p1587_cap,CTLTYPE_STRING|CTLFLAG_RD'));
 assert(t.includes('existing=p1587_poster_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms);'));
 assert(c.includes('max=p1587_poster_cap(max,1,1,ns/NSEC_PER_MSEC);'));
 assert(c.includes('962000, 858000, 741000, 650000'));
-assert(c.includes('ms87>=320000u && ms87<450000u'));
+assert(c.includes('ms87>=320000u && ms87<470000u'));
 assert(c.includes('ceiling_now(b),b->cur,b->measured,b->load,b->online'));
 const plugin=read('userland/src/metalvk/HakiosMetalVK.mm');
 const a=plugin.indexOf('gState = OPENING;'),b=plugin.indexOf('opener=dlopen(path',a);

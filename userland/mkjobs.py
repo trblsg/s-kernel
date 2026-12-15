@@ -421,6 +421,17 @@ def p1585_provider_audit():
                     print('p1585-job-provider: service=%s plist=%s label=%s program=%s present=%u deny=%s generated=%u explicit=%u rest=%u scope=declaration_not_live_service' %
                           (service, name, label, program or '-', bool(program and present(program)),
                            ','.join(deny) or '-', generated, label in labels, rest))
+                    keep = job.get('KeepAlive', {})
+                    keep = keep if isinstance(keep, dict) else {}
+                    paths = keep.get('PathState', {})
+                    paths = paths if isinstance(paths, dict) else {}
+                    args = job.get('ProgramArguments', [])
+                    args = args if isinstance(args, list) else []
+                    absolute = [p for p in args[1:] if isinstance(p, str) and p.startswith('/')]
+                    print('p1589-job-prereq: service=%s plist=%s mach_services=%u launch_events=%u sockets=%u keep_keys=%s path_state=%u abs_args=%u args_file_present=%u scope=source_image_only_not_runtime' %
+                          (service, name, len(services), bool(job.get('LaunchEvents')), bool(job.get('Sockets')),
+                           ','.join(sorted(str(key) for key in keep)) or '-', len(paths),
+                           len(absolute), sum(bool(present(p)) for p in absolute)))
             except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
                 malformed += 1
     for service in targets:

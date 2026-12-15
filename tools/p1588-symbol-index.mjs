@@ -25,7 +25,7 @@ function header(read,addr){
  const n=U32(h,16),size=U32(h,20);
  if(n>4096||size>2*1024*1024)throw Error('load commands bound');
  const cmds=read(addr+32,size);
- let o=0,text=null,link=null,uuid=null,sym=null,func=null;
+ let o=0,text=null,link=null,uuid=null,sym=null,func=null,exp=null;
  for(let i=0;i<n;i++){
   if(o+8>size)throw Error('short command');
   const c=U32(cmds,o),s=U32(cmds,o+4);
@@ -38,10 +38,12 @@ function header(read,addr){
   }else if(c===0x1b&&s>=24)uuid=cmds.subarray(o+8,o+24).toString('hex');
   else if(c===2&&s>=24)sym=[U32(cmds,o+8),U32(cmds,o+12),U32(cmds,o+16),U32(cmds,o+20)];
   else if(c===0x26&&s>=16)func=[U32(cmds,o+8),U32(cmds,o+12)];
+  else if(c===0x80000033&&s>=16)exp=[U32(cmds,o+8),U32(cmds,o+12)];
+  else if((c===0x80000022||c===0x22)&&s>=48&&!exp)exp=[U32(cmds,o+40),U32(cmds,o+44)];
   o+=s;
  }
  if(!text||!text.len||!uuid)throw Error('missing text/uuid');
- return {text,link,uuid,sym,func};
+ return {text,link,uuid,sym,func,exp};
 }
 function ulebStarts(b,len){
  let result=[],sum=0,v=0,shift=0;
@@ -55,6 +57,40 @@ function ulebStarts(b,len){
   v=0;shift=0;
  }
  return result;
+}
+// Mach-O export trie: only regular exports in executable text. Do not
+// infer function boundaries from exports or accept reexports/resolvers.
+export function exportRows(b,len){
+ const rows=[],todo=[[0,'',0]],seen=new Set();
+ function leb(pos,end){
+  let v=0,shift=0;
+  for(;pos<end;pos++){
+   const x=b[pos];if(shift>49)throw Error('export uleb');
+   v+=(x&127)*2**shift;if(!Number.isSafeInteger(v))throw Error('export overflow');
+   if(!(x&128))return [v,pos+1];shift+=7;
+  }
+  throw Error('export truncated');
+ }
+ while(todo.length){
+  const [off,name,depth]=todo.pop();if(off>=b.length||depth>128||name.length>512)throw Error('export node bounds');
+  if(seen.has(off))throw Error('export cycle or shared node');seen.add(off);
+  if(seen.size>200000)throw Error('export limit');
+  let [n,p]=leb(off,b.length),end=p+n;if(end>=b.length)throw Error('export terminal bounds');
+  if(n){
+   let [flags,q]=leb(p,end);
+   if((flags&0x1b)===0){
+    const [address]=leb(q,end);
+    if(name&&address<len&&!/[\s\x00-\x1f\x7f]/.test(name))rows.push([address,name]);
+   }
+  }
+  p=end;const children=b[p++];
+  for(let i=0;i<children;i++){
+   const z=b.indexOf(0,p);if(z<=p||z-p>512)throw Error('export edge');
+   const suffix=b.subarray(p,z).toString('utf8');let child;[child,p]=leb(z+1,b.length);
+   todo.push([child,name+suffix,depth+1]);
+  }
+ }
+ return rows.sort((a,b)=>a[0]-b[0]||a[1].localeCompare(b[1]));
 }
 function detail(h,readLink){
  const result={symbols:[],starts:[],symbolStatus:'NO_SYMBOL_TABLE',functionStatus:'NO_FUNCTION_STARTS'};
@@ -80,10 +116,17 @@ function detail(h,readLink){
   try{if(h.func[1]>8*1024*1024)throw Error('function data limit');result.starts=ulebStarts(readLink(...h.func),h.text.len);result.functionStatus=result.starts.length?'LC_FUNCTION_STARTS':'EMPTY';}
   catch(e){result.functionStatus='UNAVAILABLE:'+e.message;}
  }
+ if(h.exp&&h.exp[1]){
+  try{
+   if(h.exp[1]>8*1024*1024)throw Error('export data limit');
+   result.exports=exportRows(readLink(...h.exp),h.text.len);
+   result.exportStatus=result.exports.length?'INDEXED':'EMPTY';
+  }catch(e){result.exportStatus='UNAVAILABLE:'+e.message;}
+ }
  return result;
 }
-export function buildIndex(cacheDir,rootDir){
- const files=[],maps=[],errors=[],images=[],mains=[];
+export function buildIndex(cacheDir,rootDir,extraDir=null){
+ const files=[],maps=[],errors=[],images=[],mains=[],modules=[];
  const mainName='dyld_shared_cache_arm64';
  let main=null,cacheUUID=null,cacheBase=0,cacheStatus='UNAVAILABLE';
  try{
@@ -136,24 +179,39 @@ export function buildIndex(cacheDir,rootDir){
  }catch(e){errors.push('cache: '+e.message);cacheStatus=images.length?'PARTIAL':'UNAVAILABLE';}
  finally{for(const f of files)f.close();}
  function walk(dir){
+  if(!dir)return;
   let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}
   for(const e of entries){
    const p=path.join(dir,e.name);
    if(e.isDirectory())walk(p);
-   else if(e.isFile()&&mainNames.has(e.name)){
-    let f;try{f=openFile(p);const mh=header((o,n)=>f.read(o,n),0);mains.push({path:path.relative(rootDir,p).split(path.sep).join('/'),uuid:mh.uuid,base:hex(mh.text.vm),size:hex(mh.text.len),...detail(mh,(o,n)=>f.read(o,n))});}
+   else if(e.isFile()&&(mainNames.has(e.name)||(modules.length<512&&e.name.endsWith('.dylib')))){
+    let f;try{
+     f=openFile(p);const mh=header((o,n)=>f.read(o,n),0);
+     const row={path:path.relative(rootDir,p).split(path.sep).join('/'),uuid:mh.uuid,base:hex(mh.text.vm),size:hex(mh.text.len)};
+     if(mainNames.has(e.name))mains.push({...row,...detail(mh,(o,n)=>f.read(o,n))});
+     else modules.push({...row,...(e.name.startsWith('libhakios')||selected.test(e.name)?detail(mh,(o,n)=>f.read(o,n)):{})});
+    }
     catch(err){if(errors.length<100)errors.push('main '+e.name+': '+err.message);}finally{if(f)f.close();}
    }
   }
  }
- walk(rootDir);
+ walk(extraDir);walk(rootDir);
  images.sort((a,b)=>parseInt(a.base,16)-parseInt(b.base,16));
- return {version:1,scope:'exact_IPSW_address_metadata_no_binary_or_local_symbols',cache:{status:cacheStatus,uuid:cacheUUID,base:hex(cacheBase),images},mains,errors};
+ return {version:1,scope:'exact_IPSW_address_metadata_no_binary_or_local_symbols',cache:{status:cacheStatus,uuid:cacheUUID,base:hex(cacheBase),images},mains,modules,errors};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- const [cacheDir,rootDir,out]=process.argv.slice(2);
+ const [cacheDir,rootDir,out,extraDir,kernelMap,kernelCommit]=process.argv.slice(2);
  if(!cacheDir||!rootDir||!out)throw Error('usage: p1588-symbol-index.mjs cacheDir rootfs output.json.gz');
- const result=buildIndex(cacheDir,rootDir);
+ const result=buildIndex(cacheDir,rootDir,extraDir);
+ if(kernelMap){
+  const meta=JSON.parse(fs.readFileSync(kernelMap+'.json','utf8'));
+  const symbols=fs.readFileSync(kernelMap,'utf8').split(/\r?\n/).filter(Boolean).map(l=>{
+   const m=l.match(/^([0-9a-f]{16}) [Tt] (\S+)$/i);if(!m)throw Error('invalid verified kernel map');return [m[1],m[2]];
+  });
+  if(symbols.length!==meta.count)throw Error('kernel map count mismatch');
+  if(!/^[0-9a-f]{40}$/.test(kernelCommit||''))throw Error('missing kernel commit');
+  result.kernel={commit:kernelCommit,uuid:meta.uuid,sha256:meta.shipped_sha256,sections:meta.executable_sections,symbols};
+ }
  fs.writeFileSync(out,zlib.gzipSync(JSON.stringify(result),{level:6}));
  console.log('P1588 symbol metadata: cache='+result.cache.status+' images='+result.cache.images.length+' main='+result.mains.length+' errors='+result.errors.length);
 }
