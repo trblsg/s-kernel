@@ -527,8 +527,8 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			-o obj/libhakios.bluetool.dylib src/inject_bluetool.c
 		# ... and inside locationd, so that its GNSS device is gpsd's, which gnssd serves (src/inject_locationd.c)
 		if [ "$DEVICE" = starlte ]; then
-			$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
-				-o obj/libhakios.locationd.dylib src/inject_locationd.c src/p1590_location_cache.c
+			$DYN -framework CoreFoundation -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
+				-o obj/libhakios.locationd.dylib src/inject_locationd.c src/p1591_username.c
 		else
 			$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
 				-o obj/libhakios.locationd.dylib src/inject_locationd.c

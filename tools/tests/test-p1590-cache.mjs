@@ -10,7 +10,7 @@ assert(src.includes('real->pw_uid==uid')&&src.includes('errno!=ESRCH'));
 assert(src.includes('cache.policy.confirmed=compare')&&src.includes('shadow_mismatch_disabled'));
 assert(src.includes('section("__DATA,__interpose")')&&src.includes('getpwuid(uid)'));
 assert(read('userland/src/inject_profiler.c').includes('p1590-cache-map:'));
-assert(read('userland/build.sh').includes('src/inject_locationd.c src/p1590_location_cache.c'));
+assert(!read('userland/build.sh').includes('src/inject_locationd.c src/p1590_location_cache.c')); // historical fixture only: P1591 removes this adapter
 const policy=read('userland/src/p1590_user_cache.h');
 const local=src.slice(src.indexOf('struct local_cache {'),src.indexOf('static bool uuid_matches('));
 let adapter=src.slice(src.indexOf('static bool copy_string('),src.indexOf('__attribute__((used,section("__DATA,__interpose")))'));

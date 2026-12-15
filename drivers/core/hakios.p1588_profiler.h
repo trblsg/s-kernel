@@ -11,7 +11,7 @@
 #define P1588_CODES 640u
 #define P1589_EVENTS 4u
 #define P1589_PHASES (2u+P1589_EVENTS)
-#define P1589_PATH_CLASSES 26u
+#define P1589_PATH_CLASSES 35u
 extern uint64_t hakios_p1589_task_identity(void);
 #define P1588_IPC 128u
 #define P1588_STACKS 32u
@@ -32,6 +32,9 @@ struct p1588_cohort {
 };
 static struct p1588_cohort p1588_cohorts[P1589_PHASES][P1588_TARGETS];
 static unsigned p1588_phase,p1588_event;
+static uint64_t p1591_poster_work;
+uint64_t hakios_p1591_poster_work(void);
+uint64_t hakios_p1591_poster_work(void){return __atomic_load_n(&p1591_poster_work,__ATOMIC_RELAXED);}
 unsigned hakios_p1588_phase(void);
 unsigned hakios_p1588_phase(void){return __atomic_load_n(&p1588_phase,__ATOMIC_RELAXED);}
 void hakios_p1588_set_phase(unsigned p);
@@ -89,6 +92,15 @@ static unsigned p1589_path_class(const char *p,size_t n){
     if(!strcmp(p,"/etc/hosts"))return 15;
     if(!strcmp(p,"/etc/services")||!strcmp(p,"/etc/protocols")||!strcmp(p,"/etc/networks"))return 16;
     if(!strcmp(p,"/etc/nsswitch.conf")||!strcmp(p,"/etc/resolv.conf"))return 17;
+    if(!strncmp(p,"/var/mobile/Library/Application Support/",sizeof("/var/mobile/Library/Application Support/")-1))return 26;
+    if(!strncmp(p,"/var/mobile/Library/com.apple.PosterBoard/",sizeof("/var/mobile/Library/com.apple.PosterBoard/")-1))return 27;
+    if(!strncmp(p,"/var/mobile/Library/Photos/",sizeof("/var/mobile/Library/Photos/")-1))return 28;
+    if(!strncmp(p,"/var/mobile/Library/BulletinBoard/",sizeof("/var/mobile/Library/BulletinBoard/")-1))return 29;
+    if(!strncmp(p,"/var/mobile/Library/CoreDuet/",sizeof("/var/mobile/Library/CoreDuet/")-1))return 30;
+    if(!strncmp(p,"/var/mobile/Library/Biome/",sizeof("/var/mobile/Library/Biome/")-1))return 31;
+    if(!strncmp(p,"/var/mobile/Library/Trial/",sizeof("/var/mobile/Library/Trial/")-1))return 32;
+    if(!strncmp(p,"/var/mobile/Library/Logs/",sizeof("/var/mobile/Library/Logs/")-1))return 33;
+    if(!strncmp(p,"/var/mobile/Library/com.apple.wallpaper/",sizeof("/var/mobile/Library/com.apple.wallpaper/")-1))return 34;
     if(!strncmp(p,"/var/mobile/Library/PosterBoard/",sizeof("/var/mobile/Library/PosterBoard/")-1)||
        !strcmp(p,"/var/mobile/Library/PosterBoard"))return 18;
     if(!strncmp(p,"/var/mobile/Library/Wallpaper/",sizeof("/var/mobile/Library/Wallpaper/")-1)||
@@ -158,10 +170,13 @@ static void p1588_stack(struct p1588_cohort *c,struct proc *proc,unsigned code){
 unsigned hakios_p1588_sys_begin(struct proc *,unsigned,unsigned long long *,unsigned long long *);
 unsigned hakios_p1588_sys_begin(struct proc *proc,unsigned code,unsigned long long *stamp,unsigned long long *cpu){
     *stamp=0;*cpu=0;
-    unsigned slot=p1588_find(proc,hakios_p1588_sys_phase());
+    unsigned phase=hakios_p1588_sys_phase();
+    unsigned slot=p1588_find(proc,phase);
     struct p1588_cohort *c=p1588_cohort(slot);
     if(!c)return 0;
     if(code>=P1588_CODES){__atomic_fetch_add(&c->sys_drop,1,__ATOMIC_RELAXED);return 0;}
+    unsigned target=(slot-1)%P1588_TARGETS;
+    if(phase>=2&&target>=4&&target<=11)__atomic_fetch_add(&p1591_poster_work,1,__ATOMIC_RELAXED);
     uint64_t old=__atomic_fetch_add(&c->sys[code].calls,1,__ATOMIC_RELAXED);
     /* Sparse, bounded actual stacks for repeated syscalls, not an IRQ walk.
      * Stack observation is excluded from the following syscall timing. */
@@ -281,6 +296,7 @@ void hakios_p1588_ipc_recv(int id,unsigned sender,unsigned result,unsigned phase
     if(c){
         p1588_ipc_count(c->recv,&c->recv_drop,(((uint64_t)sender<<32)|(uint32_t)id)+1,result);
         unsigned target=(slot-1)%P1588_TARGETS;
+        if(phase>=2 && !result && target>=4&&target<=11)__atomic_fetch_add(&p1591_poster_work,1,__ATOMIC_RELAXED);
         if(phase>=2 && !result && (target==3 || target==4))p1589_edge_record((unsigned)proc_getpid(proc),sender,id);
     }
 }
@@ -300,7 +316,7 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
     for(unsigned j=0;j<P1588_IPC;j++){ipc+=P1588_GET(c->ipc[j].count);recv+=P1588_GET(c->recv[j].count);}
     if(!calls&&!ipc&&!cont&&!recv)return;
     emit("p1588-sys-total: phase=%u snapshot=%llu proc=%s pid_first=%u identity_first=%llu mixed=%u calls=%llu returned=%llu cont=%llu errors=%llu sys_drop=%llu send=%llu send_drop=%llu recv=%llu recv_drop=%llu\n",phase,snapshot,p1588_names[i],P1588_GET(c->pid),(unsigned long long)P1588_GET(c->identity_first),P1588_GET(c->mixed),(unsigned long long)calls,(unsigned long long)returned,(unsigned long long)cont,(unsigned long long)errors,(unsigned long long)P1588_GET(c->sys_drop),(unsigned long long)ipc,(unsigned long long)P1588_GET(c->ipc_drop),(unsigned long long)recv,(unsigned long long)P1588_GET(c->recv_drop));
-    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other","master_passwd","pwd_db","hosts","network_db","name_config","posterboard_library","wallpaper_library","data_containers","shared_containers","springboard_library","frontboard_library","root_library","mobile_library_other"};
+    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other","master_passwd","pwd_db","hosts","network_db","name_config","posterboard_library","wallpaper_library","data_containers","shared_containers","springboard_library","frontboard_library","root_library","mobile_library_other","application_support","posterboard_domain","photos_library","bulletinboard","coreduet","biome","trial","logs","wallpaper_domain"};
     for(unsigned j=0;j<P1589_PATH_CLASSES;j++){
         uint64_t n=P1588_GET(c->path_classes[j]);
         if(n)emit("p1589-path: phase=%u snapshot=%llu proc=%s class=%s calls=%llu scope=successful_path_copy_not_lookup_result\n",phase,snapshot,p1588_names[i],classes[j],(unsigned long long)n);

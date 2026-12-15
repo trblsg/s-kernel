@@ -90,9 +90,11 @@ int main(void){
  assert(p1589_path_class("/private/var/mobile/Library/PosterBoard/test",sizeof("/private/var/mobile/Library/PosterBoard/test"))==18);
  assert(p1589_path_class("/var/mobile/Containers/Data/test",sizeof("/var/mobile/Containers/Data/test"))==20);
  assert(p1589_path_class("/private/var/mobile/Library/Caches/test",sizeof("/private/var/mobile/Library/Caches/test"))==6);
+ assert(p1589_path_class("/private/var/mobile/Library/Application Support/test",sizeof("/private/var/mobile/Library/Application Support/test"))==26);
  hakios_p1588_set_phase(2);
  strcpy(proc.p_comm,"PosterBoard");hakios_p1588_ipc_recv(99,12,0,2);
  assert(p1589_edge_head==1&&p1589_edges[0].identity==123);
+ assert(hakios_p1591_poster_work()==1);hakios_p1588_sys_begin(&proc,1,&w,&c);assert(hakios_p1591_poster_work()==2);
  unsigned edge_lines=lines;hakios_p1589_dump_edges(1,wall,wall,emit);assert(lines==edge_lines+3);
  strcpy(proc.p_comm,"locationd");
  wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);

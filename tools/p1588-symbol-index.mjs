@@ -184,7 +184,7 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
      }));
     }
     if(imagePath.endsWith('/CoreFoundation.framework/CoreFoundation')&&mh.uuid==='14b73572a1bc3c77a58aa64a28663d46')
-     entry.p1590Callsites=[callsiteWitness(readVa,mh.text.vm,0xbb8e8,mh.text.len)];
+     entry.p1590Callsites=[0xbb8e8,0x710a8,0x7e4cc,0x94084].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
     if(imagePath.endsWith('/PosterBoard.framework/PosterBoard'))
      entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
     images.push(entry);

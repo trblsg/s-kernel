@@ -159,6 +159,7 @@
 #include "hakios.p12713_floor.h"
 #include "hakios.thermal_provider.h"
 #include "hakios.p1563_window.h"
+#include "hakios.p1591_events.h"
 extern void hakios_p1566_account_enable(void);
 extern unsigned hakios_p1567_account_read(unsigned cpu,uint64_t *ticks,uint64_t *epoch);
 extern uint64_t hakios_p1567_shadow_info(bool calls);
@@ -2394,14 +2395,16 @@ extern void hakios_p1588_set_event(unsigned);
 extern void hakios_p1588_dump_pc(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*)(const char *,...));
 extern void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
+extern uint64_t hakios_p1591_poster_work(void);
 static void p1588_tick(uint64_t now){
     if(!p1463_repair_boot || !p1568_on)return;
     uint64_t ns=0;absolutetime_to_nanoseconds(now,&ns);uint64_t ms=ns/NSEC_PER_MSEC;
     unsigned phase=ms>=8000u && ms<50000u?1u:ms>=290000u && ms<450000u?2u:0u;
-    static unsigned prev,boot_cursor,events,burst_stage,baseline_cursor;
+    static unsigned prev,boot_cursor,event_mask,active_event,burst_stage,baseline_cursor;
     static uint64_t next_pc_ms,next_dump_ms,burst_ms,quiet_ms,last_event_ms,event_until,burst_ticks;
+    static uint64_t last_work,poster_quiet_ms,last_poster_ms;
     static unsigned event_cursor[4],boot_full_cursor;
-    static bool armed=true;
+    static bool armed=true,poster_armed=true;
     static const unsigned boot_targets[]={0,1,2,3,4,12,13,14,15};
     static const unsigned late_targets[]={4,3,5,6,7,8,9,10,11,2,1};
     if(phase!=prev){
@@ -2409,7 +2412,10 @@ static void p1588_tick(uint64_t now){
         say("p1588-phase: at=%llu phase=%u previous=%u scope=existing_governor_windows\n",(unsigned long long)now,phase,prev);
         prev=phase;
     }
-    if(event_until && ms>=event_until){hakios_p1588_set_event(0);event_until=0;burst_stage=0;}
+    if(event_until && ms>=event_until){hakios_p1588_set_event(0);event_until=0;burst_stage=0;active_event=0;}
+    uint64_t work_total=hakios_p1591_poster_work(),work_delta=work_total-last_work;
+    last_work=work_total;
+    unsigned work=work_delta>0xffffffffu?0xffffffffu:(unsigned)work_delta;
     /* Only existing cached temperatures. No new TMU/ACPM access. Do not
      * emit additional profiling rows near the existing hard-stop limits. */
     if(clusters[1].temp_mc>=68000 || clusters[0].temp_mc>=66000)return;
@@ -2435,29 +2441,42 @@ static void p1588_tick(uint64_t now){
             if(!quiet_ms)quiet_ms=ms;
             if(ms-quiet_ms>=500u)armed=true;
         }else quiet_ms=0;
-        if(load>=200u && armed && events<(ms<390000u?3u:4u) && (!last_event_ms || ms-last_event_ms>=3000u) && !burst_stage && !event_until){
-            events++;burst_ms=ms;last_event_ms=ms;burst_stage=1;armed=false;
-            hakios_p1588_set_event(events);event_until=ms+1000u;burst_ticks=now;
-            say("p1588-burst: at=%llu event=%u load=%u scope=governor_busy_crossing_not_activation\n",(unsigned long long)now,events,load);
+        if(work<4u){
+            if(!poster_quiet_ms)poster_quiet_ms=ms;
+            if(ms-poster_quiet_ms>=500u)poster_armed=true;
+        }else poster_quiet_ms=0;
+        unsigned pick=p1591_event_pick(event_mask,load,work,
+            armed&&(!last_event_ms||ms-last_event_ms>=3000u),
+            poster_armed&&(!last_poster_ms||ms-last_poster_ms>=3000u));
+        /* A real Poster crossing may preempt a generic event, never a
+         * Poster event. Its closed table is retained for quiet draining. */
+        if(pick && (!event_until || (pick>=3&&active_event<3))){
+            event_mask|=1u<<(pick-1);active_event=pick;
+            burst_ms=ms;last_event_ms=ms;burst_stage=1;armed=false;
+            if(pick>=3){poster_armed=false;last_poster_ms=ms;}
+            hakios_p1588_set_event(pick);event_until=ms+1000u;burst_ticks=now;
+            say("p1588-burst: at=%llu event=%u load=%u scope=%s\n",(unsigned long long)now,pick,load,pick>=3?"poster_work_crossing_not_activation":"governor_busy_crossing_not_activation");
+            say("p1591-event: event=%u at=%llu work=%u load=%u mask=%x scope=%s\n",pick,(unsigned long long)now,work,load,event_mask,pick>=3?"poster_syscall_receive_delta":"generic_load_crossing");
         }
         /* Rolling pre-event IRQ ring, then a sample early in the burst.
          * Print bounded direct evidence even if host later stops on heat. */
         if(burst_stage==1 && ms-burst_ms>=120u){
             hakios_p1588_dump_pc(2,now,15600000ull,say);
-            hakios_p1589_dump_edges(events,burst_ticks,now,say);
+            hakios_p1589_dump_edges(active_event,burst_ticks,now,say);
             burst_stage=2;
         }else if(burst_stage==2 && ms-burst_ms>=240u){
-            hakios_p1588_dump_sys(2u+events,4,1,say);burst_stage=3;
+            hakios_p1588_dump_sys(2u+active_event,4,1,say);burst_stage=3;
         }else if(burst_stage==3 && ms-burst_ms>=360u){
-            hakios_p1588_dump_sys(2u+events,3,1,say);burst_stage=0;
+            hakios_p1588_dump_sys(2u+active_event,3,1,say);burst_stage=0;
         }
     }
     /* No event table reuse. Drain newest closed event first, one cohort per
      * second in an existing quiet interval; missed rows can be read later
      * if the device stays cool. Preserve the original temperature veto. */
-    if(ms>=291000u && ms<470000u && !event_until && events && ms>=next_dump_ms &&
+    if(ms>=291000u && ms<470000u && !event_until && event_mask && ms>=next_dump_ms &&
        (ms>=450000u || clusters[0].sum_now+clusters[1].sum_now<100u)){
-        for(unsigned n=events;n>0;n--){
+        for(unsigned n=4;n>0;n--){
+            if(!(event_mask&(1u<<(n-1))))continue;
             unsigned *cursor=&event_cursor[n-1];
             if(*cursor>=sizeof(late_targets)/sizeof(*late_targets))continue;
             unsigned target=late_targets[(*cursor)++];
