@@ -1,0 +1,85 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
+const sys=read('drivers/core/hakios.p1588_profiler.h'),irq=read('xnu/files/hakios_p1588_impl.h');
+const ov=read('xnu/p1588-profiler.mjs'),gov=read('drivers/power/exynos/hakios.exynos_cpufreq.c');
+assert(ov.includes('hakios_p1588_sys_begin')&&ov.includes('hakios_p1588_sys_end')&&ov.includes('hakios_p1588_ipc_recv'));
+assert(ov.includes('hakios_p1588_irq')&&read('xnu/fork.sh').includes('p1588-profiler.mjs'));
+assert(sys.includes('recount_current_thread_time_mach()')&&sys.includes('backtrace_user(r->frames'));
+assert(gov.includes('hakios_p1588_dump_pc(2,now,15600000ull,say)'));
+assert(gov.indexOf('if(event_until && ms>=event_until)')<gov.indexOf('if(clusters[1].temp_mc>=68000 || clusters[0].temp_mc>=66000)return;',gov.indexOf('static void p1588_tick')));
+assert(read('userland/src/inject_profiler.c').includes('p1588_task_identity'));
+const fixture=`
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <assert.h>
+#include <errno.h>
+#define MAXCOMLEN 16
+#define FALSE 0
+#define TH_IDLE 1
+#ifndef ERESTART
+#define ERESTART -1
+#endif
+#define EJUSTRETURN -2
+typedef bool boolean_t;
+struct proc { char p_comm[17]; unsigned pid; };
+static struct proc proc={"locationd",42};
+static struct proc *current_proc(void){return &proc;}
+static unsigned proc_getpid(struct proc *p){return p->pid;}
+struct task {uint64_t task_uniqueid;};
+typedef struct task *task_t;
+static struct task task={123},kt={0};
+static task_t kernel_task=&kt;
+struct thread {unsigned state;uint64_t thread_id;};
+typedef struct thread *thread_t;
+static struct thread th={0,3};
+static thread_t current_thread(void){return &th;}
+static task_t current_task(void){return &task;}
+static task_t get_threadtask(thread_t t){assert(t==&th);return &task;}
+static unsigned task_pid(task_t t){assert(t==&task);return proc.pid;}
+static uint64_t get_task_uniqueid(task_t t){return t->task_uniqueid;}
+static uint64_t thread_tid(thread_t t){return t->thread_id;}
+static bool interrupts=true;
+static bool ml_set_interrupts_enabled(bool v){bool old=interrupts;interrupts=v;return old;}
+static bool ml_get_interrupts_enabled(void){return interrupts;}
+static uint64_t wall=1000000,cpu_ticks=100;
+static uint64_t mach_absolute_time(void){return wall;}
+static uint64_t recount_current_thread_time_mach(void){assert(!interrupts);return cpu_ticks;}
+struct backtrace_user_info {unsigned btui_info;int btui_error;};
+#define BTUINFO_INIT {0,0}
+static unsigned backtrace_user(uintptr_t *f,unsigned n,void *x,struct backtrace_user_info *i){assert(interrupts&&n>=2&&!x&&!i->btui_error);f[0]=0x1024;f[1]=0x4128;wall+=5;return 2;}
+static uint64_t hakios_p125_code(uintptr_t x){return x;}
+const unsigned int nsysent=2;
+const char *syscallnames[]={"zero","read"};
+`+sys.slice(sys.indexOf('#define P1588_CODES'),sys.indexOf('SYSCTL_DECL(_kern_hakios);'))+sys.slice(sys.indexOf('static unsigned p1588_find'))+'\n'+irq+`
+static unsigned lines=0,stacklines=0,pclines=0;
+static int emit(const char *fmt,...){char line[1024];va_list v;va_start(v,fmt);int n=vsnprintf(line,sizeof(line),fmt,v);va_end(v);assert(n>0&&n<320);lines++;if(strstr(line,"p1588-stack:"))stacklines++;if(strstr(line,"p1588-pc:"))pclines++;return n;}
+int main(void){
+ unsigned long long w,c;assert(!hakios_p1588_sys_begin(&proc,1,&w,&c));
+ hakios_p1588_set_phase(1);
+ for(unsigned i=0;i<128;i++){unsigned s=hakios_p1588_sys_begin(&proc,1,&w,&c);assert(s==1);wall+=50;cpu_ticks+=10;hakios_p1588_sys_end(s,1,i==0?ENOENT:i==1?EAGAIN:0,w,c);}
+ struct p1588_cohort *co=&p1588_cohorts[0][0];struct p1588_sys_row *r=&co->sys[1];
+ assert(r->calls==128&&r->returned==128&&r->timed==2&&r->cpu==20&&r->wall==100&&r->errors==2&&r->enoent==1&&r->eagain==1&&interrupts);
+ assert(co->stack_reserved==1&&co->stack[0].valid&&co->stack[0].n==2&&co->stack[0].identity==123);
+ hakios_p1588_sys_cont(&proc,1,0);assert(r->continuation==1);
+ hakios_p1588_ipc(99,0);hakios_p1588_ipc_recv(99,12,1,1);
+ unsigned found=0;for(unsigned i=0;i<P1588_IPC;i++)if(co->recv[i].count){assert(co->recv[i].key==(((uint64_t)12<<32)|99)+1&&co->recv[i].errors==1);found++;}assert(found==1);
+ hakios_p1588_dump_sys(1,0,0,emit);assert(lines>=5&&stacklines==1);
+ hakios_p1588_set_phase(2);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==P1588_TARGETS+1);
+ hakios_p1588_set_event(1);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==2*P1588_TARGETS+1);
+ hakios_p1588_set_event(0);assert(hakios_p1588_sys_phase()==2);
+ wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);
+ wall+=260000;th.state=TH_IDLE;hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_idle[0]==1);th.state=0;
+ for(unsigned i=0;i<300;i++){wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);}
+ assert(p1588_head[0]==301);hakios_p1588_dump_pc(2,wall,52000000,emit);assert(pclines==1);
+ puts("PASS P1588 portable syscall CPU/wall, stacks, IPC, phase and IRQ ring");return 0;
+}
+`;
+if(process.argv[2])fs.writeFileSync(process.argv[2],fixture);
+console.log('PASS P1588 pinned hook, bounded capture and governor contract');

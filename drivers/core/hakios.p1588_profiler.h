@@ -1,0 +1,233 @@
+/* Included only by the pinned ARM64 systemcalls.c overlay. Fixed storage, no per-call log or arguments.
+ * CPU/elapsed sampling is 1/64 of normal BSD calls. User frame walks use
+ * XNU's faultable-context backtrace_user only, with a separate hard budget. */
+#include <sys/sysent.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <kern/recount.h>
+#include <kern/backtrace.h>
+#include <machine/machine_routines.h>
+#include <sys/sysctl.h>
+#define P1588_CODES 640u
+#define P1588_IPC 128u
+#define P1588_STACKS 32u
+#define P1588_FRAMES 10u
+extern const char *syscallnames[];
+static const char *const p1588_names[]={"locationd","SpringBoard","backboardd","runningboardd","PosterBoard","CollectionsPoster","PridePosterExtension","EmojiPosterExtension","GradientPosterExtension","WeatherPoster","UnityPosterExtension","ExtragalacticPoster","cfprefsd","aggregated","mediaserverd","launchd"};
+#define P1588_TARGETS (sizeof(p1588_names)/sizeof(*p1588_names))
+struct p1588_sys_row {uint64_t calls,returned,continuation,errors,enoent,eagain,timed,wall,cpu,cpu_invalid;};
+struct p1588_ipc_row {uint64_t key,count,errors;};
+struct p1588_stack_row {unsigned valid,code,pid,n,flags;int error;uint64_t at,tid,identity,overhead;uintptr_t frames[P1588_FRAMES];};
+struct p1588_cohort {
+    unsigned pid,mixed,stack_reserved;
+    uint64_t identity_first,sys_drop,ipc_drop,recv_drop,stack_skip,stack_ticks;
+    struct p1588_sys_row sys[P1588_CODES];
+    struct p1588_ipc_row ipc[P1588_IPC],recv[P1588_IPC];
+    struct p1588_stack_row stack[P1588_STACKS];
+};
+static struct p1588_cohort p1588_cohorts[3][P1588_TARGETS];
+static unsigned p1588_phase,p1588_event;
+unsigned hakios_p1588_phase(void);
+unsigned hakios_p1588_phase(void){return __atomic_load_n(&p1588_phase,__ATOMIC_RELAXED);}
+void hakios_p1588_set_phase(unsigned p);
+void hakios_p1588_set_phase(unsigned p){
+    if(p!=2)__atomic_store_n(&p1588_event,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&p1588_phase,p,__ATOMIC_RELEASE);
+}
+void hakios_p1588_set_event(unsigned v);
+void hakios_p1588_set_event(unsigned v){__atomic_store_n(&p1588_event,v,__ATOMIC_RELEASE);}
+unsigned hakios_p1588_sys_phase(void);
+unsigned hakios_p1588_sys_phase(void){
+    unsigned phase=hakios_p1588_phase();
+    return phase==2 && __atomic_load_n(&p1588_event,__ATOMIC_RELAXED)?3u:phase;
+}
+SYSCTL_DECL(_kern_hakios);
+static int p1588_task_identity(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t id=get_task_uniqueid(current_task());
+    return SYSCTL_OUT(req,&id,sizeof(id));
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1588_task_identity,CTLTYPE_QUAD|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1588_task_identity,"Q","P1588 current task identity only");
+static unsigned p1588_find(struct proc *proc,unsigned phase){
+    if(!proc || phase<1 || phase>3)return 0;
+    for(unsigned i=0;i<P1588_TARGETS;i++){
+        /* p_comm is MAXCOMLEN+1, long names are known truncated cohorts. */
+        if(strncmp(proc->p_comm,p1588_names[i],MAXCOMLEN))continue;
+        struct p1588_cohort *c=&p1588_cohorts[phase-1][i];
+        unsigned pid=(unsigned)proc_getpid(proc),zero=0;
+        __atomic_compare_exchange_n(&c->pid,&zero,pid,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        uint64_t id=get_task_uniqueid(current_task()),z=0;
+        __atomic_compare_exchange_n(&c->identity_first,&z,id,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+        if(__atomic_load_n(&c->pid,__ATOMIC_RELAXED)!=pid || __atomic_load_n(&c->identity_first,__ATOMIC_RELAXED)!=id)
+            __atomic_store_n(&c->mixed,1,__ATOMIC_RELAXED);
+        return (phase-1)*P1588_TARGETS+i+1;
+    }
+    return 0;
+}
+static struct p1588_cohort *p1588_cohort(unsigned slot){
+    return slot && slot<=3*P1588_TARGETS?&p1588_cohorts[(slot-1)/P1588_TARGETS][(slot-1)%P1588_TARGETS]:NULL;
+}
+/* Exact pinned recount_current_thread_time_mach requires IRQ masked.
+ * No other operation takes place in the short masked region. */
+static uint64_t p1588_cpu_stamp(void){
+    boolean_t enabled=ml_set_interrupts_enabled(FALSE);
+    uint64_t ticks=recount_current_thread_time_mach();
+    ml_set_interrupts_enabled(enabled);
+    return ticks;
+}
+static void p1588_stack(struct p1588_cohort *c,struct proc *proc,unsigned code){
+    if(!ml_get_interrupts_enabled()){__atomic_fetch_add(&c->stack_skip,1,__ATOMIC_RELAXED);return;}
+    unsigned index=__atomic_fetch_add(&c->stack_reserved,1,__ATOMIC_RELAXED);
+    if(index>=P1588_STACKS){__atomic_fetch_add(&c->stack_skip,1,__ATOMIC_RELAXED);return;}
+    struct p1588_stack_row *r=&c->stack[index];
+    r->pid=(unsigned)proc_getpid(proc);r->code=code;r->tid=thread_tid(current_thread());r->identity=get_task_uniqueid(current_task());
+    r->at=mach_absolute_time();
+    struct backtrace_user_info info=BTUINFO_INIT;
+    unsigned n=backtrace_user(r->frames,P1588_FRAMES,NULL,&info);
+    r->n=n>P1588_FRAMES?P1588_FRAMES:n;
+    r->flags=(unsigned)info.btui_info;r->error=info.btui_error;
+    r->overhead=mach_absolute_time()-r->at;
+    __atomic_fetch_add(&c->stack_ticks,r->overhead,__ATOMIC_RELAXED);
+    __atomic_store_n(&r->valid,1,__ATOMIC_RELEASE);
+}
+unsigned hakios_p1588_sys_begin(struct proc *,unsigned,unsigned long long *,unsigned long long *);
+unsigned hakios_p1588_sys_begin(struct proc *proc,unsigned code,unsigned long long *stamp,unsigned long long *cpu){
+    *stamp=0;*cpu=0;
+    unsigned slot=p1588_find(proc,hakios_p1588_sys_phase());
+    struct p1588_cohort *c=p1588_cohort(slot);
+    if(!c)return 0;
+    if(code>=P1588_CODES){__atomic_fetch_add(&c->sys_drop,1,__ATOMIC_RELAXED);return 0;}
+    uint64_t old=__atomic_fetch_add(&c->sys[code].calls,1,__ATOMIC_RELAXED);
+    /* Sparse, bounded actual stacks for repeated syscalls, not an IRQ walk.
+     * Stack observation is excluded from the following syscall timing. */
+    if(old==127 || old==511 || old==2047 || (old&4095u)==4095u)p1588_stack(c,proc,code);
+    if((old&63u)==0){*stamp=mach_absolute_time();*cpu=p1588_cpu_stamp();}
+    return slot;
+}
+static void p1588_error(struct p1588_sys_row *r,int error){
+    if(error && error!=ERESTART && error!=EJUSTRETURN){
+        __atomic_fetch_add(&r->errors,1,__ATOMIC_RELAXED);
+        if(error==ENOENT)__atomic_fetch_add(&r->enoent,1,__ATOMIC_RELAXED);
+        if(error==EAGAIN)__atomic_fetch_add(&r->eagain,1,__ATOMIC_RELAXED);
+    }
+}
+void hakios_p1588_sys_end(unsigned,unsigned,int,unsigned long long,unsigned long long);
+void hakios_p1588_sys_end(unsigned slot,unsigned code,int error,unsigned long long stamp,unsigned long long cpu){
+    struct p1588_cohort *c=p1588_cohort(slot);
+    if(!c || code>=P1588_CODES)return;
+    struct p1588_sys_row *r=&c->sys[code];
+    if(stamp){
+        uint64_t endcpu=p1588_cpu_stamp(),wall=mach_absolute_time()-stamp;
+        __atomic_fetch_add(&r->wall,wall,__ATOMIC_RELAXED);__atomic_fetch_add(&r->timed,1,__ATOMIC_RELAXED);
+        if(endcpu>=cpu && endcpu-cpu<=wall)__atomic_fetch_add(&r->cpu,endcpu-cpu,__ATOMIC_RELAXED);
+        else __atomic_fetch_add(&r->cpu_invalid,1,__ATOMIC_RELAXED);
+    }
+    __atomic_fetch_add(&r->returned,1,__ATOMIC_RELAXED);p1588_error(r,error);
+}
+void hakios_p1588_sys_cont(struct proc *,unsigned,int);
+void hakios_p1588_sys_cont(struct proc *proc,unsigned code,int error){
+    struct p1588_cohort *c=p1588_cohort(p1588_find(proc,hakios_p1588_sys_phase()));
+    if(!c || code>=P1588_CODES)return;
+    __atomic_fetch_add(&c->sys[code].continuation,1,__ATOMIC_RELAXED);p1588_error(&c->sys[code],error);
+}
+static void p1588_ipc_count(struct p1588_ipc_row *rows,uint64_t *drop,uint64_t key,unsigned result){
+    if(!key){__atomic_fetch_add(drop,1,__ATOMIC_RELAXED);return;}
+    unsigned slot=(unsigned)((key^(key>>32))*2654435761u)>>(32-7);
+    for(unsigned i=0;i<8;i++,slot=(slot+1)&(P1588_IPC-1)){
+        struct p1588_ipc_row *r=&rows[slot];
+        uint64_t k=__atomic_load_n(&r->key,__ATOMIC_RELAXED);
+        if(!k){uint64_t z=0;__atomic_compare_exchange_n(&r->key,&z,key,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);k=__atomic_load_n(&r->key,__ATOMIC_RELAXED);}
+        if(k==key){__atomic_fetch_add(&r->count,1,__ATOMIC_RELAXED);if(result)__atomic_fetch_add(&r->errors,1,__ATOMIC_RELAXED);return;}
+    }
+    __atomic_fetch_add(drop,1,__ATOMIC_RELAXED);
+}
+void hakios_p1588_ipc(int,unsigned);
+void hakios_p1588_ipc(int id,unsigned result){
+    unsigned phase=hakios_p1588_sys_phase();if(!phase)return;
+    struct p1588_cohort *c=p1588_cohort(p1588_find(current_proc(),phase));
+    if(c)p1588_ipc_count(c->ipc,&c->ipc_drop,(uint64_t)(uint32_t)id+1,result);
+}
+void hakios_p1588_ipc_recv(int,unsigned,unsigned,unsigned);
+void hakios_p1588_ipc_recv(int id,unsigned sender,unsigned result,unsigned phase){
+    struct p1588_cohort *c=p1588_cohort(p1588_find(current_proc(),phase));
+    if(c)p1588_ipc_count(c->recv,&c->recv_drop,(((uint64_t)sender<<32)|(uint32_t)id)+1,result);
+}
+#define P1588_GET(x) __atomic_load_n(&(x),__ATOMIC_RELAXED)
+static const char *p1588_sys_name(unsigned code){
+    const char *name=code<nsysent?syscallnames[code]:NULL;return name?name:"unknown";
+}
+/* Worker-only compact emission, one cohort per call. Atomic counts are
+ * relaxed snapshots, and a blocking call may return after the window. */
+void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*emit)(const char *,...));
+void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit)(const char *,...)){
+    if(phase<1||phase>3||i>=P1588_TARGETS)return;
+    struct p1588_cohort *c=&p1588_cohorts[phase-1][i];
+    unsigned long long snapshot=(unsigned long long)mach_absolute_time();
+    uint64_t calls=0,returned=0,cont=0,errors=0,ipc=0,recv=0;
+    for(unsigned j=0;j<P1588_CODES;j++){calls+=P1588_GET(c->sys[j].calls);returned+=P1588_GET(c->sys[j].returned);cont+=P1588_GET(c->sys[j].continuation);errors+=P1588_GET(c->sys[j].errors);}
+    for(unsigned j=0;j<P1588_IPC;j++){ipc+=P1588_GET(c->ipc[j].count);recv+=P1588_GET(c->recv[j].count);}
+    if(!calls&&!ipc&&!cont&&!recv)return;
+    emit("p1588-sys-total: phase=%u snapshot=%llu proc=%s pid_first=%u identity_first=%llu mixed=%u calls=%llu returned=%llu cont=%llu errors=%llu sys_drop=%llu send=%llu send_drop=%llu recv=%llu recv_drop=%llu\n",phase,snapshot,p1588_names[i],P1588_GET(c->pid),(unsigned long long)P1588_GET(c->identity_first),P1588_GET(c->mixed),(unsigned long long)calls,(unsigned long long)returned,(unsigned long long)cont,(unsigned long long)errors,(unsigned long long)P1588_GET(c->sys_drop),(unsigned long long)ipc,(unsigned long long)P1588_GET(c->ipc_drop),(unsigned long long)recv,(unsigned long long)P1588_GET(c->recv_drop));
+    unsigned tops[3][5]={{0}},ntops[3]={0};
+    for(unsigned metric=0;metric<3;metric++){
+        unsigned limit=compact?1u:metric==0?5u:metric==1?4u:2u;
+        for(unsigned rank=0;rank<limit;rank++){
+            uint64_t high=0;unsigned best=P1588_CODES;
+            for(unsigned j=0;j<P1588_CODES;j++){
+                bool skip=false;for(unsigned k=0;k<ntops[metric];k++)if(tops[metric][k]==j)skip=true;
+                uint64_t score=metric==0?P1588_GET(c->sys[j].calls):metric==1?P1588_GET(c->sys[j].cpu):P1588_GET(c->sys[j].wall);
+                if(!skip&&score>high){high=score;best=j;}
+            }
+            if(best==P1588_CODES)break;
+            tops[metric][ntops[metric]++]=best;
+            struct p1588_sys_row *r=&c->sys[best];
+            emit("p1588-sys: phase=%u snapshot=%llu proc=%s metric=%u code=%u name=%s calls=%llu ret=%llu cont=%llu err=%llu enoent=%llu eagain=%llu timed=%llu cpu_ticks=%llu wall_ticks=%llu cpu_bad=%llu\n",phase,snapshot,p1588_names[i],metric,best,p1588_sys_name(best),(unsigned long long)P1588_GET(r->calls),(unsigned long long)P1588_GET(r->returned),(unsigned long long)P1588_GET(r->continuation),(unsigned long long)P1588_GET(r->errors),(unsigned long long)P1588_GET(r->enoent),(unsigned long long)P1588_GET(r->eagain),(unsigned long long)P1588_GET(r->timed),(unsigned long long)P1588_GET(r->cpu),(unsigned long long)P1588_GET(r->wall),(unsigned long long)P1588_GET(r->cpu_invalid));
+        }
+    }
+    for(unsigned kind=0;kind<2;kind++){
+        struct p1588_ipc_row *rows=kind?c->recv:c->ipc;
+        unsigned used[3],n=0;
+        for(unsigned rank=0;rank<(compact?1u:3u);rank++){
+            unsigned best=P1588_IPC;uint64_t high=0;
+            for(unsigned j=0;j<P1588_IPC;j++){
+                bool skip=false;for(unsigned k=0;k<n;k++)if(used[k]==j)skip=true;
+                uint64_t score=P1588_GET(rows[j].count);if(!skip&&score>high){high=score;best=j;}
+            }
+            if(best==P1588_IPC)break;
+            used[n++]=best;
+            struct p1588_ipc_row *r=&rows[best];uint64_t key=P1588_GET(r->key)-1;
+            emit("p1588-ipc: phase=%u snapshot=%llu proc=%s dir=%u id=%d sender=%u count=%llu error=%llu scope=send_or_dequeued_receive_result\n",phase,snapshot,p1588_names[i],kind,(int32_t)key,kind?(unsigned)(key>>32):0u,(unsigned long long)P1588_GET(r->count),(unsigned long long)P1588_GET(r->errors));
+        }
+    }
+    unsigned ready=0;
+    for(unsigned j=0;j<P1588_STACKS;j++)if(__atomic_load_n(&c->stack[j].valid,__ATOMIC_ACQUIRE))ready++;
+    emit("p1588-stack-summary: phase=%u snapshot=%llu proc=%s ready=%u reserved=%u skip=%llu overhead_ticks=%llu scope=sampled_syscall_entry_not_cpu_flame\n",phase,snapshot,p1588_names[i],ready,P1588_GET(c->stack_reserved),(unsigned long long)P1588_GET(c->stack_skip),(unsigned long long)P1588_GET(c->stack_ticks));
+    /* Prioritize hottest sampled CPU syscalls, then highest call counts.
+     * Publish up to 2 distinct stacks per selected code, immutable slots. */
+    unsigned selected[P1588_STACKS]={0},printed=0;
+    for(unsigned pass=0;pass<2 && printed<(compact?1u:8u);pass++){
+        unsigned metric=pass?0:1;
+        for(unsigned k=0;k<ntops[metric] && printed<(compact?1u:8u);k++){
+            unsigned code=tops[metric][k],per=0;
+            for(unsigned j=0;j<P1588_STACKS && per<2 && printed<(compact?1u:8u);j++){
+                struct p1588_stack_row *r=&c->stack[j];
+                if(selected[j]||!__atomic_load_n(&r->valid,__ATOMIC_ACQUIRE)||r->code!=code||!r->n)continue;
+                unsigned repeats=1;selected[j]=1;
+                for(unsigned z=j+1;z<P1588_STACKS;z++){
+                    struct p1588_stack_row *q=&c->stack[z];
+                    if(!selected[z]&&__atomic_load_n(&q->valid,__ATOMIC_ACQUIRE)&&q->code==code&&q->pid==r->pid&&q->identity==r->identity&&q->n==r->n&&q->flags==r->flags&&q->error==r->error&&!memcmp(q->frames,r->frames,r->n*sizeof(uintptr_t))){selected[z]=1;repeats++;}
+                }
+                char frames[200]={0};size_t used=0;
+                for(unsigned n=0;n<r->n;n++){
+                    int len=snprintf(frames+used,sizeof(frames)-used,"%s%llx",n?",":"",(unsigned long long)r->frames[n]);
+                    if(len<0||(size_t)len>=sizeof(frames)-used)break;
+                    used+=(size_t)len;
+                }
+                /* Ten full-width hex addresses fit the bounded worker line. */
+                emit("p1588-stack: phase=%u snapshot=%llu proc=%s pid=%u identity=%llu tid=%llu at=%llu code=%u n=%u repeat=%u flags=%x err=%d frames=%s\n",phase,snapshot,p1588_names[i],r->pid,(unsigned long long)r->identity,(unsigned long long)r->tid,(unsigned long long)r->at,code,r->n,repeats,r->flags,r->error,frames);
+                per++;printed++;
+            }
+        }
+    }
+}
+#undef P1588_GET

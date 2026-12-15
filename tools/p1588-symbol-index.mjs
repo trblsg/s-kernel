@@ -1,0 +1,159 @@
+// Build-time address metadata only, from the exact user-supplied IPSW extraction.
+// No executable bytes, payloads or strings other than symbol/image names in output.
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {fileURLToPath} from 'node:url';
+const U32=(b,o)=>b.readUInt32LE(o);
+const U64=(b,o)=>{const v=Number(b.readBigUInt64LE(o));if(!Number.isSafeInteger(v))throw Error('unsafe address');return v;};
+const MAX_READ=64*1024*1024;
+const hex=n=>n.toString(16);
+const selected=/^(?:libsystem_.*|libdispatch|libxpc|libobjc|libc\+\+|libnetwork|libdyld|CoreLocation|CoreMotion|CoreFoundation|Foundation|CFNetwork|Network|CoreServices|CoreGraphics|CoreAnimation|QuartzCore|IOKit|Metal|MetalPerformanceShaders.*|SpringBoard.*|BackBoard.*|RunningBoard.*|FrontBoard.*|Poster.*|PaperBoard.*|UIKit.*|CoreDuet.*|CoreMedia|CoreVideo|ImageIO|Photos.*|CoreImage|AppSupport|MobileCoreServices|PlugInKit|ExtensionFoundation|AssertionServices|BaseBoard|Security|Accounts|Preferences|CoreUtils|libsqlite3)(?:\.dylib)?$/i;
+const mainNames=new Set(['locationd','SpringBoard','backboardd','runningboardd','PosterBoard','CollectionsPoster','PridePosterExtension','EmojiPosterExtension','GradientPosterExtension','WeatherPoster','UnityPosterExtension','ExtragalacticPoster','cfprefsd','aggregated','mediaserverd','launchd']);
+function openFile(p){
+ const fd=fs.openSync(p,'r'),size=fs.fstatSync(fd).size;
+ return {p,fd,size,read(off,n){
+  if(!Number.isSafeInteger(off)||!Number.isSafeInteger(n)||off<0||n<0||n>MAX_READ||off+n>size)throw Error('file range');
+  const b=Buffer.alloc(n);let got=0;
+  while(got<n){const k=fs.readSync(fd,b,got,n-got,off+got);if(!k)throw Error('short read');got+=k;}
+  return b;
+ },close(){fs.closeSync(fd);}};
+}
+function header(read,addr){
+ const h=read(addr,32);
+ if(U32(h,0)!==0xfeedfacf||U32(h,4)!==0x0100000c)throw Error('not arm64 Mach-O');
+ const n=U32(h,16),size=U32(h,20);
+ if(n>4096||size>2*1024*1024)throw Error('load commands bound');
+ const cmds=read(addr+32,size);
+ let o=0,text=null,link=null,uuid=null,sym=null,func=null;
+ for(let i=0;i<n;i++){
+  if(o+8>size)throw Error('short command');
+  const c=U32(cmds,o),s=U32(cmds,o+4);
+  if(s<8||o+s>size)throw Error('bad command');
+  if(c===0x19&&s>=72){
+   const name=cmds.subarray(o+8,o+24).toString().split('\0')[0];
+   const vm=U64(cmds,o+24),len=U64(cmds,o+32),fo=U64(cmds,o+40),fl=U64(cmds,o+48);
+   if(name==='__TEXT')text={vm,len,fo,fl};
+   if(name==='__LINKEDIT')link={vm,len,fo,fl};
+  }else if(c===0x1b&&s>=24)uuid=cmds.subarray(o+8,o+24).toString('hex');
+  else if(c===2&&s>=24)sym=[U32(cmds,o+8),U32(cmds,o+12),U32(cmds,o+16),U32(cmds,o+20)];
+  else if(c===0x26&&s>=16)func=[U32(cmds,o+8),U32(cmds,o+12)];
+  o+=s;
+ }
+ if(!text||!text.len||!uuid)throw Error('missing text/uuid');
+ return {text,link,uuid,sym,func};
+}
+function ulebStarts(b,len){
+ let result=[],sum=0,v=0,shift=0;
+ for(const x of b){
+  if(shift>49)throw Error('uleb overflow');
+  v+=(x&127)*2**shift;
+  if(x&128){shift+=7;continue;}
+  if(!v)break;
+  sum+=v;if(sum>=len||!Number.isSafeInteger(sum))break;
+  result.push(sum);if(result.length>500000)throw Error('function start bound');
+  v=0;shift=0;
+ }
+ return result;
+}
+function detail(h,readLink){
+ const result={symbols:[],starts:[],symbolStatus:'NO_SYMBOL_TABLE',functionStatus:'NO_FUNCTION_STARTS'};
+ if(h.sym){
+  try{
+   const [off,n,stroff,strsize]=h.sym;
+   if(n>500000||strsize>32*1024*1024)throw Error('symbol limit');
+   const nl=readLink(off,n*16),str=readLink(stroff,strsize);
+   for(let i=0;i<n;i++){
+    const o=i*16,type=nl[o+4],sx=U32(nl,o);
+    if((type&0xe0)||(type&0x0e)!==0x0e||sx>=str.length)continue;
+    const raw=nl.readBigUInt64LE(o+8);if(raw>BigInt(Number.MAX_SAFE_INTEGER))continue;
+    const va=Number(raw);if(va<h.text.vm||va>=h.text.vm+h.text.len)continue;
+    const end=str.indexOf(0,sx);if(end<=sx||end-sx>512)continue;
+    const name=str.subarray(sx,end).toString('utf8');if(/[\r\n\x00]/.test(name))continue;
+    result.symbols.push([va-h.text.vm,name]);
+   }
+   result.symbols.sort((a,b)=>a[0]-b[0]||a[1].localeCompare(b[1]));
+   result.symbolStatus=result.symbols.length?'LC_SYMTAB_TEXT':'NO_TEXT_SYMBOLS';
+  }catch(e){result.symbolStatus='UNAVAILABLE:'+e.message;}
+ }
+ if(h.func){
+  try{if(h.func[1]>8*1024*1024)throw Error('function data limit');result.starts=ulebStarts(readLink(...h.func),h.text.len);result.functionStatus=result.starts.length?'LC_FUNCTION_STARTS':'EMPTY';}
+  catch(e){result.functionStatus='UNAVAILABLE:'+e.message;}
+ }
+ return result;
+}
+export function buildIndex(cacheDir,rootDir){
+ const files=[],maps=[],errors=[],images=[],mains=[];
+ const mainName='dyld_shared_cache_arm64';
+ let main=null,cacheUUID=null,cacheBase=0,cacheStatus='UNAVAILABLE';
+ try{
+  for(const name of fs.readdirSync(cacheDir).sort()){
+   if(name!==mainName&&!new RegExp('^'+mainName+'\\.[0-9]+(?:\\.[a-zA-Z0-9_]+)?$').test(name))continue;
+   const f=openFile(path.join(cacheDir,name));files.push(f);
+   const h=f.read(0,Math.min(512,f.size));
+   if(!h.subarray(0,16).toString().startsWith('dyld_v1')||!h.subarray(0,16).toString().includes('arm64'))throw Error('bad cache magic '+name);
+   const off=U32(h,16),count=U32(h,20);if(!count||count>256||off<32)throw Error('mapping count');
+   const list=f.read(off,count*32);
+   for(let i=0;i<count;i++){
+    const o=i*32,va=U64(list,o),size=U64(list,o+8),fo=U64(list,o+16);
+    if(!size||fo+size>f.size)throw Error('cache mapping bounds');
+    maps.push({f,va,size,fo});
+   }
+   if(name===mainName){main={f,h};cacheUUID=h.subarray(0x58,0x68).toString('hex');}
+  }
+  if(!main||!maps.length||!cacheUUID||/^0+$/.test(cacheUUID))throw Error('missing main cache identity');
+  maps.sort((a,b)=>a.va-b.va);cacheBase=maps[0].va;
+  function readVa(va,n){
+   if(n>MAX_READ)throw Error('VA limit');
+   const parts=[];let left=n;
+   while(left){
+    const m=maps.find(x=>va>=x.va&&va<x.va+x.size);if(!m)throw Error('unmapped cache VA');
+    const k=Math.min(left,m.va+m.size-va);parts.push(m.f.read(m.fo+va-m.va,k));left-=k;va+=k;
+   }
+   return Buffer.concat(parts,n);
+  }
+  const h=main.h;let io=U32(h,0x18),ic=U32(h,0x1c);
+  if(!io||!ic){if(U32(h,16)<0x1c8||h.length<0x1c8)throw Error('no modern image fields');io=U32(h,0x1c0);ic=U32(h,0x1c4);}
+  if(!io||!ic||ic>15000)throw Error('image count');
+  const table=main.f.read(io,ic*32);
+  for(let i=0;i<ic;i++){
+   const o=i*32,va=U64(table,o),po=U32(table,o+24);
+   try{
+    const p=main.f.read(po,Math.min(1024,main.f.size-po));const end=p.indexOf(0);
+    if(end<=0)throw Error('path terminator');
+    const imagePath=p.subarray(0,end).toString('utf8');
+    const mh=header(readVa,va),entry={path:imagePath,uuid:mh.uuid,base:hex(mh.text.vm),size:hex(mh.text.len)};
+    if(selected.test(path.posix.basename(imagePath))&&mh.link){
+     Object.assign(entry,detail(mh,(off,n)=>{
+      if(off<mh.link.fo||off+n>mh.link.fo+mh.link.fl)throw Error('linkedit offset');
+      return readVa(mh.link.vm+off-mh.link.fo,n);
+     }));
+    }
+    images.push(entry);
+   }catch(e){if(errors.length<100)errors.push('cache image '+i+': '+e.message);}
+  }
+  cacheStatus=images.length===ic?'INDEXED':images.length?'PARTIAL':'UNAVAILABLE';
+ }catch(e){errors.push('cache: '+e.message);cacheStatus=images.length?'PARTIAL':'UNAVAILABLE';}
+ finally{for(const f of files)f.close();}
+ function walk(dir){
+  let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}
+  for(const e of entries){
+   const p=path.join(dir,e.name);
+   if(e.isDirectory())walk(p);
+   else if(e.isFile()&&mainNames.has(e.name)){
+    let f;try{f=openFile(p);const mh=header((o,n)=>f.read(o,n),0);mains.push({path:path.relative(rootDir,p).split(path.sep).join('/'),uuid:mh.uuid,base:hex(mh.text.vm),size:hex(mh.text.len),...detail(mh,(o,n)=>f.read(o,n))});}
+    catch(err){if(errors.length<100)errors.push('main '+e.name+': '+err.message);}finally{if(f)f.close();}
+   }
+  }
+ }
+ walk(rootDir);
+ images.sort((a,b)=>parseInt(a.base,16)-parseInt(b.base,16));
+ return {version:1,scope:'exact_IPSW_address_metadata_no_binary_or_local_symbols',cache:{status:cacheStatus,uuid:cacheUUID,base:hex(cacheBase),images},mains,errors};
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ const [cacheDir,rootDir,out]=process.argv.slice(2);
+ if(!cacheDir||!rootDir||!out)throw Error('usage: p1588-symbol-index.mjs cacheDir rootfs output.json.gz');
+ const result=buildIndex(cacheDir,rootDir);
+ fs.writeFileSync(out,zlib.gzipSync(JSON.stringify(result),{level:6}));
+ console.log('P1588 symbol metadata: cache='+result.cache.status+' images='+result.cache.images.length+' main='+result.mains.length+' errors='+result.errors.length);
+}

@@ -2184,18 +2184,6 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
 	if (target != c->cur) {
 		set_rate(c, target, max);
 	}
-    /* Existing governor decision, at most one row per boot second.
-     * c->cur is the driver's cached rate, not an independent meter. */
-    if(p1463_repair_boot && p1568_on && c==&clusters[1]){
-        uint64_t ns87=0;absolutetime_to_nanoseconds(now,&ns87);
-        uint64_t ms87=ns87/NSEC_PER_MSEC;
-        static uint64_t last87;
-        if(ms87>=320000u && ms87<450000u && ms87/1000u!=last87){
-            last87=ms87/1000u;
-            printf("p1587-rate: uptime_ms=%llu cap=%u ceiling=%u target=%u cached=%u load=%u online=%u scope=governor_cached_not_meter\n",
-                (unsigned long long)ms87,p1587_poster_cap(0,1,1,ms87),max,target,c->cur,c->load,c->online);
-        }
-    }
 }
 
 static void
@@ -2399,6 +2387,68 @@ stat_line(uint64_t seconds, uint64_t now, bool active)
 	nums = (typeof(nums)){ 0 };
 }
 
+/* P1588 observes the existing 40ms governor; no extra timer or worker. */
+extern unsigned hakios_p1588_phase(void);
+extern void hakios_p1588_set_phase(unsigned);
+extern void hakios_p1588_set_event(unsigned);
+extern void hakios_p1588_dump_pc(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
+extern void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*)(const char *,...));
+static void p1588_tick(uint64_t now){
+    if(!p1463_repair_boot || !p1568_on)return;
+    uint64_t ns=0;absolutetime_to_nanoseconds(now,&ns);uint64_t ms=ns/NSEC_PER_MSEC;
+    unsigned phase=ms>=8000u && ms<50000u?1u:ms>=290000u && ms<450000u?2u:0u;
+    static unsigned prev,boot_cursor,late_cursor,events,burst_stage,baseline_cursor;
+    static uint64_t next_pc_ms,next_dump_ms,burst_ms,quiet_ms,last_event_ms,event_until;
+    static bool armed=true;
+    static const unsigned boot_targets[]={0,1,2,3,4,12,13,14,15};
+    static const unsigned late_targets[]={4,3,5,6,7,8,9,10,11,2,1};
+    if(phase!=prev){
+        hakios_p1588_set_phase(phase);
+        say("p1588-phase: at=%llu phase=%u previous=%u scope=existing_governor_windows\n",(unsigned long long)now,phase,prev);
+        prev=phase;
+    }
+    if(event_until && ms>=event_until){hakios_p1588_set_event(0);event_until=0;burst_stage=0;}
+    /* Only existing cached temperatures. No new TMU/ACPM access. Do not
+     * emit additional profiling rows near the existing hard-stop limits. */
+    if(clusters[1].temp_mc>=68000 || clusters[0].temp_mc>=66000)return;
+    if(phase==1 && ms>=16000u && ms>=next_pc_ms){
+        next_pc_ms=ms+5000u;
+        hakios_p1588_dump_pc(1,now,2ull*26000000ull,say);
+    }
+    if(ms>=50000u && ms<75000u && boot_cursor<sizeof(boot_targets)/sizeof(*boot_targets) && ms>=next_dump_ms){
+        next_dump_ms=ms+1000u;
+        hakios_p1588_dump_sys(1,boot_targets[boot_cursor++],0,say);
+    }
+    if(phase==2){
+        unsigned load=clusters[0].sum_now+clusters[1].sum_now;
+        if(baseline_cursor<2 && ms>=320000u+1000u*baseline_cursor && load<100u){
+            hakios_p1588_dump_sys(2,baseline_cursor++==0?4:3,1,say);
+        }
+        if(load<100u){
+            if(!quiet_ms)quiet_ms=ms;
+            if(ms-quiet_ms>=500u)armed=true;
+        }else quiet_ms=0;
+        if(load>=200u && armed && events<4u && (!last_event_ms || ms-last_event_ms>=3000u) && !burst_stage){
+            events++;burst_ms=ms;last_event_ms=ms;burst_stage=1;armed=false;
+            hakios_p1588_set_event(1);event_until=ms+1000u;
+            say("p1588-burst: at=%llu event=%u load=%u scope=governor_busy_crossing_not_activation\n",(unsigned long long)now,events,load);
+        }
+        /* Rolling pre-event IRQ ring, then a sample early in the burst.
+         * Print bounded direct evidence even if host later stops on heat. */
+        if(burst_stage==1 && ms-burst_ms>=120u){
+            hakios_p1588_dump_pc(2,now,15600000ull,say);
+            burst_stage=2;
+        }else if(burst_stage==2 && ms-burst_ms>=240u){
+            hakios_p1588_dump_sys(3,4,1,say);burst_stage=3;
+        }else if(burst_stage==3 && ms-burst_ms>=360u){
+            hakios_p1588_dump_sys(3,3,1,say);burst_stage=0;
+        }
+    }
+    if(ms>=450000u && ms<470000u && late_cursor<sizeof(late_targets)/sizeof(*late_targets) && ms>=next_dump_ms){
+        next_dump_ms=ms+1000u;
+        hakios_p1588_dump_sys(3,late_targets[late_cursor++],0,say);
+    }
+}
 static void
 summary(uint64_t seconds)
 {
@@ -2431,6 +2481,13 @@ summary(uint64_t seconds)
 	    b->cur / 1000, b->asked ? " asked" : "", b->load, b->windows ? b->load_sum / b->windows : 0, b->online,
 	    ceiling_now(b) / 1000, mb, tb, tl, l->changes + b->changes, touches, frames, raises,
 	    touched && framed ? "touch and frames on" : touched ? "touch on" : framed ? "frames on" : "off");
+    if(p1463_repair_boot && p1568_on){
+        uint64_t ns87=0;absolutetime_to_nanoseconds(now,&ns87);
+        uint64_t ms87=ns87/NSEC_PER_MSEC;
+        if(ms87>=320000u && ms87<450000u)
+            say("p1587-rate: uptime_ms=%llu cap=%u ceiling=%u cached=%u measured=%u load=%u online=%u little_ceiling=%u little_cached=%u little_measured=%u scope=existing_governor_summary\n",
+                (unsigned long long)ms87,p1587_poster_cap(0,1,1,ms87),ceiling_now(b),b->cur,b->measured,b->load,b->online,ceiling_now(l),l->cur,l->measured);
+    }
 	l->load_sum = l->windows = b->load_sum = b->windows = 0;
 	stat_line(seconds, now, touches != 0 || frames != 0 || raises != 0);
 	if (__atomic_load_n(&p610_mode,__ATOMIC_RELAXED) && p610_stats.windows) {
@@ -3015,6 +3072,7 @@ gov_thread(void *arg __unused, wait_result_t wr __unused)
 		decide(&clusters[0], now, (uint32_t)span_ms);
         if(__atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE)==3 && clusters[0].cur>=1053000u)p1533_tick(mach_absolute_time());
 		decide(&clusters[1], now, (uint32_t)span_ms);
+        p1588_tick(now);
         if(p1566_on){
             hakios_p1566_shadow_config(p1566_bigmask,
                 hakios_display_requested_on()==1 && interactive(now) && clusters[1].boost_floor &&

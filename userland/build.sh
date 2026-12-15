@@ -230,6 +230,10 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
 [ -n "$BT" ] && INJECT="$INJECT
 /redwood/lib/libhakios.bluetool.dylib BlueTool
 /redwood/lib/libhakios.bluetoothd.dylib bluetoothd"
+if [ "$DEVICE" = starlte ]; then
+	INJECT="$INJECT
+/redwood/lib/libhakios.profiler.dylib locationd SpringBoard backboardd runningboardd PosterBoard CollectionsPoster PridePosterExtension EmojiPosterExtension GradientPosterExtension WeatherPoster UnityPosterExtension ExtragalacticPoster cfprefsd aggregated mediaserverd"
+fi
 mkdir -p obj
 
 if [ -z "$PREBUILT" ] && ! command -v ld64 >/dev/null; then PREBUILT=1; fi
@@ -524,6 +528,9 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		# ... and inside locationd, so that its GNSS device is gpsd's, which gnssd serves (src/inject_locationd.c)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
 			-o obj/libhakios.locationd.dylib src/inject_locationd.c
+		if [ "$DEVICE" = starlte ]; then
+			$DYN -O2 -dynamiclib -install_name /redwood/lib/libhakios.profiler.dylib -o obj/libhakios.profiler.dylib src/inject_profiler.c
+		fi
 		# ... and inside bluetoothd, so that its iAP PTY cannot stop its stack (BT=1, src/inject_bluetoothd.c)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.bluetoothd.dylib \
 			-o obj/libhakios.bluetoothd.dylib src/inject_bluetoothd.c
@@ -869,6 +876,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 	[ -f obj/libhakios.app.dylib ] && cp obj/libhakios.app.dylib root/lib/
 	[ -f obj/libhakios.tweaks.dylib ] && cp obj/libhakios.tweaks.dylib root/lib/
 	[ -f obj/libhakios.locationd.dylib ] && cp obj/libhakios.locationd.dylib root/lib/
+	[ -f obj/libhakios.profiler.dylib ] && cp obj/libhakios.profiler.dylib root/lib/
 	if [ -n "$BT" ]; then
 		[ -f obj/libhakios.bluetool.dylib ] && cp obj/libhakios.bluetool.dylib root/lib/
 		[ -f obj/libhakios.bluetoothd.dylib ] && cp obj/libhakios.bluetoothd.dylib root/lib/

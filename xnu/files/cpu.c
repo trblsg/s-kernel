@@ -108,6 +108,7 @@ volatile uint64_t hakios_p124_irq[8][1020],hakios_p124_vtimer[8];
 volatile uint64_t hakios_p124_wfi_hist[8][5];
 volatile uint64_t hakios_p124_wfi_bounds[4];
 #include "hakios_p125_impl.h"
+#include "hakios_p1588_impl.h"
 /* P12.4.1: classify actual software timer service and deadline requests.
  * Overlapping reasons are counted independently; no callback/deadline changes.
  * 0 calls, 1 idle, 2 queue, 3 running, 4 none, 5 before rtcPop,

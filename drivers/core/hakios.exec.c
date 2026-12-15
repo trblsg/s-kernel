@@ -92,7 +92,8 @@ hakios_exec_applog_path(int fd, const char *path)
  * from a job description, which is why the kernel adds this one. Set once by our init (from
  * etc/inject.conf) before it hands over to launchd.
  */
-static char exec_inject_conf[512];
+/* P1588 mapping-only library extends the existing 434-byte S9 list. */
+static char exec_inject_conf[1024];
 SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, exec_inject_conf, sizeof(exec_inject_conf),
     "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
 

@@ -16,6 +16,7 @@ xnu/files/GenericARMPE.cpp iokit/Kernel/GenericARMPE.cpp
 xnu/files/cpu.c osfmk/arm64/cpu.c
 xnu/files/hakios_p125.h osfmk/kern/hakios_p125.h
 xnu/files/hakios_p125_impl.h osfmk/arm64/hakios_p125_impl.h
+xnu/files/hakios_p1588_impl.h osfmk/arm64/hakios_p1588_impl.h
 xnu/files/processor.c osfmk/kern/processor.c
 xnu/files/psci_smp.c osfmk/arm64/psci_smp.c
 # Core PSCI cannot depend on BSD's sys/ include path. Install the exact

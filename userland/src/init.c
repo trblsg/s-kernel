@@ -1734,8 +1734,9 @@ configure_inject(void)
 	 * nothing says why.
 	 */
 	char conf[4096];
-	long n = (long)read_whole(in_image("/etc/inject.conf"), conf, sizeof(conf));
+	long n = (long)read_whole(in_image("/etc/inject.conf"), conf, sizeof(conf)-1);
 
+	if (n >= (long)sizeof(conf)-1) {printf("init: injection list too long; refused\n");return;}
 	if (n < 0) {
 		return;
 	}

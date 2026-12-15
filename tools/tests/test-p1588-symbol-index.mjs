@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {buildIndex} from '../p1588-symbol-index.mjs';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'p1588-index-'));
+try{
+ const cache=path.join(dir,'cache'),root=path.join(dir,'root');fs.mkdirSync(cache);fs.mkdirSync(root);
+ const b=Buffer.alloc(512);b.writeUInt32LE(0xfeedfacf,0);b.writeUInt32LE(0x0100000c,4);b.writeUInt32LE(4,16);b.writeUInt32LE(72+24+24+16,20);
+ let o=32;b.writeUInt32LE(0x19,o);b.writeUInt32LE(72,o+4);b.write('__TEXT',o+8);b.writeBigUInt64LE(0x1000n,o+24);b.writeBigUInt64LE(0x1000n,o+32);b.writeBigUInt64LE(512n,o+48);
+ o+=72;b.writeUInt32LE(0x1b,o);b.writeUInt32LE(24,o+4);b.fill(0x12,o+8,o+24);
+ o+=24;b.writeUInt32LE(2,o);b.writeUInt32LE(24,o+4);b.writeUInt32LE(256,o+8);b.writeUInt32LE(1,o+12);b.writeUInt32LE(272,o+16);b.writeUInt32LE(16,o+20);
+ o+=24;b.writeUInt32LE(0x26,o);b.writeUInt32LE(16,o+4);b.writeUInt32LE(288,o+8);b.writeUInt32LE(2,o+12);
+ b.writeUInt32LE(1,256);b[260]=0x0f;b.writeBigUInt64LE(0x1020n,264);b.write('_fixture',273);b[288]=32;
+ fs.writeFileSync(path.join(root,'locationd'),b);
+ const r=buildIndex(cache,root);assert.equal(r.cache.status,'UNAVAILABLE');assert.equal(r.mains.length,1);assert.equal(r.mains[0].uuid,'12'.repeat(16));assert.deepEqual(r.mains[0].starts,[32]);assert.deepEqual(r.mains[0].symbols,[[32,'_fixture']]);
+ console.log('PASS P1588 Mach-O symbol/function-start metadata and absent cache fallback');
+}finally{fs.rmSync(dir,{recursive:true,force:true});}
