@@ -388,7 +388,10 @@ if rest:
 # P1585: audit exact provider declarations in the source plists and generated
 # job set. This is build-time evidence only; no enabling or rewriting jobs.
 def p1585_provider_audit():
-    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd')
+    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd',
+               'com.apple.icloud.searchpartyd.ownersession', 'com.apple.icloud.searchpartyd.beaconmanager',
+               'com.apple.routined.registration', 'com.apple.icloud.searchpartyd.finderstatemanager',
+               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon')
     found = {service: 0 for service in targets}
     malformed = 0
     for directory in (src, angels):
@@ -428,7 +431,10 @@ p1585_provider_audit()
 
 # P1586: generated declarations, not live bootstrap domain.
 def p1586_generated_audit():
-    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd')
+    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager', 'com.apple.kvsd',
+               'com.apple.icloud.searchpartyd.ownersession', 'com.apple.icloud.searchpartyd.beaconmanager',
+               'com.apple.routined.registration', 'com.apple.icloud.searchpartyd.finderstatemanager',
+               'com.apple.icloud.searchpartyd.beaconmanager.simplebeacon')
     counts = dict.fromkeys(targets, 0)
     enabled = dict.fromkeys(targets, 0)
     malformed = 0

@@ -11,17 +11,25 @@ const helper=`#include <mach/mach_time.h>
  * Generic XNU observation; not proof of a Mali caller. No mapping or flags changed. */
 static unsigned p1582_iobmd_reserved;
 static uint64_t p1582_iobmd_stats[8];
+/* P1587 first four exact allocations, immutable once published. Fields:
+ * valid, success, alloc, prefetch, descriptor, dma, total ticks. */
+static uint64_t p1587_iobmd_rows[4][7];
 extern "C" uint64_t hakios_p1582_iobmd_read(unsigned i);
 extern "C" uint64_t hakios_p1582_iobmd_read(unsigned i)
 {
-    return i<8?__atomic_load_n(&p1582_iobmd_stats[i],__ATOMIC_RELAXED):0;
+    if(i<8)return __atomic_load_n(&p1582_iobmd_stats[i],__ATOMIC_RELAXED);
+    if(i>=36)return 0;
+    unsigned row=(i-8)/7,field=(i-8)%7;
+    if(!__atomic_load_n(&p1587_iobmd_rows[row][0],__ATOMIC_ACQUIRE))return 0;
+    return __atomic_load_n(&p1587_iobmd_rows[row][field],__ATOMIC_RELAXED);
 }
 struct P1582BufferScope {
+    unsigned ticket;
     uint64_t start_tick, ticks[4]{};
     bool success=false;
-    explicit P1582BufferScope(bool match):start_tick(match &&
-        __atomic_fetch_add(&p1582_iobmd_reserved,1u,__ATOMIC_RELAXED)<32u?
-        mach_absolute_time():0){}
+    explicit P1582BufferScope(bool match):ticket(match?
+        __atomic_fetch_add(&p1582_iobmd_reserved,1u,__ATOMIC_RELAXED):~0u),
+        start_tick(ticket<32u?mach_absolute_time():0){}
     uint64_t start() const {return start_tick?mach_absolute_time():0;}
     void end(unsigned i,uint64_t began){if(began)ticks[i]+=mach_absolute_time()-began;}
     ~P1582BufferScope(){
@@ -31,6 +39,12 @@ struct P1582BufferScope {
         __atomic_fetch_add(&p1582_iobmd_stats[success?1:2],1,__ATOMIC_RELAXED);
         for(unsigned i=0;i<4;i++)__atomic_fetch_add(&p1582_iobmd_stats[3+i],ticks[i],__ATOMIC_RELAXED);
         __atomic_fetch_add(&p1582_iobmd_stats[7],total,__ATOMIC_RELAXED);
+        if(ticket<4){
+            __atomic_store_n(&p1587_iobmd_rows[ticket][1],(uint64_t)success,__ATOMIC_RELAXED);
+            for(unsigned i=0;i<4;i++)__atomic_store_n(&p1587_iobmd_rows[ticket][i+2],ticks[i],__ATOMIC_RELAXED);
+            __atomic_store_n(&p1587_iobmd_rows[ticket][6],total,__ATOMIC_RELAXED);
+            __atomic_store_n(&p1587_iobmd_rows[ticket][0],1,__ATOMIC_RELEASE);
+        }
     }
 };
 `;

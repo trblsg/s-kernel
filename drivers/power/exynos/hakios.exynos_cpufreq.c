@@ -1386,6 +1386,7 @@ ceiling_now(struct cluster *c)
     if(p1463_repair_boot && p1568_on && c==&clusters[1]){
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
         max=p1571_early_cap(max,1,1,ns/NSEC_PER_MSEC);
+        max=p1587_poster_cap(max,1,1,ns/NSEC_PER_MSEC);
     }
 	if(c==&clusters[0] && p1279_profile){
         uint32_t requested=c->levels[level_at_most(c,max)];
@@ -2183,6 +2184,18 @@ decide_scion(struct cluster *c, uint64_t now, uint32_t window)
 	if (target != c->cur) {
 		set_rate(c, target, max);
 	}
+    /* Existing governor decision, at most one row per boot second.
+     * c->cur is the driver's cached rate, not an independent meter. */
+    if(p1463_repair_boot && p1568_on && c==&clusters[1]){
+        uint64_t ns87=0;absolutetime_to_nanoseconds(now,&ns87);
+        uint64_t ms87=ns87/NSEC_PER_MSEC;
+        static uint64_t last87;
+        if(ms87>=320000u && ms87<450000u && ms87/1000u!=last87){
+            last87=ms87/1000u;
+            printf("p1587-rate: uptime_ms=%llu cap=%u ceiling=%u target=%u cached=%u load=%u online=%u scope=governor_cached_not_meter\n",
+                (unsigned long long)ms87,p1587_poster_cap(0,1,1,ms87),max,target,c->cur,c->load,c->online);
+        }
+    }
 }
 
 static void

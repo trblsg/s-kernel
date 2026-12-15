@@ -302,6 +302,13 @@ openDevice(SEL why)
     const char *p1542_proc=getprogname();
     bool p1543_poster=p1542_proc && (!strcmp(p1542_proc,"CollectionsPoster") || !strcmp(p1542_proc,"PosterBoard"));
     uint64_t p1543_began=p1543_poster?mach_absolute_time():0;
+    if(p1565_poster_rank(p1542_proc) && p1564RegistrationOn()){
+        uint64_t at87=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000,tid87=0;
+        int err87=pthread_threadid_np(NULL,&tid87);
+        const char *queue87=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+        say("p1587-cold-open: pid=%d rank=%u at_us=%llu tid=%llu valid=%u selector=%s queue=%.96s scope=first_real_open_not_submitter",
+            getpid(),p1565_poster_rank(p1542_proc),(unsigned long long)at87,(unsigned long long)tid87,(unsigned)(err87==0),sel_getName(why),queue87?queue87:"?");
+    }
     if(p1543_poster)
         say("p1542-poster-backend: pid=%d proc=%s backend=metal_vk stage=open selector=%s",getpid(),p1542_proc,sel_getName(why));
 	unsigned p1275m=p1275_mode(),selectorCode=0;
@@ -341,10 +348,13 @@ openDevice(SEL why)
         if(on69 && phase65==2)delay65=delay69;
         unsigned delay70=p1570_early_stagger_us(on69,phase65,getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
         if(delay70)delay65=delay70;
+        unsigned delay87=p1587_late_stagger_us(on69,phase65,getprogname(),clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000);
+        if(delay87)delay65=delay87;
         if(delay65){
             uint64_t stagger69=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             usleep(delay65);
-            if(delay71)say("p1571-event-stagger: pid=%d requested_us=%u actual_us=%llu scope=extension_cold_open_only",getpid(),delay71,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
+            if(delay87)say("p1587-late-stagger: pid=%d requested_us=%u actual_us=%llu scope=extension_cold_open_only",getpid(),delay87,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
+            if(delay71 && !delay87)say("p1571-event-stagger: pid=%d requested_us=%u actual_us=%llu scope=extension_cold_open_only",getpid(),delay71,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
             if(delay70)say("p1570-early-stagger: pid=%d requested_us=%u actual_us=%llu scope=extension_cold_open_only",getpid(),delay70,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
             if(delay69)say("p1569-stagger: pid=%d requested_us=%u actual_us=%llu scope=late_extension_cold_open_not_process_launch",getpid(),delay69,(unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-stagger69)/1000));
             say("p1565-stagger: pid=%d phase=%u requested_us=%u scope=before_dlopen_cold_open",getpid(),phase65,delay65);

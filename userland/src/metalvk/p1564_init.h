@@ -85,6 +85,14 @@ static inline unsigned p1571_stagger_us(unsigned phase,const char *name,uint64_t
     unsigned delay=(rank-1)*20000u;
     return 450000000ull-now>delay?delay:0;
 }
+/* Extend existing rank spacing across the 380s phase boundary only.
+ * Never delay registration, PosterBoard or an already-open device. */
+static inline unsigned p1587_late_stagger_us(bool paired,unsigned phase,const char *name,uint64_t now){
+    unsigned rank=p1565_poster_rank(name);
+    if(!paired || phase!=3 || rank<2 || now<380000000ull || now>=450000000ull)return 0;
+    unsigned delay=(rank-1)*90000u;
+    return 450000000ull-now>delay?delay:0;
+}
 static inline size_t p1564_forward_room(size_t count,size_t room){
     if(count<room)return room;
     if(count>=SIZE_MAX/sizeof(void *))return 0;

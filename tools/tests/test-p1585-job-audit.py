@@ -17,6 +17,8 @@ with tempfile.TemporaryDirectory() as root:
     job(src, "com.apple.dmd", "com.apple.dmd.policy")
     job(angels, "com.apple.wifid", "com.apple.wifi.manager")
     job(dest, "com.apple.wifid", "com.apple.wifi.manager")
+    job(src, "com.apple.searchpartyd", "com.apple.icloud.searchpartyd.ownersession")
+    job(dest, "search-alternate", "com.apple.icloud.searchpartyd.ownersession")
     job(src, "com.apple.syncdefaultsd", "com.apple.kvsd")
     job(dest, "different-label", "com.apple.kvsd")
     (src / "broken.plist").write_bytes(b"not a plist")
@@ -32,5 +34,7 @@ with tempfile.TemporaryDirectory() as root:
     assert "providers=1 malformed=1" in result
     assert "service=com.apple.kvsd declarations=1 enabled_decl=1 malformed=0" in result
     assert "service=com.apple.dmd.policy declarations=0 enabled_decl=0" in result
+    assert "service=com.apple.icloud.searchpartyd.ownersession declarations=1 enabled_decl=1 malformed=0" in result
+    assert "service=com.apple.routined.registration declarations=0 enabled_decl=0 malformed=0" in result
     assert before == {p: p.read_bytes() for d in (src, angels, dest) for p in d.iterdir()}
 print("PASS P1585 read-only exact provider audit")

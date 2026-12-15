@@ -113,6 +113,21 @@ int main(void){
  assert(p1577_reactivation_cap(962000,1,0,339888)==962000);
  assert(p1577_reactivation_cap(962000,1,1,399999)==858000);
  assert(p1577_reactivation_cap(962000,1,1,400000)==962000);
+ assert(p1587_poster_cap(962000,1,1,324999)==962000);
+ assert(p1587_poster_cap(858000,1,1,325000)==741000);
+ assert(p1587_poster_cap(0,1,1,375897)==741000);
+ assert(p1587_poster_cap(650000,1,1,375897)==650000);
+ assert(p1587_poster_cap(1053000,0,1,375897)==1053000);
+ assert(p1587_poster_cap(858000,1,0,375897)==858000);
+ assert(p1587_poster_cap(858000,1,1,399999)==741000);
+ assert(p1587_poster_cap(858000,1,1,400000)==858000);
+ assert(p1587_late_stagger_us(true,3,"CollectionsPoster",380000000)==90000);
+ assert(p1587_late_stagger_us(true,3,"ExtragalacticPoster",449000000)==630000);
+ assert(!p1587_late_stagger_us(true,3,"ExtragalacticPoster",449500000));
+ assert(!p1587_late_stagger_us(true,3,"PosterBoard",380000000));
+ assert(!p1587_late_stagger_us(true,3,"SpringBoard",380000000));
+ assert(!p1587_late_stagger_us(true,2,"CollectionsPoster",375000000));
+ assert(!p1587_late_stagger_us(false,3,"CollectionsPoster",380000000));
  for(unsigned cc=0;cc<256;cc++){unsigned state=cc&7;assert(p1565_cc_class(true,(uint8_t)cc)==(state<=2?state:3));assert(p1565_cc_class(false,(uint8_t)cc)==4);}
  size_t room=0;unsigned allocations=0;
  for(size_t n=0;n<506;n++){size_t next=p1564_forward_room(n,room);assert(next>n);if(next!=room)allocations++;room=next;}

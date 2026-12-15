@@ -267,6 +267,7 @@ unsigned hakios_p152_cpu_cap(unsigned big){
     uint64_t ms=p152_ms();
     existing=p1572_late_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms);
     existing=p1577_reactivation_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms);
+    existing=p1587_poster_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms);
     return p1565_dual_window(p1563_big_window(p1571_early_cap(existing,big,__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE),ms),big,1,ms),big,__atomic_load_n(&p1565_window_enabled,__ATOMIC_ACQUIRE),ms);
 }
 unsigned hakios_p152_gpu_cap(void){return (unsigned)((p152_read()>>12)&7u);}
@@ -795,6 +796,17 @@ static int p1585_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1585_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1585_revision,"I","P1585 boot XPC CPU evidence and cache timing");
 static int p1586_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1586;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1586_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1586_revision,"I","P1586 IRQ wait and job audit");
+static int p1587_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1587;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1587_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1587_revision,"I","P1587 poster containment");
+static int p1587_cap(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    unsigned en=__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE);
+    uint64_t ms=p152_ms();
+    unsigned cap=p1587_poster_cap(0,1,en,ms);
+    char out[256];snprintf(out,sizeof(out),"version=1 enabled=%u uptime_ms=%llu active=%u big_cap=%u big_effective=%u little_effective=%u scope=lower_only_poster_trial_not_physical_rate",en,(unsigned long long)ms,(unsigned)(cap!=0),cap,hakios_p152_cpu_cap(1),hakios_p152_cpu_cap(0));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1587_cap,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1587_cap,"A","P1587 bounded BIG ceiling");
 static int p1584_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1584;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1584_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1584_revision,"I","P1584 named entry and medium reclaim");
 static int p1583_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1583;return SYSCTL_OUT(req,&v,sizeof(v));}

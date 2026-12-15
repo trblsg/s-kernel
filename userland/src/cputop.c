@@ -199,7 +199,7 @@ struct sample {
 	int pid;
 	uint64_t time;                  /* user + system, mach_absolute_time's units */
     uint64_t user,sys,resident,virt;
-    int32_t faults,pageins,csw,threads,running,cow,sent,received;
+    int32_t faults,pageins,csw,threads,running,cow,sent,received,mach_calls,unix_calls;
     uint64_t identity85;unsigned target85;
 };
 
@@ -208,7 +208,7 @@ static int last_count;
 /* P1585: exact names, existing taskinfo snapshots. Extra metadata only:
  * proc_name up to 256 per look, unique-ID flavor17 only for selected names.
  * No new task CPU sample, timer, launchd hook or job configuration change. */
-static const char *const p1585_names[]={"SpringBoard","launchd.darwin","launchd","mediaserverd","suggestd","healthd","Spotlight","duetexpertd","mDNSResponder","apsd","configd","sharingd","imagent","carkitd","UserEventAgent","wifid","dmd","remotemanagementd","locationd","backboardd","PosterBoard","runningboardd","dasd","contextstored","aggregated","syncdefaultsd","contactsdonatio","CloudKeychainPr","identityservice","amsengagementd","routined","chronod"};
+static const char *const p1585_names[]={"SpringBoard","launchd.darwin","launchd","mediaserverd","suggestd","healthd","Spotlight","duetexpertd","mDNSResponder","apsd","configd","sharingd","imagent","carkitd","UserEventAgent","wifid","dmd","remotemanagementd","locationd","backboardd","PosterBoard","runningboardd","dasd","contextstored","aggregated","syncdefaultsd","contactsdonatio","CloudKeychainPr","identityservice","amsengagementd","routined","chronod","cfprefsd","searchd","mobileassetd","containermanager","identityservices","assetsd","coreduetd","remindd","lsd","securityd","bluetoothd","passd"};
 struct p1585_unique {uint8_t uuid[16];uint64_t unique,parent;int32_t version;uint32_t reserved;uint64_t spare[2];};
 _Static_assert(sizeof(struct p1585_unique)==56,"PROC_PIDUNIQIDENTIFIERINFO ABI");
 static unsigned p1585_target(const char *name){
@@ -374,6 +374,7 @@ main(int argc, char **argv)
             now[count].threads=info.pti_threadnum;now[count].running=info.pti_numrunning;
             now[count].resident=info.pti_resident_size;now[count].virt=info.pti_virtual_size;
             now[count].cow=info.pti_cow_faults;now[count].sent=info.pti_messages_sent;now[count].received=info.pti_messages_received;
+            now[count].mach_calls=info.pti_syscalls_mach;now[count].unix_calls=info.pti_syscalls_unix;
             now[count].target85=0;now[count].identity85=0;
             if(boot85_on && names85<256){
                 names85++;
@@ -400,8 +401,11 @@ main(int argc, char **argv)
                 (void)time_before(a->pid,&found85,&b);
                 bool valid85=p1585_prev && p1585_delta_valid(a,b);
                 bool msg85=valid85 && b->sent>=0 && b->received>=0 && a->sent>=b->sent && a->received>=b->received;
-                printf("p1585-xpc-cpu: at=%llu before=%llu pid=%d proc=%s identity=%llu valid=%u user_ticks=%llu sys_ticks=%llu msg_valid=%u sent=%d recv=%d scope=taskinfo_delta_not_xpc_count\n",
-                  (unsigned long long)at,(unsigned long long)before,a->pid,p1585_names[a->target85-1],(unsigned long long)a->identity85,(unsigned)valid85,(unsigned long long)(valid85?a->user-b->user:0),(unsigned long long)(valid85?a->sys-b->sys:0),(unsigned)msg85,msg85?a->sent-b->sent:0,msg85?a->received-b->received:0);
+                bool work87=valid85 && b->faults>=0 && b->pageins>=0 && b->cow>=0 && b->csw>=0 && b->mach_calls>=0 && b->unix_calls>=0 &&
+                    a->faults>=b->faults && a->pageins>=b->pageins && a->cow>=b->cow && a->csw>=b->csw && a->mach_calls>=b->mach_calls && a->unix_calls>=b->unix_calls;
+                printf("p1585-xpc-cpu: at=%llu before=%llu pid=%d proc=%s identity=%llu valid=%u user_ticks=%llu sys_ticks=%llu msg_valid=%u sent=%d recv=%d work_valid=%u faults=%d pageins=%d cow=%d csw=%d mach_calls=%d unix_calls=%d scope=taskinfo_delta_not_xpc_count\n",
+                  (unsigned long long)at,(unsigned long long)before,a->pid,p1585_names[a->target85-1],(unsigned long long)a->identity85,(unsigned)valid85,(unsigned long long)(valid85?a->user-b->user:0),(unsigned long long)(valid85?a->sys-b->sys:0),(unsigned)msg85,msg85?a->sent-b->sent:0,msg85?a->received-b->received:0,
+                  (unsigned)work87,work87?a->faults-b->faults:0,work87?a->pageins-b->pageins:0,work87?a->cow-b->cow:0,work87?a->csw-b->csw:0,work87?a->mach_calls-b->mach_calls:0,work87?a->unix_calls-b->unix_calls:0);
             }
         }
         p1585_prev=boot85_on;

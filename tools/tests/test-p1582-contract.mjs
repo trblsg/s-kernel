@@ -36,13 +36,15 @@ static uint64_t mach_absolute_time(){return tick;}
 int main(){
  {P1582BufferScope scope(false);assert(!scope.start());scope.end(0,0);}
  assert(hakios_p1582_iobmd_read(0)==0);
- {P1582BufferScope scope(true);auto a=scope.start();tick+=7;scope.end(0,a);auto b=scope.start();tick+=3;scope.end(1,b);scope.success=true;}
+ {P1582BufferScope scope(true);assert(hakios_p1582_iobmd_read(8)==0&&hakios_p1582_iobmd_read(10)==0);auto a=scope.start();tick+=7;scope.end(0,a);auto b=scope.start();tick+=3;scope.end(1,b);scope.success=true;}
  assert(hakios_p1582_iobmd_read(0)==1&&hakios_p1582_iobmd_read(1)==1&&hakios_p1582_iobmd_read(2)==0);
  assert(hakios_p1582_iobmd_read(3)==7&&hakios_p1582_iobmd_read(4)==3&&hakios_p1582_iobmd_read(7)==10);
  {P1582BufferScope scope(true);auto a=scope.start();tick+=5;scope.end(2,a);}
  assert(hakios_p1582_iobmd_read(2)==1&&hakios_p1582_iobmd_read(5)==5);
  for(unsigned i=0;i<40;i++){P1582BufferScope scope(true);}
- assert(hakios_p1582_iobmd_read(0)==32&&hakios_p1582_iobmd_read(8)==0);
+ assert(hakios_p1582_iobmd_read(0)==32&&hakios_p1582_iobmd_read(36)==0);
+ assert(hakios_p1582_iobmd_read(8)==1&&hakios_p1582_iobmd_read(9)==1&&hakios_p1582_iobmd_read(10)==7&&hakios_p1582_iobmd_read(14)==10);
+ assert(hakios_p1582_iobmd_read(15)==1&&hakios_p1582_iobmd_read(16)==0&&hakios_p1582_iobmd_read(19)==5&&hakios_p1582_iobmd_read(21)==5);
  puts("PASS P1582 exact bounded allocation scope success, failure and phase accounting");
 }
 `);

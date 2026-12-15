@@ -330,6 +330,22 @@ static int p1582_iobmd(__unused struct sysctl_oid *o,__unused void *a,__unused i
     return SYSCTL_OUT(req,out,strlen(out)+1);
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1582_iobmd,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1582_iobmd,"A","P1582 exact wired buffer allocation stages");
+static int p1587_iobmd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[768];int n=snprintf(out,sizeof(out),"version=1 scope=first4_exact_32m_valid_success_alloc_prefetch_descriptor_dma_total");
+    if(n<0 || (size_t)n>=sizeof(out))return EINVAL;
+    size_t used=(size_t)n;
+    for(unsigned row=0;row<4;row++){
+        uint64_t v[7]={0};v[0]=hakios_p1582_iobmd_read(8+7*row);
+        if(v[0])for(unsigned i=1;i<7;i++)v[i]=hakios_p1582_iobmd_read(8+7*row+i);
+        n=snprintf(out+used,sizeof(out)-used," r%u=%llu/%llu/%llu/%llu/%llu/%llu/%llu",row,
+            (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6]);
+        if(n<0 || (size_t)n>=sizeof(out)-used)return EINVAL;
+        used+=(size_t)n;
+    }
+    return SYSCTL_OUT(req,out,used+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1587_iobmd,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1587_iobmd,"A","P1587 individual backing allocation samples");
 static int p1582_job_lock(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     char out[768];int n=snprintf(out,sizeof(out),"version=1 scope=hold_count_ticks_max_wait_count_ticks_sampled_not_causal");

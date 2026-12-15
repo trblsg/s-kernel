@@ -41,6 +41,12 @@ static inline unsigned p1577_reactivation_cap(unsigned existing,unsigned big,uns
     if(!enabled || !big || ms<325000u || ms>=400000u)return existing;
     return !existing || existing>858000u?858000u:existing;
 }
+/* P1587 bounded containment trial. Existing BIG OPP, no new voltage,
+ * LITTLE floor or thermal override. Preserve any stricter ceiling. */
+static inline unsigned p1587_poster_cap(unsigned existing,unsigned big,unsigned enabled,uint64_t ms){
+    if(!enabled || !big || ms<325000u || ms>=400000u)return existing;
+    return !existing || existing>741000u?741000u:existing;
+}
 /* P1566 uses the original busy window for safety, never subtracts
  * cluster maxima, and rejects unknown or inconsistent deltas. */
 static inline bool p1566_fg_pct(uint64_t span,uint64_t busy,uint64_t before,uint64_t after,unsigned *fg){
