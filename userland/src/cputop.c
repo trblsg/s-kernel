@@ -19,6 +19,8 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <errno.h>
 #include "p1274_user.h"
 #include "p127542_audio.h"
@@ -181,8 +183,13 @@ static void p1584_poster_threads(int pid,bool event,uint64_t boot_s,uint32_t num
     uint64_t end=mach_absolute_time();
     printf("p1584-poster-thread-sample: pid=%d event=%u begin=%llu end=%llu prior_end=%llu fresh=%u listed=%u read=%u matched=%u truncated=%u scope=unique_thread_delta_not_callback\n",
       pid,(unsigned)event,(unsigned long long)start,(unsigned long long)end,(unsigned long long)(fresh?prior_end84:0),(unsigned)fresh,listed,read,matched,bytes>=(int)sizeof(ids));
-    if(event)for(unsigned k=0;k<4 && top[k].tid;k++)printf("p1584-poster-thread: pid=%d at=%llu tid=%llu user_ticks=%llu sys_ticks=%llu run=%d pri=%d name=%s\n",
+    if(event)for(unsigned k=0;k<4 && top[k].tid;k++)printf("p1584-poster-thread: pid=%d at=%llu tid=%llu user_ns=%llu system_ns=%llu run=%d pri=%d name=%s\n",
       pid,(unsigned long long)end,(unsigned long long)top[k].tid,(unsigned long long)top[k].du,(unsigned long long)top[k].ds,top[k].run,top[k].pri,top[k].name[0]?top[k].name:"?");
+    if(event)for(unsigned i=0;i<read;i++){
+        bool matched85=false;
+        if(fresh)for(unsigned j=0;j<prior_count84;j++)if(cur[i].tid==prior84[j].tid && cur[i].user>=prior84[j].user && cur[i].system>=prior84[j].system){matched85=true;break;}
+        if(!matched85)printf("p1585-poster-unmatched: pid=%d at=%llu tid=%llu user_total_ns=%llu system_total_ns=%llu scope=cumulative_not_delta_or_birth\n",pid,(unsigned long long)end,(unsigned long long)cur[i].tid,(unsigned long long)cur[i].user,(unsigned long long)cur[i].system);
+    }
     memcpy(prior84,cur,read*sizeof(cur[0]));prior_count84=read;prior_pid84=pid;prior_end84=end;
 }
 #define MAX_PROCS       2048
@@ -193,10 +200,26 @@ struct sample {
 	uint64_t time;                  /* user + system, mach_absolute_time's units */
     uint64_t user,sys,resident,virt;
     int32_t faults,pageins,csw,threads,running,cow,sent,received;
+    uint64_t identity85;unsigned target85;
 };
 
 static struct sample last[MAX_PROCS], now[MAX_PROCS];
 static int last_count;
+/* P1585: exact names, existing taskinfo snapshots. Extra metadata only:
+ * proc_name up to 256 per look, unique-ID flavor17 only for selected names.
+ * No new task CPU sample, timer, launchd hook or job configuration change. */
+static const char *const p1585_names[]={"SpringBoard","launchd.darwin","launchd","mediaserverd","suggestd","healthd","Spotlight","duetexpertd","mDNSResponder","apsd","configd","sharingd","imagent","carkitd","UserEventAgent","wifid","dmd","remotemanagementd"};
+struct p1585_unique {uint8_t uuid[16];uint64_t unique,parent;int32_t version;uint32_t reserved;uint64_t spare[2];};
+_Static_assert(sizeof(struct p1585_unique)==56,"PROC_PIDUNIQIDENTIFIERINFO ABI");
+static unsigned p1585_target(const char *name){
+    for(unsigned i=0;i<sizeof(p1585_names)/sizeof(*p1585_names);i++)
+        if(!strcmp(name,p1585_names[i]))return i+1;
+    return 0;
+}
+static bool p1585_delta_valid(const struct sample *a,const struct sample *b){
+    return b && a->pid==b->pid && a->target85 && a->target85==b->target85 &&
+        a->identity85 && a->identity85==b->identity85 && a->user>=b->user && a->sys>=b->sys;
+}
 static int p141_read_int(const char *name){int v=-1;size_t n=sizeof(v);return sysctlbyname(name,&v,&n,NULL,0)==0 && n==sizeof(v)?v:-1;}
 static bool p141_focus(const char *n){
     return !strncmp(n,"CoreLocationVanilla",19) || !strncmp(n,"com.apple.WebKit.",17) ||
@@ -303,6 +326,7 @@ main(int argc, char **argv)
     unsigned p141_db_reports=0;
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
+    unsigned p1585_looks_left=10;bool p1585_prev=false;
     unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
     int poster84=0;bool poster_search84=false;
     // Reuse names/time from the existing top list, not additional libproc reads.
@@ -321,7 +345,22 @@ main(int argc, char **argv)
 		uint64_t sample_begin=mach_absolute_time();
 		int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)), count = 0, shown = 0;
 		uint64_t at = mach_absolute_time(), all = 0;
-
+        // Include a baseline before 14s and the next existing look after 45s.
+        // No extra cadence. Wall clock is bracketed in monotonic ticks.
+        double boot85=timebase.denom?(double)at*timebase.numer/timebase.denom/1e9:0;
+        bool boot85_on=p1571_cpu_on && p1585_looks_left && boot85>=8 && boot85<51;
+        unsigned names85=0,miss85=0,targets85=0;
+        struct timeval wall85={0};struct tm local85={0};
+        uint64_t clock_begin85=0,clock_end85=0;
+        bool clock_ok85=false;
+        if(boot85_on){
+            p1585_looks_left--;
+            clock_begin85=mach_absolute_time();
+            int rc85=gettimeofday(&wall85,NULL);
+            clock_end85=mach_absolute_time();
+            clock_ok85=rc85==0 && localtime_r(&wall85.tv_sec,&local85)!=NULL &&
+                wall85.tv_sec>0 && wall85.tv_usec>=0 && wall85.tv_usec<1000000;
+        }
 		for (int i = 0; i < bytes / (int)sizeof(int) && count < MAX_PROCS; i++) {
 			struct proc_taskinfo info;
 
@@ -335,8 +374,37 @@ main(int argc, char **argv)
             now[count].threads=info.pti_threadnum;now[count].running=info.pti_numrunning;
             now[count].resident=info.pti_resident_size;now[count].virt=info.pti_virtual_size;
             now[count].cow=info.pti_cow_faults;now[count].sent=info.pti_messages_sent;now[count].received=info.pti_messages_received;
+            now[count].target85=0;now[count].identity85=0;
+            if(boot85_on && names85<256){
+                names85++;
+                char name85[64]={0};
+                if(proc_name(now[count].pid,name85,sizeof(name85))>0){
+                    unsigned t85=p1585_target(name85);now[count].target85=t85;
+                    if(t85){
+                        targets85++;
+                        struct p1585_unique id85={0};
+                        if(proc_pidinfo(now[count].pid,17,0,&id85,sizeof(id85))==(int)sizeof(id85))
+                            now[count].identity85=id85.unique;
+                    }
+                }else miss85++;
+            }
 			count++;
 		}
+        if(boot85_on){
+            uint64_t cpu_end85=mach_absolute_time();
+            printf("p1585-xpc-clock: at=%llu before=%llu clock_begin=%llu clock_end=%llu wall_sec=%llu wall_usec=%u offset_sec=%ld valid=%u numer=%u denom=%u sample_end=%llu processes=%d names=%u name_miss=%u targets=%u truncated=%u scope=existing_cpu_look\n",
+              (unsigned long long)at,(unsigned long long)before,(unsigned long long)clock_begin85,(unsigned long long)clock_end85,(unsigned long long)(clock_ok85?wall85.tv_sec:0),(unsigned)(clock_ok85?wall85.tv_usec:0),clock_ok85?(long)local85.tm_gmtoff:0L,(unsigned)clock_ok85,timebase.numer,timebase.denom,(unsigned long long)cpu_end85,count,names85,miss85,targets85,(unsigned)(bytes>=(int)sizeof(pids)||names85<(unsigned)count));
+            for(int i85=0;i85<count;i85++){
+                const struct sample *a=&now[i85],*b=NULL;int found85=0;
+                if(!a->target85)continue;
+                (void)time_before(a->pid,&found85,&b);
+                bool valid85=p1585_prev && p1585_delta_valid(a,b);
+                bool msg85=valid85 && b->sent>=0 && b->received>=0 && a->sent>=b->sent && a->received>=b->received;
+                printf("p1585-xpc-cpu: at=%llu before=%llu pid=%d proc=%s identity=%llu valid=%u user_ticks=%llu sys_ticks=%llu msg_valid=%u sent=%d recv=%d scope=taskinfo_delta_not_xpc_count\n",
+                  (unsigned long long)at,(unsigned long long)before,a->pid,p1585_names[a->target85-1],(unsigned long long)a->identity85,(unsigned)valid85,(unsigned long long)(valid85?a->user-b->user:0),(unsigned long long)(valid85?a->sys-b->sys:0),(unsigned)msg85,msg85?a->sent-b->sent:0,msg85?a->received-b->received:0);
+            }
+        }
+        p1585_prev=boot85_on;
 		if (look > 0) {
 			int n = 0;
 			const bool p1274_observe=p1274_user_observing();

@@ -262,10 +262,22 @@ struct mali_buffer {
     uint64_t generation;
 	bool user;                              /* pages of the client's, wired while the buffer is there (userBuffer) */
     bool closing,p1568_private_wc,p1583_deferred;
+    uint64_t deferred_at85;
     struct mali_buffer *deferred_next;
     OSObject *deferred_owner;
 };
 
+static uint64_t p1585_age[2][4];
+extern "C" uint64_t HakiosMaliP1585Age(unsigned i){return i<8?__atomic_load_n(&p1585_age[i/4][i%4],__ATOMIC_RELAXED):0;}
+static void p1585_age_account(bool medium,uint64_t start,uint64_t finished){
+    if(!start || finished<start)return;
+    uint64_t *v=p1585_age[medium?1:0],age=finished-start;
+    // Caller holds gMaliLock; all writers serialized.
+    __atomic_fetch_add(&v[0],1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&v[1],age,__ATOMIC_RELAXED);
+    if(age>__atomic_load_n(&v[2],__ATOMIC_RELAXED))__atomic_store_n(&v[2],age,__ATOMIC_RELAXED);
+    if(age>=26000000ull)__atomic_fetch_add(&v[3],1,__ATOMIC_RELAXED);
+}
 static IOLock * gMaliLock;
 /* Existing lock, no extra job waits. Scope: successful enqueue chains
  * within TMU-published requested-ON window; owner is unique per boot.
@@ -422,7 +434,9 @@ void HakiosMaliReap(void){
         uint64_t size=b->size;
         bool deferred83=b->p1583_deferred;
         bool medium84=size>=65536u;
+        uint64_t began85=b->deferred_at85;
         if(!p11_dispose(b))break;
+        if(deferred83 && began85)p1585_age_account(medium84,began85,mach_absolute_time());
         *link=next;
         __atomic_sub_fetch(&p11_deferred_bytes,size,__ATOMIC_RELAXED);
         __atomic_sub_fetch(&p11_pending,1u,__ATOMIC_RELEASE);
@@ -685,6 +699,7 @@ HakiosMaliUserClient::freeBuffer(struct mali_buffer * b,bool allow83)
     retain();
     b->deferred_owner=this;
     b->p1583_deferred=busy83;
+    b->deferred_at85=busy83?mach_absolute_time():0;
     b->deferred_next=p11_deferred;p11_deferred=b;
     __atomic_add_fetch(&p11_deferred_bytes,b->size,__ATOMIC_RELAXED);
     uint32_t n=__atomic_add_fetch(&p11_pending,1u,__ATOMIC_RELEASE);

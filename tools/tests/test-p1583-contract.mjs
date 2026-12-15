@@ -20,6 +20,7 @@ assert(ct.includes('history83[4]')&&ct.includes('scope=prior_top_list_not_ipc')&
 const helper=cut(overlay,'static unsigned p1583_iomd_reserved','\n`;\nconst edits=');
 const free=cut(cpp,'bool\nHakiosMaliUserClient::freeBuffer(', '\n/*\n * A handle');
 const reap=cut(cpp,'void HakiosMaliReap(void){','void HakiosMaliP12711Stats(');
+const age=cut(cpp,'static uint64_t p1585_age[2][4];','static IOLock * gMaliLock;');
 const timing=cut(c,'static uint64_t p1583_submit_ticks','struct p1273_wake_info');
 if(process.argv[2])fs.writeFileSync(process.argv[2],`
 #include <cassert>
@@ -39,7 +40,7 @@ static unsigned *gMaliLock=&lock;
 static void IOLockLock(unsigned *l){assert(!*l);*l=1;}
 static void IOLockUnlock(unsigned *l){assert(*l);*l=0;}
 struct OSObject {void retain(){refs++;}void release(){assert(!lock&&refs);refs--;}};
-struct mali_buffer {bool closing,p1568_private_wc,user,p1583_deferred;void *surface;uint64_t size,last_seq;OSObject *deferred_owner;struct mali_buffer *deferred_next;};
+struct mali_buffer {bool closing,p1568_private_wc,user,p1583_deferred;void *surface;uint64_t size,last_seq,deferred_at85;OSObject *deferred_owner;struct mali_buffer *deferred_next;};
 struct HakiosMaliUserClient:OSObject{bool freeBuffer(mali_buffer*,bool=false);};
 static bool hakios_mali_reclaim_safe(uint64_t){return safe;}
 static bool hakios_p1583_reap_due(){return due;}
@@ -50,7 +51,7 @@ static bool p11_dispose(mali_buffer*b,bool*pending=nullptr){
  if(pending&&busy){*pending=true;return false;}
  disposes++;memset(b,0,sizeof(*b));return true;
 }
-`+helper+'\n'+timing+'\n'+free+'\n'+reap+`
+`+helper+'\n'+timing+'\n'+age+'\n'+free+'\n'+reap+`
 static mali_buffer small(){mali_buffer b{};b.p1568_private_wc=true;b.size=4096;return b;}
 int main(){
  assert(p1583_iomd_match(kernel_task,32u*1024u*1024u,3));
@@ -78,7 +79,9 @@ int main(){
  busy=false;HakiosMaliReap();assert(p1584_reclaim[3]==2);
  b=small();b.size=266240;busy=true;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(!p11_pending&&p1584_reclaim[0]==2);
  b=small();b.size=262144;p11_deferred_bytes=(2ull<<20)-b.size;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(!p11_pending&&p1584_reclaim[0]==2);p11_deferred_bytes=0;
- puts("PASS P1583/84 descriptor phases, submit timing and real defer/reap admission and ownership");
+ assert(HakiosMaliP1585Age(0)==1&&HakiosMaliP1585Age(4)==2&&HakiosMaliP1585Age(1)>0&&HakiosMaliP1585Age(5)>0);
+ p1585_age_account(false,1,26000001);assert(HakiosMaliP1585Age(3)==1&&HakiosMaliP1585Age(2)==26000000);
+ puts("PASS P1583/84/85 descriptor phases, submit timing, defer/reap age and ownership");
 }
 `);
 console.log('PASS P1583 descriptor pin, safe deferred reclaim, submit split, prior context');

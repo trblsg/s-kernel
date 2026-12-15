@@ -812,6 +812,8 @@ initWithAcceleratorPort(id self, SEL selector, unsigned port)
             if(sysctlbyname("kern.bootargs",args79,&n79,NULL,0)==0 && n79<sizeof(args79) && s9_has_boot_flag(args79,"c68=1")){
                 char from79[384];callers(from79,sizeof(from79));
                 say("p1579-poster-init: pid=%d at_us=%llu callers=%s scope=device_init_not_activation_callback",getpid(),(unsigned long long)at79,from79);
+                uint64_t tid85=0;int tiderr85=pthread_threadid_np(NULL,&tid85);
+                say("p1585-poster-init-tid: pid=%d at_us=%llu tid=%llu valid=%u scope=current_thread_not_submitter",getpid(),(unsigned long long)at79,(unsigned long long)tid85,(unsigned)(tiderr85==0 && tid85!=0));
                 const char *label80=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
                 say("p1580-poster-dispatch: pid=%d at_us=%llu queue=%.96s scope=current_queue_not_submitter",getpid(),(unsigned long long)at79,label80?label80:"?");
             }

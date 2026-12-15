@@ -384,3 +384,44 @@ if rest:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
         count += 1
     print(f'  ... and {count} more jobs, started on demand only')
+
+# P1585: audit exact provider declarations in the source plists and generated
+# job set. This is build-time evidence only; no enabling or rewriting jobs.
+def p1585_provider_audit():
+    targets = ('com.apple.dmd.policy', 'com.apple.wifi.manager')
+    found = {service: 0 for service in targets}
+    malformed = 0
+    for directory in (src, angels):
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith('.plist'):
+                continue
+            try:
+                with open(os.path.join(directory, name), 'rb') as f:
+                    job = plistlib.load(f)
+                services = job.get('MachServices', {})
+                if not isinstance(services, dict):
+                    continue
+                for service in targets:
+                    if service not in services:
+                        continue
+                    found[service] += 1
+                    label = name[:-6]
+                    program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
+                    deny = [word for word in DENY if word in label]
+                    output = os.path.join(dest, name)
+                    generated = False
+                    if os.path.isfile(output):
+                        with open(output, 'rb') as f:
+                            generated = service in plistlib.load(f).get('MachServices', {})
+                    print('p1585-job-provider: service=%s plist=%s label=%s program=%s present=%u deny=%s generated=%u explicit=%u rest=%u scope=declaration_not_live_service' %
+                          (service, name, label, program or '-', bool(program and present(program)),
+                           ','.join(deny) or '-', generated, label in labels, rest))
+            except (OSError, ValueError, TypeError, AttributeError, plistlib.InvalidFileException):
+                malformed += 1
+    for service in targets:
+        print('p1585-job-audit: service=%s providers=%u malformed=%u scope=source_plists_not_runtime' %
+              (service, found[service], malformed))
+
+p1585_provider_audit()

@@ -234,6 +234,24 @@ static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 extern uint64_t hakios_p1576_map_evidence(unsigned i);
+extern uint64_t hakios_p1585_pmap_read(unsigned i);
+extern uint64_t HakiosMaliP1585Age(unsigned i);
+static int p1585_pmap_wc(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[8];for(unsigned i=0;i<8;i++)v[i]=hakios_p1585_pmap_read(i);
+    char out[384];snprintf(out,sizeof(out),"version=1 samples=%llu changed=%llu lock_ticks=%llu update_ticks=%llu unlock_ticks=%llu sync_ticks=%llu total_ticks=%llu candidates=%llu scope=scalar_nonmonitor_wc_every256",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1585_pmap_wc,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1585_pmap_wc,"A","P1585 sampled scalar WC cache change");
+static int p1585_reclaim_age(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[8];for(unsigned i=0;i<8;i++)v[i]=HakiosMaliP1585Age(i);
+    char out[384];snprintf(out,sizeof(out),"version=1 small_count=%llu small_ticks=%llu small_max=%llu small_ge1s=%llu medium_count=%llu medium_ticks=%llu medium_max=%llu medium_ge1s=%llu scope=busy_enqueue_to_successful_dispose",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1585_reclaim_age,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1585_reclaim_age,"A","P1585 successful deferred retirement age");
 extern uint64_t hakios_p1584_ref_read(unsigned i);
 extern uint64_t hakios_p1584_vm_read(unsigned i);
 extern uint64_t HakiosMaliP1584Reclaim(unsigned i);
