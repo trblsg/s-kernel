@@ -2404,6 +2404,8 @@ hakios_mali_unmap(uint64_t gpu, uint64_t size)
 // aggregates only, no serial/MMIO/ownership change. Publish after unlock.
 static unsigned p1581_unmap_reserved;
 static uint64_t p1581_unmap_ticks[10];
+static unsigned p1584_unmap_reserved;
+static uint64_t p1584_unmap_ticks[10];
 static void
 p1581_unmap_account(const uint64_t values[9],uint64_t total)
 {
@@ -2419,25 +2421,27 @@ p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats,bool *busy83)
     if(busy83 && !lck_mtx_try_lock(&mali_job_lock)){*busy83=true;return false;}
     bool ok=false,on=false,off=false,asok81=true;
     bool trace81=stats && size<65536u && __atomic_fetch_add(&p1581_unmap_reserved,1u,__ATOMIC_RELAXED)<128u;
-    uint64_t began81=trace81?mach_absolute_time():0,job81=0,mmu81=0,pte81=0,as81=0,start81=0;
+    bool medium84=stats && size>=65536u && size<1048576u && __atomic_fetch_add(&p1584_unmap_reserved,1u,__ATOMIC_RELAXED)<128u;
+    bool timing84=trace81 || medium84;
+    uint64_t began81=timing84?mach_absolute_time():0,job81=0,mmu81=0,pte81=0,as81=0,start81=0;
     unsigned owner82=trace81?__atomic_load_n(&p1582_job_owner,__ATOMIC_ACQUIRE):0;
     if(!busy83)lck_mtx_lock(&mali_job_lock);
-    if(trace81)job81=mach_absolute_time();
+    if(timing84)job81=mach_absolute_time();
     uint64_t hold82=p1582_hold_begin(P1582_UNMAP);
     lck_mtx_lock(&mali_lock);
-    if(trace81)mmu81=mach_absolute_time();
+    if(timing84)mmu81=mach_absolute_time();
     if(__atomic_load_n(&p11_dma_uncertain,__ATOMIC_ACQUIRE))goto out;
     on=p1272_mmio_ok();
     off=!g3d_awake && pmu && (rd(pmu,PMU_G3D_STATUS)&G3D_ON)==0;
     if(!on && !off)goto out;
-    if(trace81)start81=mach_absolute_time();
+    if(timing84)start81=mach_absolute_time();
     if(stats)p1574_unmap_private_pages(gpu,size,stats);
     else unmap_pages(gpu,size);
-    if(trace81)pte81=mach_absolute_time()-start81;
+    if(timing84)pte81=mach_absolute_time()-start81;
     if(on){
-        if(trace81)start81=mach_absolute_time();
+        if(timing84)start81=mach_absolute_time();
         asok81=as0_update(pt_transtab,pt_transcfg());
-        if(trace81)as81=mach_absolute_time()-start81;
+        if(timing84)as81=mach_absolute_time()-start81;
     }
     if(on && !asok81){
         __atomic_store_n(&p11_dma_uncertain,1,__ATOMIC_RELEASE);
@@ -2453,11 +2457,15 @@ p1574_unmap_checked(uint64_t gpu,uint64_t size,uint64_t *stats,bool *busy83)
 out:
     lck_mtx_unlock(&mali_lock);
     p1582_hold_end(P1582_UNMAP,hold82);lck_mtx_unlock(&mali_job_lock);
-    if(trace81){
+    if(timing84){
         uint64_t total=mach_absolute_time()-began81;
         const uint64_t values[9]={1,!ok,on,off,job81-began81,mmu81-job81,pte81,as81,total};
-        p1581_unmap_account(values,total);
-        p1582_wait_sample(owner82,job81-began81);
+        if(trace81){p1581_unmap_account(values,total);p1582_wait_sample(owner82,job81-began81);}
+        else {
+            for(unsigned i=0;i<9;i++)__atomic_fetch_add(&p1584_unmap_ticks[i],values[i],__ATOMIC_RELAXED);
+            uint64_t old=__atomic_load_n(&p1584_unmap_ticks[9],__ATOMIC_RELAXED);
+            while(old<total && !__atomic_compare_exchange_n(&p1584_unmap_ticks[9],&old,total,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){}
+        }
     }
     return ok;
 }

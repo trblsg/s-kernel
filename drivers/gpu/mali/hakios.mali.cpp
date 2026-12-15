@@ -383,7 +383,8 @@ static bool p1575_gate(unsigned slot){
     }
     return enabled;
 }
-static uint64_t p1583_reclaim[4];
+static uint64_t p1583_reclaim[4],p1584_reclaim[4];
+extern "C" uint64_t HakiosMaliP1584Reclaim(unsigned i){return i<4?__atomic_load_n(&p1584_reclaim[i],__ATOMIC_RELAXED):0;}
 extern "C" uint64_t HakiosMaliP1583Reclaim(unsigned i){return i<4?__atomic_load_n(&p1583_reclaim[i],__ATOMIC_RELAXED):0;}
 static bool p11_dispose(struct mali_buffer *b,bool *busy83=nullptr){
     bool trace=p1575_gate(4);
@@ -420,12 +421,16 @@ void HakiosMaliReap(void){
         OSObject *owner=b->deferred_owner;
         uint64_t size=b->size;
         bool deferred83=b->p1583_deferred;
+        bool medium84=size>=65536u;
         if(!p11_dispose(b))break;
         *link=next;
         __atomic_sub_fetch(&p11_deferred_bytes,size,__ATOMIC_RELAXED);
         __atomic_sub_fetch(&p11_pending,1u,__ATOMIC_RELEASE);
         __atomic_add_fetch(&p11_reclaimed,1u,__ATOMIC_RELAXED);
-        if(deferred83)__atomic_fetch_add(&p1583_reclaim[3],1,__ATOMIC_RELAXED);
+        if(deferred83){
+            if(medium84)__atomic_fetch_add(&p1584_reclaim[3],1,__ATOMIC_RELAXED);
+            else __atomic_fetch_add(&p1583_reclaim[3],1,__ATOMIC_RELAXED);
+        }
         IOLockUnlock(gMaliLock);
         owner->release(); /* may destroy the user-client, never under its lock */
         IOLockLock(gMaliLock);
@@ -661,15 +666,17 @@ HakiosMaliUserClient::freeBuffer(struct mali_buffer * b,bool allow83)
     bool safe75=hakios_mali_reclaim_safe(b->last_seq);
     if(trace75){p1575_add(6,1);p1575_add(7,p1574_us(start75));start75=mach_absolute_time();}
     bool busy83=false;
-    // Only normal close of an already retired small private BO, bounded
-    // below existing zombie pressure limits. The worker has a future reap.
+    // P1584 extends the proven small path to 64–256KiB, under the SAME
+    // global pending/byte limits. Larger, imported and live BOs are unchanged.
+    bool small84=b->size<65536u, medium84=b->size>=65536u && b->size<=262144u;
     bool try83=allow83 && trace75 && safe75 && b->p1568_private_wc && !b->user && !b->surface &&
-        b->size<65536u && __atomic_load_n(&p11_pending,__ATOMIC_RELAXED)<32u &&
+        (small84 || medium84) && __atomic_load_n(&p11_pending,__ATOMIC_RELAXED)<32u &&
         __atomic_load_n(&p11_deferred_bytes,__ATOMIC_RELAXED)<(2ull<<20)-b->size &&
         hakios_p1583_reap_due();
-    if(try83)__atomic_fetch_add(&p1583_reclaim[0],1,__ATOMIC_RELAXED);
+    uint64_t *reclaim84=medium84?p1584_reclaim:p1583_reclaim;
+    if(try83)__atomic_fetch_add(&reclaim84[0],1,__ATOMIC_RELAXED);
     bool disposed75=safe75 && p11_dispose(b,try83?&busy83:nullptr);
-    if(try83)__atomic_fetch_add(&p1583_reclaim[busy83?1:2],1,__ATOMIC_RELAXED);
+    if(try83)__atomic_fetch_add(&reclaim84[busy83?1:2],1,__ATOMIC_RELAXED);
     if(trace75 && safe75){p1575_add(8,1);p1575_add(9,p1574_us(start75));}
     if(disposed75)return false;
     if(trace75)p1575_add(10,1);

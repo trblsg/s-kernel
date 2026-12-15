@@ -8,7 +8,7 @@ const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i+1);assert(i>=0&&j>i,a);
 const c=read('drivers/gpu/mali/hakios.mali.c'),cpp=read('drivers/gpu/mali/hakios.mali.cpp'),lab=read('drivers/gpu/mali/hakios.mali_lab.h');
 assert(c.includes('if(busy83 && !lck_mtx_try_lock(&mali_job_lock)){*busy83=true;return false;}'));
 assert(c.includes('bool due=mali_queue_count!=0;')&&c.includes('HakiosMaliReap(); /* after releasing queue and job locks */'));
-for(const k of ['safe75 && b->p1568_private_wc && !b->user && !b->surface','b->size<65536u','<32u','<(2ull<<20)-b->size','hakios_p1583_reap_due();','b->p1583_deferred=busy83','if(!deferred83)HakiosMaliReap()','if(busy83 && *busy83)return false','if(deferred83)__atomic_fetch_add(&p1583_reclaim[3]'])assert(cpp.includes(k),k);
+for(const k of ['safe75 && b->p1568_private_wc && !b->user && !b->surface','small84=b->size<65536u','(small84 || medium84)','<32u','<(2ull<<20)-b->size','hakios_p1583_reap_due();','b->p1583_deferred=busy83','if(!deferred83)HakiosMaliReap()','if(busy83 && *busy83)return false','else __atomic_fetch_add(&p1583_reclaim[3]'])assert(cpp.includes(k),k);
 assert(c.includes('p1583_submit_account(hold82,wake83,setup83,wait83,end83,status)'));
 for(const k of ['p1583_iomd','p1583_reclaim','p1583_submit'])assert(lab.includes(k+',CTLTYPE_STRING|CTLFLAG_RD'));
 const overlay=read('xnu/p1583-iomd.mjs');
@@ -43,7 +43,7 @@ struct mali_buffer {bool closing,p1568_private_wc,user,p1583_deferred;void *surf
 struct HakiosMaliUserClient:OSObject{bool freeBuffer(mali_buffer*,bool=false);};
 static bool hakios_mali_reclaim_safe(uint64_t){return safe;}
 static bool hakios_p1583_reap_due(){return due;}
-static uint64_t p1583_reclaim[4],p11_deferred_bytes;
+static uint64_t p1583_reclaim[4],p1584_reclaim[4],p11_deferred_bytes;
 static uint32_t p11_pending,p11_highwater,p11_reclaimed;
 static mali_buffer *p11_deferred;
 static bool p11_dispose(mali_buffer*b,bool*pending=nullptr){
@@ -70,7 +70,15 @@ int main(){
  due=true;b=small();b.user=true;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(disposes==3&&!p11_pending);
  b=small();p11_pending=32;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(disposes==4&&p11_pending==32);p11_pending=0;
  b=small();busy=false;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(disposes==5&&p1583_reclaim[0]==2&&p1583_reclaim[1]==1&&p1583_reclaim[2]==1);
- puts("PASS P1583 descriptor phases, submit timing and real defer/reap admission and ownership");
+ // P1584: medium candidate with same global limits; large and pressure fall back.
+ b=small();b.size=65536;busy=true;lock=1;assert(owner.freeBuffer(&b,true));lock=0;
+ assert(p1584_reclaim[0]==1&&p1584_reclaim[1]==1&&refs==1&&p11_pending==1&&p11_deferred_bytes==65536);
+ busy=false;HakiosMaliReap();assert(!p11_pending&&!refs&&p1584_reclaim[3]==1);
+ b=small();b.size=262144;busy=true;lock=1;assert(owner.freeBuffer(&b,true));lock=0;
+ busy=false;HakiosMaliReap();assert(p1584_reclaim[3]==2);
+ b=small();b.size=266240;busy=true;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(!p11_pending&&p1584_reclaim[0]==2);
+ b=small();b.size=262144;p11_deferred_bytes=(2ull<<20)-b.size;lock=1;assert(!owner.freeBuffer(&b,true));lock=0;assert(!p11_pending&&p1584_reclaim[0]==2);p11_deferred_bytes=0;
+ puts("PASS P1583/84 descriptor phases, submit timing and real defer/reap admission and ownership");
 }
 `);
 console.log('PASS P1583 descriptor pin, safe deferred reclaim, submit split, prior context');

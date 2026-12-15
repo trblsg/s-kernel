@@ -63,6 +63,7 @@ static void reset(){
  p11_dma_uncertain=0;g3d_awake=on=update_ok=true;pt_top=top;
  g3d_lab_gpu_safe=true;p1272_live=1;
  p1581_unmap_reserved=0;memset(p1581_unmap_ticks,0,sizeof(p1581_unmap_ticks));
+ p1584_unmap_reserved=0;memset(p1584_unmap_ticks,0,sizeof(p1584_unmap_ticks));
  p1582_job_owner=0;memset(p1582_job_hold,0,sizeof(p1582_job_hold));memset(p1582_job_wait,0,sizeof(p1582_job_wait));
  memset(p1574_lifetime,0,sizeof(p1574_lifetime));memset(p1575_hot,0,sizeof(p1575_hot));memset(p1580_close_size,0,sizeof(p1580_close_size));
 }
@@ -70,6 +71,7 @@ int main(){
  reset();uint64_t stats[2]={};uint64_t addr=508ull*4096;
  assert(hakios_mali_unmap_private_checked(addr,24ull*4096,stats));
  assert(stats[0]==24&&stats[1]==3&&flushes==3&&cleared==24&&updates==1&&freed==1);
+ assert(p1584_unmap_ticks[0]==1&&p1584_unmap_ticks[4]==1&&p1584_unmap_ticks[6]==1&&p1584_unmap_ticks[7]==1&&p1581_unmap_ticks[0]==0);
  assert(leaf0[507]==0x55&&leaf0[508]==0&&leaf0[511]==0&&leaf1[0]==0&&leaf1[19]==0&&leaf1[20]==0x55);
  reset();assert(hakios_mali_unmap_checked(addr,24ull*4096)&&flushes==24&&updates==1);
  reset();stats[0]=stats[1]=0;assert(!hakios_mali_unmap_private_checked(addr+1,4096,stats)&&!locks);

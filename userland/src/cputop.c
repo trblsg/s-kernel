@@ -139,6 +139,52 @@ static void p1566_priority_snapshot(int pid,uint64_t at,unsigned which){
     printf("p1566-priority-summary: at=%llu pid=%d look=%u read=%u low=%u mid=%u high=%u truncated=%u scope=thread_counts_not_cpu_share\n",
         (unsigned long long)at,pid,looks[which],read,low,mid,high,bytes>=(int)sizeof(ids));
 }
+/* P1584: bounded pre-Metal thread deltas for exact PosterBoard. Use
+ * unique IDs only, no stacks, IPC contents, suspend or new timer.
+ * Sample begin/end are actual timestamps, not the older process look. */
+static struct p1552_thread_row prior84[32];
+static unsigned prior_count84,base_budget84=16,event_budget84=2;
+static int prior_pid84;
+static uint64_t prior_end84,next_boot84=320;
+static void p1584_poster_threads(int pid,bool event,uint64_t boot_s,uint32_t numer,uint32_t denom){
+    if(pid<=0 || !numer || !denom || (event?!event_budget84:(!base_budget84 || boot_s<next_boot84)))return;
+    char name[64]={0};
+    if(proc_name(pid,name,sizeof(name))<=0 || strcmp(name,"PosterBoard")){prior_count84=0;prior_end84=0;return;}
+    if(event)event_budget84--;else {base_budget84--;next_boot84=boot_s+5;}
+    uint64_t start=mach_absolute_time(),ids[32]={0};
+    int bytes=proc_pidinfo(pid,28,0,ids,sizeof(ids));
+    unsigned listed=bytes>0 && bytes<=(int)sizeof(ids) && bytes%(int)sizeof(ids[0])==0?(unsigned)bytes/sizeof(ids[0]):0;
+    struct p1552_thread_row cur[32];
+    struct {uint64_t tid,du,ds;int32_t run,pri;char name[65];} top[4]={{0}};
+    bool fresh=prior_pid84==pid && prior_end84 && start>prior_end84 &&
+        (double)(start-prior_end84)*numer/denom<=8000000000.0;
+    unsigned read=0,matched=0;
+    for(unsigned i=0;i<listed;i++){
+        struct p1552_threadinfo t={0};
+        if(!ids[i] || proc_pidinfo(pid,15,ids[i],&t,sizeof(t))!=(int)sizeof(t))continue;
+        cur[read++]=(struct p1552_thread_row){ids[i],t.user,t.system};
+        if(!fresh)continue;
+        for(unsigned j=0;j<prior_count84;j++){
+            const struct p1552_thread_row *old=&prior84[j];
+            if(old->tid!=ids[i] || t.user<old->user || t.system<old->system)continue;
+            uint64_t du=t.user-old->user,ds=t.system-old->system;matched++;
+            for(unsigned k=0;k<4;k++)if(du+ds>top[k].du+top[k].ds){
+                for(unsigned l=3;l>k;l--)top[l]=top[l-1];
+                top[k].tid=ids[i];top[k].du=du;top[k].ds=ds;top[k].run=t.run_state;top[k].pri=t.curpri;
+                memcpy(top[k].name,t.name,64);top[k].name[64]=0;
+                for(unsigned l=0;l<64 && top[k].name[l];l++){unsigned char c=(unsigned char)top[k].name[l];if(c<=32 || c>=127 || c=='=')top[k].name[l]='_';}
+                break;
+            }
+            break;
+        }
+    }
+    uint64_t end=mach_absolute_time();
+    printf("p1584-poster-thread-sample: pid=%d event=%u begin=%llu end=%llu prior_end=%llu fresh=%u listed=%u read=%u matched=%u truncated=%u scope=unique_thread_delta_not_callback\n",
+      pid,(unsigned)event,(unsigned long long)start,(unsigned long long)end,(unsigned long long)(fresh?prior_end84:0),(unsigned)fresh,listed,read,matched,bytes>=(int)sizeof(ids));
+    if(event)for(unsigned k=0;k<4 && top[k].tid;k++)printf("p1584-poster-thread: pid=%d at=%llu tid=%llu user_ticks=%llu sys_ticks=%llu run=%d pri=%d name=%s\n",
+      pid,(unsigned long long)end,(unsigned long long)top[k].tid,(unsigned long long)top[k].du,(unsigned long long)top[k].ds,top[k].run,top[k].pri,top[k].name[0]?top[k].name:"?");
+    memcpy(prior84,cur,read*sizeof(cur[0]));prior_count84=read;prior_pid84=pid;prior_end84=end;
+}
 #define MAX_PROCS       2048
 #define SHOWN           10
 
@@ -258,6 +304,7 @@ main(int argc, char **argv)
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
     unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
+    int poster84=0;bool poster_search84=false;
     // Reuse names/time from the existing top list, not additional libproc reads.
     const char *context82[6]={"runningboardd","dasd","SpringBoard","UserEventAgent","contextstored","backboardd"};
     struct {int pid;uint64_t ticks;} prior82[6]={{0}},current82[6]={{0}};
@@ -313,6 +360,7 @@ main(int argc, char **argv)
 				if((p1274_observe || p12751_observe) && (!found || now[i].time>then)){
 					char name[64]={0};
 					if(proc_name(now[i].pid,name,sizeof(name))>0){
+                        if(p1571_cpu_on && !strcmp(name,"PosterBoard"))poster84=now[i].pid;
 						unsigned code=p1274_process_code(name);
 						if(p12751_observe && detailed<12 && (code<=9 || code==13 || code==14 || code==23 || code==24) && code &&
                             now[i].time>then && now[i].time-then>(at-before)/20){
@@ -373,6 +421,7 @@ main(int argc, char **argv)
 					break;
 				}
 				proc_name(shares[i].pid, name, sizeof(name));
+                if(p1571_cpu_on && !strcmp(name,"PosterBoard"))poster84=shares[i].pid;
                 if(p1562_cpu_on && (strstr(name,"Poster") || !strcmp(name,"PosterBoard")))p1562_poster_percent+=percent;
                 if(p1571_cpu_on)for(unsigned c82=0;c82<6;c82++)
                     if(!strcmp(name,context82[c82])){current82[c82].pid=shares[i].pid;current82[c82].ticks=shares[i].time;break;}
@@ -468,6 +517,25 @@ main(int argc, char **argv)
                                 (unsigned long long)at,(unsigned long long)boot_s,(unsigned long long)(at-before),(unsigned long long)all,p1562_poster_percent,p1574_budget[slot74],p1575_event_budget[slot74],(unsigned)event75,mc);
                         }
                     }
+                }
+            }
+            // Same scheduled process look; cool window only. One bounded name
+            // discovery if the already observed process names have no main PID.
+            if(p1571_watch && span>0){
+                uint64_t boot84=at*timebase.numer/timebase.denom/1000000000ull;
+                bool event84=(p1577_top&1u) && !(p1577_prev_top&1u);
+                if(boot84>=320 && boot84<400 && ((event84 && event_budget84) || (!event84 && base_budget84 && boot84>=next_boot84))){
+                    int mc84=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(mc84>=1000 && mc84<64000){
+                        if(event84 && p1577_pid[0])poster84=p1577_pid[0];
+                        if(!poster84 && !poster_search84){
+                            poster_search84=true;
+                            for(int i84=0;i84<count && i84<256;i84++){char n84[64]={0};
+                                if(proc_name(now[i84].pid,n84,sizeof(n84))>0 && !strcmp(n84,"PosterBoard")){poster84=now[i84].pid;break;}}
+                        }
+                        p1584_poster_threads(poster84,event84,boot84,timebase.numer,timebase.denom);
+                    }
+                    if(!event84)next_boot84=boot84+5;
                 }
             }
             p1577_prev_top=p1577_top;

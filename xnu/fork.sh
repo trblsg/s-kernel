@@ -53,6 +53,8 @@ fork_checkout() {
 			node "$HERE/p1566-scheduler.mjs" osfmk/kern/sched_prim.c || return 1
 			node "$HERE/p1582-iobmd.mjs" iokit/Kernel/IOBufferMemoryDescriptor.cpp || return 1
 			node "$HERE/p1583-iomd.mjs" iokit/Kernel/IOMemoryDescriptor.cpp || return 1
+			node "$HERE/p1584-named-entry.mjs" iokit/Kernel/IOMemoryDescriptor.cpp || return 1
+			node "$HERE/p1584-vm-entry.mjs" osfmk/vm/vm_user.c || return 1
 		fi
 	fi
 	echo "fork: $1: $url ${branch:-?} at ${FORK_COMMIT:0:12}"

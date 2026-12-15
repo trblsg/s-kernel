@@ -234,6 +234,40 @@ static int p1575_hot_stats(__unused struct sysctl_oid *o,__unused void *a,__unus
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1575_hot_stats,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1575_hot_stats,"A","P1575 cached boot predicate and hot path split");
 extern uint64_t hakios_p1576_map_evidence(unsigned i);
+extern uint64_t hakios_p1584_ref_read(unsigned i);
+extern uint64_t hakios_p1584_vm_read(unsigned i);
+extern uint64_t HakiosMaliP1584Reclaim(unsigned i);
+static int p1584_ref(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[9];for(unsigned i=0;i<9;i++)v[i]=hakios_p1584_ref_read(i);
+    char out[480];snprintf(out,sizeof(out),"version=1 count=%llu fail=%llu entry_calls=%llu entry_bytes=%llu ref_alloc_ticks=%llu named_ticks=%llu adjust_ticks=%llu grow_ticks=%llu total_ticks=%llu scope=first32_generic_32m_reference",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7],(unsigned long long)v[8]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1584_ref,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1584_ref,"A","P1584 named memory reference stages");
+static int p1584_vm_entry(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[8];for(unsigned i=0;i<8;i++)v[i]=hakios_p1584_vm_read(i);
+    char out[480];snprintf(out,sizeof(out),"version=1 success=%llu extract_ticks=%llu object_ticks=%llu change_ticks=%llu entry_alloc_ticks=%llu total_ticks=%llu changed=%llu extract_fail=%llu scope=first32_kernel_pmap_32m_normal_return",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1584_vm_entry,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1584_vm_entry,"A","P1584 VM entry extract and cache mode timings");
+static int p1584_reclaim(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    char out[256];snprintf(out,sizeof(out),"version=1 attempts=%llu busy_deferred=%llu not_busy=%llu busy_reaped=%llu scope=private_retired_64k_256k_shared_budget",
+      (unsigned long long)HakiosMaliP1584Reclaim(0),(unsigned long long)HakiosMaliP1584Reclaim(1),(unsigned long long)HakiosMaliP1584Reclaim(2),(unsigned long long)HakiosMaliP1584Reclaim(3));
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1584_reclaim,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1584_reclaim,"A","P1584 medium BO deferred retirement");
+static int p1584_medium_unmap(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
+    if(req->newptr)return EPERM;
+    uint64_t v[10];for(unsigned i=0;i<10;i++)v[i]=__atomic_load_n(&p1584_unmap_ticks[i],__ATOMIC_RELAXED);
+    char out[384];snprintf(out,sizeof(out),"version=1 count=%llu fail=%llu on=%llu off=%llu job_wait_ticks=%llu mmu_wait_ticks=%llu pte_ticks=%llu as0_ticks=%llu total_ticks=%llu max_ticks=%llu scope=first128_medium_private_relaxed",
+      (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5],(unsigned long long)v[6],(unsigned long long)v[7],(unsigned long long)v[8],(unsigned long long)v[9]);
+    return SYSCTL_OUT(req,out,strlen(out)+1);
+}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1584_medium_unmap,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1584_medium_unmap,"A","P1584 medium private unmap timing");
 extern uint64_t hakios_p1583_iomd_read(unsigned i);
 extern uint64_t HakiosMaliP1583Reclaim(unsigned i);
 static int p1583_iomd(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
