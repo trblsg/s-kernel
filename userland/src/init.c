@@ -1306,7 +1306,7 @@ mount_writable(void)
              * don't recreate test files at every P1596 boot. Two actual
              * read-only parent/store witnesses remain above. */
             int rev96=0;size_t n96=sizeof(rev96);
-            bool paired96=sysctlbyname("kern.hakios.p1596_revision",&rev96,&n96,NULL,0)==0&&n96==sizeof(rev96)&&rev96==1596;
+            int paired96=sysctlbyname("kern.hakios.p1596_revision",&rev96,&n96,NULL,0)==0&&n96==sizeof(rev96)&&rev96==1596;
             if(!paired96&&var_kept&&sysctlbyname("kern.hakios.p1595_revision",&rev95,&n95,NULL,0)==0&&n95==sizeof(rev95)&&rev95==1595)
                 p1595_scratch();
         }
