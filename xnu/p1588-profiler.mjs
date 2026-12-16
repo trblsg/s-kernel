@@ -16,8 +16,8 @@ function patch(file,pin,edits,restore=[]){
 }
 patch(sys,'17a6e108b75b22530a5986d06c7e6e71e5911fb0731de3565df1dc698aee43dc',[
  ['#include <sys/hakios.systrace.h>','#include <sys/hakios.systrace.h>\n#include "../hakios.p1588_profiler.h"'],
- ['\tAUDIT_SYSCALL_ENTER(code, proc, uthread);','\tunsigned long long p1588_start=0,p1588_cpu=0;\n\tunsigned p1588_slot=hakios_p1588_sys_begin(proc,syscode,&p1588_start,&p1588_cpu);\n\tAUDIT_SYSCALL_ENTER(code, proc, uthread);'],
- ['\tHAKIOS_SYSTRACE(proc, syscode, uthread, error);','\thakios_p1588_sys_end(p1588_slot,syscode,error,p1588_start,p1588_cpu);\n\tHAKIOS_SYSTRACE(proc, syscode, uthread, error);'],
+ ['\tAUDIT_SYSCALL_ENTER(code, proc, uthread);','\tunsigned long long p1588_start=0,p1588_cpu=0;\n\tunsigned p1588_slot=hakios_p1588_sys_begin(proc,syscode,&p1588_start,&p1588_cpu);\n\tunsigned p1594_kind=p1594_scalar_kind(p1588_slot,syscode);\n\tif(p1594_kind&&!proc_is64bit(proc))p1594_kind=0;\n\tuint64_t p1594_command=(p1594_kind==1||p1594_kind==2)?uthread->uu_arg[1]:0;\n\tuint64_t p1594_arg=(p1594_kind==10||(p1594_kind==1&&(unsigned)p1594_command==64))?uthread->uu_arg[2]:0;\n\tAUDIT_SYSCALL_ENTER(code, proc, uthread);'],
+ ['\tHAKIOS_SYSTRACE(proc, syscode, uthread, error);','\thakios_p1588_sys_end(p1588_slot,syscode,error,p1588_start,p1588_cpu);\n\tif(p1594_kind)p1594_scalar(p1588_slot,p1594_kind,syscode,p1594_command,p1594_arg,error);\n\tHAKIOS_SYSTRACE(proc, syscode, uthread, error);'],
  ['\tarm_prepare_syscall_return(callp, regs, uthread, error);','\thakios_p1588_sys_cont(proc,code<nsysent?code:SYS_invalid,error);\n\tarm_prepare_syscall_return(callp, regs, uthread, error);']
 ]);
 const decl='extern void hakios_p1562_poster_fault(unsigned long long pc, unsigned long long far, unsigned long long lr, unsigned long long sp, unsigned long long fp, unsigned esr, long long code);';

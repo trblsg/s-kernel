@@ -1089,6 +1089,47 @@ static int p1593_dir_same(const struct stat *st,int mode,unsigned uid,unsigned g
     return (st->st_mode&S_IFMT)==S_IFDIR && mode>=0 && (mode&~0777)==0 &&
         ((unsigned)st->st_mode&07777u)==(unsigned)mode && st->st_uid==uid && st->st_gid==gid;
 }
+/* Two fixed directory metadata reads before launchd, not a periodic
+ * hot-window probe. Syscall ABI verified against the pinned 20F66 XNU.
+ * Do not set protection class or claim an absent class is supported. */
+static void p1594_early_store(unsigned item,const char *path){
+    struct stat st={0},actual={0};
+    int err=0,openerr=0,prot=-1,proterr=-1,attrerr=-1,validerr=-1;
+    unsigned attr=0,retmask=0,retclass=0,retvalid=0;
+    int exists=lstat(path,&st)==0;
+    if(!exists)err=errno;
+    else if((st.st_mode&S_IFMT)!=S_IFDIR)err=20; /* ENOTDIR */
+    else{
+        int fd=open(path,O_RDONLY|O_DIRECTORY|0x100,0); /* O_NOFOLLOW */
+        if(fd<0)openerr=errno;
+        else{
+            if(fstat(fd,&actual)!=0)openerr=errno;
+            else if(actual.st_dev!=st.st_dev||actual.st_ino!=st.st_ino)openerr=70; /* ESTALE */
+            else{
+                struct {uint16_t count,reserved;uint32_t common,vol,dir,file,fork;} request={5,0,0x40000000u,0,0,0,0};
+                struct {uint32_t len,value;} result={0};
+                struct {uint32_t len,common,vol,dir,file,fork,value;} returned={0};
+                _Static_assert(sizeof(request)==24,"Darwin attrlist ABI");
+                _Static_assert(sizeof(returned)==28,"Darwin returned attrs ABI");
+                prot=(int)mini_syscall(92,fd,63,0,0,0,0); /* F_GETPROTECTIONCLASS */
+                proterr=prot<0?errno:0;
+                if(mini_syscall(228,fd,(long)&request,(long)&result,sizeof(result),0,0)!=0)attrerr=errno;
+                else if(result.len==sizeof(result)){attrerr=0;attr=result.value;}
+                else attrerr=5; /* EIO */
+                request.common|=0x80000000u; /* ATTR_CMN_RETURNED_ATTRS */
+                if(mini_syscall(228,fd,(long)&request,(long)&returned,sizeof(returned),0,0)!=0)validerr=errno;
+                else if(returned.len>=24&&returned.len<=sizeof(returned)){
+                    validerr=0;retmask=returned.common;
+                    if((retmask&0x40000000u)&&returned.len==sizeof(returned)){retvalid=1;retclass=returned.value;}
+                }else validerr=5;
+            }
+            close(fd);
+        }
+    }
+    printf("p1594-early: item=%u exists=%u errno=%d open_errno=%d mode=%u mobile_owner=%u mobile_group=%u protect_errno=%d protect=%d attr_errno=%d attr=%u returned_errno=%d returned_mask=%u returned_valid=%u returned_class=%u scope=before_launchd_readonly_root\n",
+        item,(unsigned)exists,err,openerr,exists?(unsigned)(st.st_mode&07777):0,exists&&st.st_uid==501,exists&&st.st_gid==501,
+        proterr,prot,attrerr,attr,validerr,retmask,retvalid,retclass);
+}
 static void
 mount_writable(void)
 {
@@ -1194,6 +1235,11 @@ mount_writable(void)
 		close(fd);
 	}
     if(paired93){
+        int rev94=0;size_t n94=sizeof(rev94);
+        if(ok&&sysctlbyname("kern.hakios.p1594_revision",&rev94,&n94,NULL,0)==0&&n94==sizeof(rev94)&&rev94==1594){
+            p1594_early_store(0,"/private/var/mobile/Library/Application Support");
+            p1594_early_store(1,store93);
+        }
         struct stat post93={0};int after93=lstat(store93,&post93),posterr93=after93?errno:0;
         int same93=!pre93&&!after93&&prior93.st_dev==post93.st_dev&&prior93.st_ino==post93.st_ino;
         printf("p1593-skeleton: kept=%d skipped=%u legacy=%u pre_errno=%d post_errno=%d same=%d scope=before_launchd_fixed_store\n",var_kept,skipped93,legacy93,err93,posterr93,same93);

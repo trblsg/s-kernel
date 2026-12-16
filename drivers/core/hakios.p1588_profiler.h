@@ -35,6 +35,16 @@ static struct p1588_cohort p1588_cohorts[P1589_PHASES][P1588_TARGETS];
  * No extra syscall or copyin. No data protection behavior changes. */
 struct p1593_fs_err {uint32_t denied,unsupported,invalid,io;};
 static struct p1593_fs_err p1593_fs_errors[P1589_PHASES][P1588_CODES];
+/* Fixed aggregate bins; no pathname, fd, pointer, xattr value or user
+ * buffer is retained. Keys are public command/mask values or fixed xattr
+ * classes. A busy/colliding slot never blocks a filesystem operation. */
+#define P1594_KINDS 10u
+#define P1594_BINS 16u
+struct p1594_bin {
+    unsigned state,key[6],calls,errors,unsupported,invalid,noattr,noent,notty,denied,other;
+};
+static struct p1594_bin p1594_bins[P1589_PHASES][P1594_KINDS][P1594_BINS];
+static unsigned p1594_drops[P1589_PHASES][P1594_KINDS];
 static unsigned p1588_phase,p1588_event;
 static uint64_t p1591_poster_work;
 uint64_t hakios_p1591_poster_work(void);
@@ -84,6 +94,62 @@ static unsigned p1593_target(const char *name){
     }
 #undef P1593_MATCH
     return P1588_TARGETS;
+}
+/* VFS callers capture phase before the operation and submit the copied
+ * request and result after it. No additional identity publication. */
+unsigned hakios_p1594_phase(void);
+unsigned hakios_p1594_phase(void){
+    unsigned phase=hakios_p1588_sys_phase();
+    if(!phase||phase>P1589_PHASES)return 0;
+    struct proc *p=current_proc();
+    return p&&p1593_target(p->p_comm)==4?phase:0;
+}
+void hakios_p1594_record(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,int);
+void hakios_p1594_record(unsigned phase,unsigned kind,unsigned a,unsigned b,unsigned c,unsigned d,unsigned e,unsigned f,int error){
+    if(!phase||phase>P1589_PHASES||!kind||kind>P1594_KINDS)return;
+    unsigned key[6]={a,b,c,d,e,f},hash=2166136261u;
+    for(unsigned i=0;i<6;i++)hash=(hash^key[i])*16777619u;
+    struct p1594_bin *bins=p1594_bins[phase-1][kind-1];
+    for(unsigned probe=0;probe<P1594_BINS;probe++){
+        struct p1594_bin *r=&bins[(hash+probe)&(P1594_BINS-1)];
+        unsigned state=__atomic_load_n(&r->state,__ATOMIC_ACQUIRE);
+        if(!state){
+            if(__atomic_compare_exchange_n(&r->state,&state,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+                memcpy(r->key,key,sizeof(key));
+                __atomic_store_n(&r->state,2,__ATOMIC_RELEASE);
+                state=2;
+            }
+        }
+        if(state==1)break; /* no wait or duplicate publication on a busy key */
+        if(state!=2||memcmp(r->key,key,sizeof(key)))continue;
+        __atomic_fetch_add(&r->calls,1,__ATOMIC_RELAXED);
+        if(error){
+            __atomic_fetch_add(&r->errors,1,__ATOMIC_RELAXED);
+            unsigned *bucket=error==ENOTSUP||error==EOPNOTSUPP?&r->unsupported:
+                error==EINVAL?&r->invalid:error==ENOATTR?&r->noattr:error==ENOENT?&r->noent:
+                error==ENOTTY?&r->notty:error==EACCES||error==EPERM?&r->denied:&r->other;
+            __atomic_fetch_add(bucket,1,__ATOMIC_RELAXED);
+        }
+        return;
+    }
+    __atomic_fetch_add(&p1594_drops[phase-1][kind-1],1,__ATOMIC_RELAXED);
+}
+/* fcntl(92/406), fsctl(242/245), from the pinned syscalls.master.
+ * ARM64 syscall arguments already copied to uu_arg; no user memory access. */
+static unsigned p1594_scalar_kind(unsigned slot,unsigned code){
+    if(!slot||(slot-1)%P1588_TARGETS!=4)return 0;
+    if(code==92||code==406)return 1;
+    if(code==242||code==245)return 2;
+    if(code==216)return 10; /* open_dprotected_np: scalar class, not pathname */
+    return 0;
+}
+static void p1594_scalar(unsigned slot,unsigned kind,unsigned code,uint64_t command,uint64_t arg,int error){
+    if(!kind)return;
+    /* Only the public class values 0..6, not arbitrary scalar/pointer
+     * arguments. 7 means other/invalid class. */
+    unsigned cls=(unsigned)arg<=6?(unsigned)arg:7;
+    if(kind==10){hakios_p1594_record((slot-1)/P1588_TARGETS+1,kind,cls,216,0,0,0,0,error);return;}
+    hakios_p1594_record((slot-1)/P1588_TARGETS+1,kind,(unsigned)command,code,kind==2?(unsigned)(command>>32):0,kind==1&&(unsigned)command==64?cls+1:0,0,0,error);
 }
 static unsigned p1588_find(struct proc *proc,unsigned phase){
     if(!proc || phase<1 || phase>P1589_PHASES)return 0;
@@ -403,14 +469,41 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
         if(n)emit("p1589-path: phase=%u snapshot=%llu proc=%s class=%s calls=%llu scope=successful_path_copy_not_lookup_result\n",phase,snapshot,p1588_names[i],classes[j],(unsigned long long)n);
     }
     if(i==4){
-        static const char *const names[]={"getattrlist","setattrlist","fcntl","getattrlistbulk","getxattr","setxattr","rename","open_dprotected_np"};
-        unsigned limit=compact?3u:(unsigned)(sizeof(names)/sizeof(names[0]));
-        for(unsigned n=0;n<limit;n++)for(unsigned code=0;code<P1588_CODES&&code<nsysent;code++){
-            if(strcmp(p1588_sys_name(code),names[n]))continue;
+        for(unsigned kind=1;kind<=P1594_KINDS;kind++){
+            struct p1594_bin *bins=p1594_bins[phase-1][kind-1];
+            unsigned selected=0,printed=0,total=0,omitted=0;
+            for(unsigned n=0;n<P1594_BINS;n++)if(__atomic_load_n(&bins[n].state,__ATOMIC_ACQUIRE)==2)total+=P1588_GET(bins[n].calls);
+            for(unsigned rank=0;rank<(compact?2u:4u);rank++){
+                unsigned best=P1594_BINS,score=0;
+                for(unsigned n=0;n<P1594_BINS;n++){
+                    if((selected&(1u<<n))||__atomic_load_n(&bins[n].state,__ATOMIC_ACQUIRE)!=2)continue;
+                    unsigned v=rank%2==0?P1588_GET(bins[n].errors):P1588_GET(bins[n].calls);
+                    if(v>score){score=v;best=n;}
+                }
+                if(best==P1594_BINS)continue;
+                selected|=1u<<best;printed++;
+                struct p1594_bin *r=&bins[best];
+                emit("p1594-bin: phase=%u snapshot=%llu category=%u k0=%u k1=%u k2=%u k3=%u k4=%u k5=%u calls=%u errors=%u unsupported=%u invalid=%u noattr=%u noent=%u notty=%u denied=%u other=%u scope=bounded_request_result\n",
+                    phase,snapshot,kind,r->key[0],r->key[1],r->key[2],r->key[3],r->key[4],r->key[5],P1588_GET(r->calls),P1588_GET(r->errors),P1588_GET(r->unsupported),P1588_GET(r->invalid),P1588_GET(r->noattr),P1588_GET(r->noent),P1588_GET(r->notty),P1588_GET(r->denied),P1588_GET(r->other));
+            }
+            for(unsigned n=0;n<P1594_BINS;n++)if(!(selected&(1u<<n))&&__atomic_load_n(&bins[n].state,__ATOMIC_ACQUIRE)==2)omitted+=P1588_GET(bins[n].calls);
+            unsigned drops=P1588_GET(p1594_drops[phase-1][kind-1]);
+            if(total||drops)emit("p1594-bin-summary: phase=%u snapshot=%llu category=%u calls=%u printed=%u omitted=%u dropped=%u scope=relaxed_aggregate_coverage\n",phase,snapshot,kind,total,printed,omitted,drops);
+        }
+        static const struct {unsigned code;const char *name;} fs_calls[]={
+            {220,"getattrlist"},{221,"setattrlist"},{92,"fcntl"},{461,"getattrlistbulk"},
+            {234,"getxattr"},{236,"setxattr"},{128,"rename"},{216,"open_dprotected_np"},
+            {242,"fsctl"},{245,"ffsctl"},{406,"fcntl_nocancel"}
+        };
+        unsigned limit=compact?3u:(unsigned)(sizeof(fs_calls)/sizeof(fs_calls[0]));
+        for(unsigned n=0;n<limit;n++){
+            unsigned code=fs_calls[n].code;
+            /* Exact pinned syscall numbers with a runtime name witness,
+             * replacing the repeated 640-name scan in each dump. */
+            if(code>=P1588_CODES||code>=nsysent||strcmp(p1588_sys_name(code),fs_calls[n].name))continue;
             struct p1588_sys_row *s=&c->sys[code];struct p1593_fs_err *f=&p1593_fs_errors[phase-1][code];
             uint64_t count=P1588_GET(s->calls);
-            if(count)emit("p1593-fs: phase=%u snapshot=%llu proc=%s code=%u name=%s calls=%llu errors=%llu denied=%u unsupported=%u invalid=%u io=%u scope=actual_syscall_results_not_attr_key\n",phase,snapshot,p1588_names[i],code,names[n],(unsigned long long)count,(unsigned long long)P1588_GET(s->errors),P1588_GET(f->denied),P1588_GET(f->unsupported),P1588_GET(f->invalid),P1588_GET(f->io));
-            break;
+            if(count)emit("p1593-fs: phase=%u snapshot=%llu proc=%s code=%u name=%s calls=%llu errors=%llu denied=%u unsupported=%u invalid=%u io=%u scope=actual_syscall_results_not_attr_key\n",phase,snapshot,p1588_names[i],code,fs_calls[n].name,(unsigned long long)count,(unsigned long long)P1588_GET(s->errors),P1588_GET(f->denied),P1588_GET(f->unsupported),P1588_GET(f->invalid),P1588_GET(f->io));
         }
     }
     unsigned tops[3][5]={{0}},ntops[3]={0};

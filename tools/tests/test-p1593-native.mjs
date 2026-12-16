@@ -6,7 +6,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/\r\n/g,'\n');
 const src=read('userland/src/p1593_backend_observer.c'),init=read('userland/src/init.c'),cpu=read('userland/src/cputop.c');
 const build=read('userland/build.sh');
-assert(build.includes('src/inject_locationd.c src/p1593_backend_observer.c'));
+assert(!build.includes('src/inject_locationd.c src/p1593_backend_observer.c')); // P1594 retires the observer; keep its fixture
 assert(!build.includes('src/inject_locationd.c src/p1591_username.c')&&!build.includes('src/inject_locationd.c src/p1590_location_cache.c'));
 for(const name of ['pw_passwd','pw_gecos','pw_name','pw_uid','getegid(','geteuid(','pthread_getugid_np','CFString','vm_protect'])assert(!src.includes(name),name);
 const uuid=src.match(/cf_uuid\[16\]=\{([^}]+)\}/)[1].match(/0x[0-9a-f]+/g).map(x=>Number(x).toString(16).padStart(2,'0')).join('');
@@ -18,7 +18,7 @@ const audit=cpu.slice(cpu.indexOf('static void p1593_store('),cpu.indexOf('/* Po
 assert(audit.includes('O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC')&&audit.includes('F_GETPROTECTIONCLASS')&&audit.includes('ATTR_CMN_DATA_PROTECT_FLAGS'));
 for(const f of ['F_SETPROTECTIONCLASS','setattrlist(','chmod(','chown(','rename(','unlink(','O_CREAT','opendir(','readdir('])assert(!audit.includes(f),f);
 assert(cpu.includes('if(p1593_on&&span>0&&(double)all/span<=0.30)')&&cpu.includes('mc93>=1000&&mc93<64000'));
-const helper=init.slice(init.indexOf('static int p1593_dir_same'),init.indexOf('static void\nmount_writable(void)'));
+const helper=init.slice(init.indexOf('static int p1593_dir_same'),init.indexOf('/* Two fixed directory metadata reads'));
 let impl=src.slice(src.indexOf('static unsigned p1593_uid_class('),src.indexOf('__attribute__((used,section("__DATA,__interpose")))'));
 impl=impl.replace('p1593_getpwuid(uid_t uid)','p1593_getpwuid(uid_t uid,uintptr_t caller)').replace('    uintptr_t caller=(uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0));\n','');
 const fixture=`

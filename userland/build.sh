@@ -526,13 +526,9 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.bluetool.dylib -framework CoreFoundation -lMobileGestalt \
 			-o obj/libhakios.bluetool.dylib src/inject_bluetool.c
 		# ... and inside locationd, so that its GNSS device is gpsd's, which gnssd serves (src/inject_locationd.c)
-		if [ "$DEVICE" = starlte ]; then
-			$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
-				-o obj/libhakios.locationd.dylib src/inject_locationd.c src/p1593_backend_observer.c
-		else
-			$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
-				-o obj/libhakios.locationd.dylib src/inject_locationd.c
-		fi
+		# P1594: P1593 observer proved root/file selection; retire its interpose.
+		$DYN -dynamiclib -install_name /redwood/lib/libhakios.locationd.dylib \
+			-o obj/libhakios.locationd.dylib src/inject_locationd.c
 		if [ "$DEVICE" = starlte ]; then
 			$DYN -O2 -dynamiclib -install_name /redwood/lib/libhakios.profiler.dylib -o obj/libhakios.profiler.dylib src/inject_profiler.c
 		fi

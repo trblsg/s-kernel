@@ -27,6 +27,9 @@ const fixture=`
 #define ERESTART -1
 #endif
 #define EJUSTRETURN -2
+#ifndef ENOATTR
+#define ENOATTR 93
+#endif
 typedef bool boolean_t;
 struct proc { char p_comm[17]; unsigned pid; };
 static struct proc proc={"locationd",42};
@@ -116,6 +119,25 @@ int main(void){
  assert(hakios_p1591_poster_work()==1);unsigned poster_slot=hakios_p1588_sys_begin(&proc,1,&w,&c);assert(hakios_p1591_poster_work()==2);
  p1593_fs_error(poster_slot,1,ENOTSUP);p1593_fs_error(poster_slot,1,EACCES);p1593_fs_error(poster_slot,1,EINVAL);p1593_fs_error(poster_slot,1,EIO);
  p1593_fs_error(1,1,EACCES);assert(p1593_fs_errors[1][1].unsupported==1&&p1593_fs_errors[1][1].denied==1&&p1593_fs_errors[1][1].invalid==1&&p1593_fs_errors[1][1].io==1&&!p1593_fs_errors[0][1].denied);
+ assert(hakios_p1594_phase()==2);
+ assert(p1594_scalar_kind(poster_slot,92)==1&&p1594_scalar_kind(poster_slot,406)==1&&p1594_scalar_kind(poster_slot,242)==2&&p1594_scalar_kind(poster_slot,245)==2);
+ assert(!p1594_scalar_kind(1,92)&&!p1594_scalar_kind(poster_slot,220)&&p1594_scalar_kind(poster_slot,216)==10);
+ p1594_scalar(poster_slot,1,92,63,0,ENOTSUP);
+ p1594_scalar(poster_slot,1,92,63,0,0);
+ p1594_scalar(poster_slot,1,92,64,4,EINVAL);
+ hakios_p1594_record(2,3,0x40000000,0,0,0,0,5,EINVAL);
+ hakios_p1594_record(2,6,1,0,0,0,0,0,ENOATTR);
+ unsigned calls94=0,errors94=0,unsupported94=0,invalid94=0,noattr94=0;
+ for(unsigned k=0;k<P1594_KINDS;k++)for(unsigned z=0;z<P1594_BINS;z++){
+    struct p1594_bin *r94=&p1594_bins[1][k][z];
+    if(r94->state==2){calls94+=r94->calls;errors94+=r94->errors;unsupported94+=r94->unsupported;invalid94+=r94->invalid;noattr94+=r94->noattr;}
+ }
+ assert(calls94==5&&errors94==4&&unsupported94==1&&invalid94==2&&noattr94==1);
+ p1594_scalar(poster_slot,10,216,0,4,0);
+ p1594_scalar(poster_slot,10,216,0,999,EINVAL);
+ unsigned class94=0;for(unsigned z=0;z<P1594_BINS;z++){struct p1594_bin *r94=&p1594_bins[1][9][z];if(r94->state==2){assert(r94->key[0]==4||r94->key[0]==7);class94+=r94->calls;}}assert(class94==2);
+ for(unsigned z=0;z<P1594_BINS+1;z++)hakios_p1594_record(2,2,z,242,0,0,0,0,ENOTTY);
+ assert(p1594_drops[1][1]==1);
  unsigned edge_lines=lines;hakios_p1589_dump_edges(1,wall,wall,emit);assert(lines==edge_lines+3);
  strcpy(proc.p_comm,"locationd");
  wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);
