@@ -307,7 +307,9 @@ static bool p1559_flag(void){unsigned v=0;return (PE_parse_boot_argn("c59",&v,si
 static bool p1558_flag(void){unsigned v=0;return (PE_parse_boot_argn("c58",&v,sizeof(v)) && v==1) || p1559_flag();}
 static bool p1557_flag(void){unsigned v=0;return (PE_parse_boot_argn("c57",&v,sizeof(v)) && v==1) || p1558_flag();}
 static bool p1556_flag(void){unsigned v=0;return (PE_parse_boot_argn("c56",&v,sizeof(v)) && v==1) || p1557_flag();}
-unsigned hakios_p1548_requested(void){
+/* P1597: immutable boot profile predicates only. Concurrent first reads may
+ * evaluate the same pure predicate; both publish the identical result. */
+static unsigned p1597_eval_1548(void){
     unsigned c=0,d=0,e=0,f=0,g=0,h=0,j=0,k=0,other=0,p=0,r=0,b=0,v=0;
     bool old=PE_parse_boot_argn("c48",&c,sizeof(c)),now=PE_parse_boot_argn("c49",&d,sizeof(d));
     bool integrated=PE_parse_boot_argn("c50",&e,sizeof(e));
@@ -358,45 +360,213 @@ unsigned hakios_p1548_requested(void){
        PE_parse_boot_argn("p1277",&v,sizeof(v)) && v==1 &&
        PE_parse_boot_argn("p122",&b,sizeof(b)) && b==1;
 }
-unsigned hakios_p1549_requested(void){
+unsigned hakios_p1548_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1548()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1549(void){
     unsigned c=0,d=0,e=0,f=0,g=0,j=0,k=0;
     return hakios_p1548_requested() && ((PE_parse_boot_argn("c49",&c,sizeof(c)) && c==1) ||
         (PE_parse_boot_argn("c50",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c51",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c52",&f,sizeof(f)) && f==1) || (PE_parse_boot_argn("c53",&g,sizeof(g)) && g==1) || (PE_parse_boot_argn("c54",&j,sizeof(j)) && j==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
+unsigned hakios_p1549_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1549()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
 static unsigned p1550_enabled,p1552_enabled;
 unsigned hakios_p1552_enabled(void){return __atomic_load_n(&p1552_enabled,__ATOMIC_ACQUIRE);}
 unsigned hakios_p1550_enabled(void){return __atomic_load_n(&p1550_enabled,__ATOMIC_ACQUIRE);}
-unsigned hakios_p1550_requested(void){
+static unsigned p1597_eval_1550(void){
     unsigned c=0,d=0,e=0,f=0,j=0,k=0;return hakios_p1549_requested() && ((PE_parse_boot_argn("c50",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c51",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c52",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c53",&f,sizeof(f)) && f==1) || (PE_parse_boot_argn("c54",&j,sizeof(j)) && j==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
-unsigned hakios_p1551_requested(void){
+unsigned hakios_p1550_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1550()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1551(void){
     unsigned c=0,d=0,e=0,j=0,k=0;return hakios_p1550_requested() && ((PE_parse_boot_argn("c51",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c52",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c53",&e,sizeof(e)) && e==1) || (PE_parse_boot_argn("c54",&j,sizeof(j)) && j==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
-unsigned hakios_p1552_requested(void){
+unsigned hakios_p1551_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1551()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1552(void){
     unsigned c=0,d=0,j=0,k=0;return hakios_p1551_requested() && ((PE_parse_boot_argn("c52",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c53",&d,sizeof(d)) && d==1) || (PE_parse_boot_argn("c54",&j,sizeof(j)) && j==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
-unsigned hakios_p1553_requested(void){
+unsigned hakios_p1552_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1552()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1553(void){
     unsigned c=0,j=0,k=0;return hakios_p1552_requested() && ((PE_parse_boot_argn("c53",&c,sizeof(c)) && c==1) || (PE_parse_boot_argn("c54",&j,sizeof(j)) && j==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
-unsigned hakios_p1554_requested(void){
+unsigned hakios_p1553_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1553()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1554(void){
     unsigned c=0,k=0;return hakios_p1553_requested() && ((PE_parse_boot_argn("c54",&c,sizeof(c)) && c==1) || ((PE_parse_boot_argn("c55",&k,sizeof(k)) && k==1) || p1556_flag()));
 }
-unsigned hakios_p1555_requested(void){
+unsigned hakios_p1554_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1554()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1555(void){
     unsigned c=0;return hakios_p1554_requested() && ((PE_parse_boot_argn("c55",&c,sizeof(c)) && c==1) || p1556_flag());
 }
-unsigned hakios_p1556_requested(void){return hakios_p1555_requested() && p1556_flag();}
-unsigned hakios_p1557_requested(void){return hakios_p1556_requested() && p1557_flag();}
-unsigned hakios_p1558_requested(void){return hakios_p1557_requested() && p1558_flag();}
-unsigned hakios_p1559_requested(void){return hakios_p1558_requested() && p1559_flag();}
-unsigned hakios_p1560_requested(void){return hakios_p1559_requested() && p1560_flag();}
-unsigned hakios_p1561_requested(void){return hakios_p1560_requested() && p1561_flag();}
-unsigned hakios_p1562_requested(void){return hakios_p1561_requested() && p1562_flag();}
-unsigned hakios_p1563_requested(void){return hakios_p1562_requested() && p1563_flag();}
-unsigned hakios_p1564_requested(void){return hakios_p1563_requested() && p1564_flag();}
-unsigned hakios_p1565_requested(void){return hakios_p1564_requested() && p1565_flag();}
-unsigned hakios_p1566_requested(void){return hakios_p1565_requested() && p1566_flag();}
-unsigned hakios_p1567_requested(void){return hakios_p1566_requested() && p1567_flag();}
-unsigned hakios_p1568_requested(void){return hakios_p1567_requested() && p1568_flag();}
+unsigned hakios_p1555_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1555()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1556(void){return hakios_p1555_requested() && p1556_flag();}
+unsigned hakios_p1556_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1556()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1557(void){return hakios_p1556_requested() && p1557_flag();}
+unsigned hakios_p1557_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1557()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1558(void){return hakios_p1557_requested() && p1558_flag();}
+unsigned hakios_p1558_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1558()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1559(void){return hakios_p1558_requested() && p1559_flag();}
+unsigned hakios_p1559_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1559()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1560(void){return hakios_p1559_requested() && p1560_flag();}
+unsigned hakios_p1560_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1560()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1561(void){return hakios_p1560_requested() && p1561_flag();}
+unsigned hakios_p1561_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1561()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1562(void){return hakios_p1561_requested() && p1562_flag();}
+unsigned hakios_p1562_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1562()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1563(void){return hakios_p1562_requested() && p1563_flag();}
+unsigned hakios_p1563_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1563()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1564(void){return hakios_p1563_requested() && p1564_flag();}
+unsigned hakios_p1564_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1564()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1565(void){return hakios_p1564_requested() && p1565_flag();}
+unsigned hakios_p1565_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1565()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1566(void){return hakios_p1565_requested() && p1566_flag();}
+unsigned hakios_p1566_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1566()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1567(void){return hakios_p1566_requested() && p1567_flag();}
+unsigned hakios_p1567_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1567()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
+static unsigned p1597_eval_1568(void){return hakios_p1567_requested() && p1568_flag();}
+unsigned hakios_p1568_requested(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2u;
+    unsigned enabled=p1597_eval_1568()!=0;
+    __atomic_store_n(&cached,enabled+1u,__ATOMIC_RELEASE);
+    return enabled;
+}
 /* Called only for an unrecovered ARM64 user abort, before exception_triage.
  * Keep BSD proc.h and process APIs in this BSD translation unit: including
  * proc.h in sleh.c collides with OSFMK libsa daddr_t/dev_t and clock_t. */
@@ -816,6 +986,8 @@ static int p1595_revision(__unused struct sysctl_oid *o,__unused void *a,__unuse
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1595_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1595_revision,"I","P1595 HFS class D and wake evidence");
 static int p1596_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1596;return SYSCTL_OUT(req,&v,sizeof(v));}
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1596_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1596_revision,"I","P1596 boot and idle thermal attribution");
+static int p1597_revision(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){if(req->newptr)return EPERM;int v=1597;return SYSCTL_OUT(req,&v,sizeof(v));}
+SYSCTL_PROC(_kern_hakios,OID_AUTO,p1597_revision,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1597_revision,"I","P1597 immutable profile cache and timer attribution");
 static int p1587_cap(__unused struct sysctl_oid *o,__unused void *a,__unused int b,struct sysctl_req *req){
     if(req->newptr)return EPERM;
     unsigned en=__atomic_load_n(&p1570_window_enabled,__ATOMIC_ACQUIRE);

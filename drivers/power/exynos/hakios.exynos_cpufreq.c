@@ -3026,6 +3026,10 @@ SYSCTL_QUAD(_kern_hakios,OID_AUTO,p127148_gov_choices,CTLFLAG_RD|CTLFLAG_LOCKED|
 extern volatile uint32_t hakios_p1596_idle_active,hakios_p1596_idle_writers[3];
 extern volatile uint64_t hakios_p1596_idle_end,hakios_p1596_idle_counts[3][8][6];
 extern void hakios_p1596_ufs_snapshot(uint64_t out[8]);
+extern volatile uint64_t hakios_p1597_timer[3][8][11],hakios_p1597_cb_drop[3][8][2];
+struct p1597_cb {uint64_t func,count;};
+extern struct p1597_cb hakios_p1597_cb[3][8][2][16];
+extern int hakios_p1597_cmu_snapshot(uint32_t out[7]);
 static void p1596_tick(uint64_t now,uint64_t ms){
     static unsigned attempted,active,drain,reason;
     static uint64_t begin,end,closed,next;
@@ -3072,9 +3076,33 @@ static void p1596_tick(uint64_t now,uint64_t ms){
             say("p1596-idle-core: slot=%u cpu=%u phys_valid=%u phys=%u wfi=%llu wfi_ticks=%llu irq=%llu timer_irq=%llu timer_service=%llu setpop=%llu scope=completed_intervals\n",
                 drain,cpu,__atomic_load_n(&hakios_p124_phys_valid[cpu],__ATOMIC_ACQUIRE),__atomic_load_n(&hakios_p124_phys[cpu],__ATOMIC_RELAXED),
                 (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5]);
+            uint64_t t[11];for(unsigned j=0;j<11;j++)t[j]=__atomic_load_n(&hakios_p1597_timer[drain-1][cpu][j],__ATOMIC_RELAXED);
+            say("p1597-timer: slot=%u cpu=%u idle=%llu queue=%llu running=%llu none=%llu early=%llu overdue=%llu lt100us=%llu lt500us=%llu lt1ms=%llu lt5ms=%llu ge5ms=%llu scope=overlapping_reasons_programmed_bins\n",drain,cpu,
+                (unsigned long long)t[0],(unsigned long long)t[1],(unsigned long long)t[2],(unsigned long long)t[3],(unsigned long long)t[4],(unsigned long long)t[5],(unsigned long long)t[6],(unsigned long long)t[7],(unsigned long long)t[8],(unsigned long long)t[9],(unsigned long long)t[10]);
+            for(unsigned kind=0;kind<2;kind++){
+                unsigned seen=0;uint64_t total=0,printed=0;
+                for(unsigned j=0;j<16;j++)total+=__atomic_load_n(&hakios_p1597_cb[drain-1][cpu][kind][j].count,__ATOMIC_RELAXED);
+                for(unsigned rank=0;rank<3;rank++){
+                    unsigned best=16;uint64_t n=0;
+                    for(unsigned j=0;j<16;j++){
+                        uint64_t c=__atomic_load_n(&hakios_p1597_cb[drain-1][cpu][kind][j].count,__ATOMIC_RELAXED);
+                        if(!(seen&(1u<<j))&&c>n){best=j;n=c;}
+                    }
+                    if(best==16)break;
+                    seen|=1u<<best;printed+=n;
+                    say("p1597-callback: slot=%u cpu=%u layer=%u func=%llx count=%llu scope=callback_not_irq\n",drain,cpu,kind,(unsigned long long)__atomic_load_n(&hakios_p1597_cb[drain-1][cpu][kind][best].func,__ATOMIC_RELAXED),(unsigned long long)n);
+                }
+                if(total||__atomic_load_n(&hakios_p1597_cb_drop[drain-1][cpu][kind],__ATOMIC_RELAXED))say("p1597-callback-summary: slot=%u cpu=%u layer=%u count=%llu printed=%llu dropped=%llu scope=bounded_distinct_keys\n",drain,cpu,kind,(unsigned long long)total,(unsigned long long)printed,(unsigned long long)__atomic_load_n(&hakios_p1597_cb_drop[drain-1][cpu][kind],__ATOMIC_RELAXED));
+            }
         }
         if(!reason&&now>=closed&&now-closed<=p1274_ticks_ms(200)&&now>=begin)
             hakios_p1588_dump_pc(drain==3?2:7,now,now-begin,say);
+        /* Snapshot after writers drained, only if the quiet window completed
+         * and no new reason has appeared. CMU values are calculated leaves. */
+        if(!reason&&!why){
+            uint32_t rates[7]={0};int err=hakios_p1597_cmu_snapshot(rates);
+            say("p1597-cmu: slot=%u at=%llu error=%d valid=%u busc=%u bus1=%u disp=%u mif_pll=%u ddrphy2x=%u fsys0=%u scope=stable_cmu_not_domain_opp\n",drain,(unsigned long long)mach_absolute_time(),err,rates[6],rates[0],rates[1],rates[2],rates[3],rates[4],rates[5]);
+        }
         drain=0;return;
     }
     if(active||why)return;

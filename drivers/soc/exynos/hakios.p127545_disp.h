@@ -20,10 +20,15 @@ static uint64_t p545_disp_start,p545_disp_end,p545_disp_until;
 static bool p545_disp_active,p545_disp_touched;
 
 static bool p545_disp_optin(void){
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2;
     uint32_t v=0,a=0,b=0;
-    return PE_parse_boot_argn("p127545_disp",&v,sizeof(v)) && v==1 &&
+    bool enabled=PE_parse_boot_argn("p127545_disp",&v,sizeof(v)) && v==1 &&
         PE_parse_boot_argn("p12753",&a,sizeof(a)) && a==1 &&
         PE_parse_boot_argn("p12754",&b,sizeof(b)) && b==1;
+    __atomic_store_n(&cached,enabled?2u:1u,__ATOMIC_RELEASE);
+    return enabled;
 }
 static bool p545_disp_domain_on(void){
     return p545_disp_pmu && (rd(p545_disp_pmu,EXYNOS_CAM_PMU_DPU_STATUS)&15u)==15u;

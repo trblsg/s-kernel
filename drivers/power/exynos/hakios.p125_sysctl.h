@@ -650,8 +650,13 @@ p1273_gate_refresh_locked(uint64_t now)
 static bool
 p1273_gate_enabled(void)
 {
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2;
     int enabled=0;
-    return PE_parse_boot_argn("p1273",&enabled,sizeof(enabled)) && enabled==1;
+    bool ok=PE_parse_boot_argn("p1273",&enabled,sizeof(enabled)) && enabled==1;
+    __atomic_store_n(&cached,ok?2u:1u,__ATOMIC_RELEASE);
+    return ok;
 }
 static bool
 p1273_gate_idle(void)

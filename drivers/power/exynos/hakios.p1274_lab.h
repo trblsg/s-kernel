@@ -86,9 +86,14 @@ static uint64_t p1274_ticks_ms(uint64_t ms) {
     uint64_t t=0;nanoseconds_to_absolutetime(ms*NSEC_PER_MSEC,&t);return t;
 }
 static bool p1274_boot_enabled(void) {
+    static unsigned cached;
+    unsigned hit=__atomic_load_n(&cached,__ATOMIC_ACQUIRE);
+    if(hit)return hit==2;
     int v=0,p=0;
-    return PE_parse_boot_argn("p1274",&v,sizeof(v)) && v==1 &&
+    bool ok=PE_parse_boot_argn("p1274",&v,sizeof(v)) && v==1 &&
            PE_parse_boot_argn("p1273",&p,sizeof(p)) && p==1;
+    __atomic_store_n(&cached,ok?2u:1u,__ATOMIC_RELEASE);
+    return ok;
 }
 static bool p1274_conflict(void) {
     unsigned cap=__atomic_load_n(&p1273_cap_state,__ATOMIC_ACQUIRE);

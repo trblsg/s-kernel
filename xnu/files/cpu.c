@@ -133,13 +133,40 @@ static void p1596_idle_done(unsigned slot){__atomic_fetch_sub(&hakios_p1596_idle
  * 0 calls, 1 idle, 2 queue, 3 running, 4 none, 5 before rtcPop,
  * 6 setPop, 7 requested overdue, 8..12 programmed duration bins. */
 volatile uint64_t hakios_p1241_timer[8][13];
+volatile uint64_t hakios_p1597_timer[3][8][11]; /* idle,queue,running,none,early,overdue,5 delay bins */
+struct p1597_cb { uint64_t func,count; };
+struct p1597_cb hakios_p1597_cb[3][8][2][16];
+volatile uint64_t hakios_p1597_cb_drop[3][8][2];
+void hakios_p1597_timer_callback(uintptr_t fn,unsigned kind);
+void hakios_p1597_timer_callback(uintptr_t fn,unsigned kind){
+    if(!fn || kind>=2 || !__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_RELAXED))return;
+    unsigned cpu=hakios_p125_cpu(),slot=p1596_idle_claim(cpu,0);
+    if(!slot)return;
+    uint64_t code=hakios_p125_code(fn);
+    if(code){
+        for(unsigned i=0;i<16;i++){
+            struct p1597_cb *b=&hakios_p1597_cb[slot-1][cpu][kind][i];
+            uint64_t key=__atomic_load_n(&b->func,__ATOMIC_ACQUIRE);
+            if(!key){uint64_t zero=0;if(__atomic_compare_exchange_n(&b->func,&zero,code,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))key=code;else key=zero;}
+            if(key==code){__atomic_fetch_add(&b->count,1,__ATOMIC_RELAXED);p1596_idle_done(slot);return;}
+        }
+        __atomic_fetch_add(&hakios_p1597_cb_drop[slot-1][cpu][kind],1,__ATOMIC_RELAXED);
+    }
+    p1596_idle_done(slot);
+}
 void hakios_p1241_timer_observe(unsigned cpu,unsigned reasons);
 void hakios_p1241_pop_observe(unsigned cpu,uint64_t deadline,uint64_t now,unsigned ticks);
 void
 hakios_p1241_timer_observe(unsigned cpu,unsigned reasons)
 {
     unsigned slot=p1596_idle_claim(cpu,0);
-    if(slot){__atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][4],1,__ATOMIC_RELAXED);p1596_idle_done(slot);}
+    if(slot){
+        __atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][4],1,__ATOMIC_RELAXED);
+        for(unsigned i=0;i<3;i++)if(reasons&(1u<<i))__atomic_fetch_add(&hakios_p1597_timer[slot-1][cpu][i],1,__ATOMIC_RELAXED);
+        if(!(reasons&7u))__atomic_fetch_add(&hakios_p1597_timer[slot-1][cpu][3],1,__ATOMIC_RELAXED);
+        if(reasons&8u)__atomic_fetch_add(&hakios_p1597_timer[slot-1][cpu][4],1,__ATOMIC_RELAXED);
+        p1596_idle_done(slot);
+    }
     if(!__atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED) || cpu>=8)return;
     __atomic_fetch_add(&hakios_p1241_timer[cpu][0],1,__ATOMIC_RELAXED);
     for(unsigned i=0;i<3;i++)
@@ -151,7 +178,14 @@ void
 hakios_p1241_pop_observe(unsigned cpu,uint64_t deadline,uint64_t now,unsigned ticks)
 {
     unsigned slot=p1596_idle_claim(cpu,now);
-    if(slot){__atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][5],1,__ATOMIC_RELAXED);p1596_idle_done(slot);}
+    if(slot){
+        __atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][5],1,__ATOMIC_RELAXED);
+        if(deadline<=now)__atomic_fetch_add(&hakios_p1597_timer[slot-1][cpu][5],1,__ATOMIC_RELAXED);
+        /* S9 26MHz counter, programmed delay, not wall latency. */
+        unsigned b=ticks<2600u?0:ticks<13000u?1:ticks<26000u?2:ticks<130000u?3:4;
+        __atomic_fetch_add(&hakios_p1597_timer[slot-1][cpu][6+b],1,__ATOMIC_RELAXED);
+        p1596_idle_done(slot);
+    }
     if(!__atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED) || cpu>=8)return;
     __atomic_fetch_add(&hakios_p1241_timer[cpu][6],1,__ATOMIC_RELAXED);
     if(deadline<=now)__atomic_fetch_add(&hakios_p1241_timer[cpu][7],1,__ATOMIC_RELAXED);
@@ -599,13 +633,14 @@ cpu_idle(void)
 	const bool p127_probe = (hakios_p127_mode() || __atomic_load_n(&hakios_p12753_observe,__ATOMIC_ACQUIRE)) && hakios_p125_active();
 	const uint64_t p127_start = p127_probe?__atomic_load_n(&hakios_p125_start,__ATOMIC_ACQUIRE):0;
 	const unsigned p12_id = (unsigned)cpu_data_ptr->cpu_number; /* cpu_id is an opaque PE object, not an index */
+    /* Immutable logical/physical mapping, independent of legacy probe. */
+    if(p12_id<8 && !__atomic_load_n(&hakios_p124_phys_valid[p12_id],__ATOMIC_RELAXED)){
+        __atomic_store_n(&hakios_p124_phys[p12_id],cpu_data_ptr->cpu_phys_id,__ATOMIC_RELAXED);
+        __atomic_store_n(&hakios_p124_phys_valid[p12_id],1,__ATOMIC_RELEASE);
+    }
 	if (p12_probe) {
 		if (p12_id < 8) {
 			__atomic_fetch_add(&hakios_p12_idle_enter[p12_id], 1, __ATOMIC_RELAXED);
-            if(!__atomic_load_n(&hakios_p124_phys_valid[p12_id],__ATOMIC_RELAXED)){
-                __atomic_store_n(&hakios_p124_phys[p12_id],cpu_data_ptr->cpu_phys_id,__ATOMIC_RELAXED);
-                __atomic_store_n(&hakios_p124_phys_valid[p12_id],1,__ATOMIC_RELEASE);
-            }
 		} else {
 			__atomic_fetch_add(&hakios_p12_idle_unmapped, 1, __ATOMIC_RELAXED);
 			__atomic_store_n(&hakios_p12_idle_last_unknown, p12_id, __ATOMIC_RELAXED);

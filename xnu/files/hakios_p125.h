@@ -147,6 +147,7 @@ extern "C" {
 unsigned hakios_p125_active(void);
 unsigned hakios_p125_cpu(void);
 uint64_t hakios_p125_code(uintptr_t);
+void hakios_p1597_timer_callback(uintptr_t,unsigned);
 void hakios_p125_inc(unsigned cpu,unsigned idx,uint64_t n);
 void hakios_p125_interval(unsigned cpu,uint64_t ticks);
 unsigned hakios_p125_short(uint64_t ticks);

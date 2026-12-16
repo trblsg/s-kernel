@@ -858,6 +858,36 @@ bus_mif_pll_mhz(void)
 #include "hakios.p127545_disp.h"
 #include "hakios.p127545_ect.h"
 
+/* P1597: once per admitted idle window, read the same always-accessible
+ * TOP/MIF CMU registers as p127545_cmu. No firmware request or write.
+ * Try-lock: do not block an ACPM owner. Zero rates remain invalid. */
+int hakios_p1597_cmu_snapshot(uint32_t out[7]);
+int hakios_p1597_cmu_snapshot(uint32_t out[7]){
+    static vm_offset_t top,mif;
+    uint32_t r[P545_NREG],again[P545_NREG];
+    if(!p545_disp_optin())return ENODEV;
+    if(!lck_mtx_try_lock(&acpm_lock))return EBUSY;
+    int error=ENXIO;
+    if(acpm_ready){
+        if(!top)top=ml_io_map(EXYNOS_CMU_TOP_PA,0x4000);
+        if(!mif)mif=ml_io_map(CMU_MIF_PA,0x2000);
+        if(top&&mif){
+            for(unsigned i=0;i<P545_NREG;i++)r[i]=rd(i>=P545_MIF_PLL?mif:top,p545_offsets[i]);
+            __builtin_arm_dsb(15);
+            for(unsigned i=0;i<P545_NREG;i++)again[i]=rd(i>=P545_MIF_PLL?mif:top,p545_offsets[i]);
+            error=EAGAIN;
+            if(!memcmp(r,again,sizeof(r))){
+                struct p545_cmu_rates rates=p545_decode(r);
+                out[0]=rates.busc;out[1]=rates.bus1;out[2]=rates.disp;out[3]=rates.mif_pll;out[4]=rates.ddrphy2x;out[5]=rates.fsys0;
+                for(unsigned i=0;i<6;i++)if(out[i])out[6]|=1u<<i;
+                error=0;
+            }
+        }
+    }
+    lck_mtx_unlock(&acpm_lock);
+    return error;
+}
+
 /* P127545: read only; no ACPM GET/SET, no PD-local accesses. Serializes
  * mappings and AP requests; the second snapshot detects asynchronous APM
  * changes but does not freeze the APM. A virtual INT OPP is NOT one leaf. */

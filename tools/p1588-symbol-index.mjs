@@ -311,6 +311,11 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
        const readText=(a,n)=>f.read(mh.text.fo+a-mh.text.vm,n);
        main.p1590Callsites=[0x1fadf8,0x1c210c,0x1c02f4,0x1c028c,0x1bf45c,0x1bf650].map(o=>callsiteWitness(readText,mh.text.vm,o,mh.text.len));
       }
+      if(e.name==='backboardd'&&mh.uuid==='e81fd7fd034f3195a4f53c692536e5aa'){
+       const readText=(a,n)=>f.read(mh.text.fo+a-mh.text.vm,n);
+       main.p1597Callsites=[0x606a4,0x60858].map(o=>callsiteWitness(readText,mh.text.vm,o,mh.text.len));
+       main.p1597Functions=[0x605f8,0x6077c].map(o=>functionWitness(readText,mh.text.vm,mh.text.len,main.starts||[],o));
+      }
       mains.push(main);
      }
      else modules.push({...row,...(e.name.startsWith('libhakios')||selected.test(e.name)?detail(mh,(o,n)=>f.read(o,n)):{})});

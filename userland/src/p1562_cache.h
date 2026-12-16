@@ -7,6 +7,11 @@ static inline unsigned p1562_idle_seconds(bool enabled){return enabled?30u:10u;}
 static inline bool p1562_no_fix_skip(bool enabled,bool forced,bool idle,bool fix,bool error,bool same,double now,double last){
     return enabled && !forced && !idle && !fix && !error && same && last>0 && now>=last && now-last<4.0;
 }
+/* Known startup wait only, not arbitrary error or a position fix.
+ * Existing 5s freshness remains, forced and changed state publish immediately. */
+static inline bool p1597_wait_skip(bool enabled,bool forced,bool idle,bool fix,bool waiting,bool same,double now,double last){
+    return enabled && !forced && !idle && !fix && waiting && same && last>0 && now>=last && now-last<4.0;
+}
 static inline unsigned p1562_fresh_seconds(bool idle,bool nofix,bool noerror,unsigned idle_hb,unsigned active_hb){
     if(!noerror || !nofix)return 5;
     if(idle && idle_hb==30)return 40;

@@ -1516,7 +1516,7 @@ static unsigned long p1535_status_writes,p1535_status_skips;
 static bool p1535_idle_status(void){return !running && !have_last && [state isEqualToString:@"off"] && !last_error;}
 static bool p1558_status_on;
 static NSDictionary *p1558_last_semantic;
-static unsigned long p1558_status_same,p1558_status_saved,p1558_status_failed;
+static unsigned long p1558_status_same,p1558_status_saved,p1558_status_failed,p1597_wait_saved;
 static void
 p1558_status_profile(void)
 {
@@ -1602,7 +1602,10 @@ write_status_impl(bool forced)
             }
             bool legacy_skip=(p1562_gnss_on && !p1563_gnss_on)?p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,now,p1535_status_at):p1558_status_skip(true,forced,idle,type>=2,same,now,p1535_status_at);
             bool extra_skip=p1567_gnss_on && !legacy_skip && p1562_no_fix_skip(running,forced,idle,type>=2,last_error!=nil,same,now,p1535_status_at);
-            if(legacy_skip || extra_skip){
+            bool waiting=[state isEqualToString:@"starting"] && [last_error isEqualToString:@"waiting for the hub to settle (3 minutes after boot)"];
+            bool wait_skip=!legacy_skip && !extra_skip && p1597_wait_skip(p1567_gnss_on,forced,idle,type>=2,waiting,same,now,p1535_status_at);
+            if(legacy_skip || extra_skip || wait_skip){
+                if(wait_skip)p1597_wait_saved++;
                 if(extra_skip)p1567_extra_saved++;
                 p1558_status_saved++;return;
             }
@@ -1677,7 +1680,7 @@ status_start(void)
             if(ticks%30==0)say("p1571-gnss: waiting_ticks=%u other_error_ticks=%u scope=classification_only_no_policy_change\n",waiting71,fault71);
             if(ticks%30==0)say("p1569-gnss: error_edges=%u clears=%u starts=%u stops=%u error_ticks=%u running=%u error=%u scope=timer_sampled_transitions_not_session_control\n",errEdges69,clears69,starts69,stops69,errorTicks69,(unsigned)running,(unsigned)error);
         }
-        if(p1567_gnss_on && ticks%30==0)say("p1567-cache: extra_saved=%lu scope=legacy3s_or_healthy_active4s_idle30s\n",p1567_extra_saved);
+        if(p1567_gnss_on && ticks%30==0){say("p1567-cache: extra_saved=%lu scope=legacy3s_or_healthy_active4s_idle30s\n",p1567_extra_saved);say("p1597-gnss-wait: saved=%lu scope=unchanged_starting_wait4s_no_fix\n",p1597_wait_saved);}
         if(p1558_status_on && ticks%30==0)say("p1558-gnss-status: same=%lu saved=%lu failed=%lu writes=%lu scope=cache_only_no_fix_coalescing\n",p1558_status_same,p1558_status_saved,p1558_status_failed,p1535_status_writes);
 	});
 	dispatch_resume(tick);
