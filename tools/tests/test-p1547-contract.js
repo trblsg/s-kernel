@@ -30,7 +30,15 @@ assert(cpu.includes('boot_s>=320 && boot_s<350') && cpu.includes('p1563-poster-w
 assert(t.includes('if(present64){if(present63 || efficient64!=1)return 0;'));
 const lazy=r('userland/src/metalvk/HakiosMetalVK.mm');
 assert(lazy.includes('p1564_forward_room(gForwardedCount,p1564ForwardCapacity)') && lazy.includes('p1564Protocols[n]==protocol'));
-assert(lazy.includes('p1564_routine_log(text) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n'));
+// Preserve the legacy one-sink gate while admitting the exact paired P1592
+// routine prefixes. Only a complete console write may skip legacy fallback.
+const sink=lazy.slice(lazy.indexOf('static void\nsayLine(const char *text)'),lazy.indexOf('static void\nsay(const char *format'));
+const oneSink='if(p1564RegistrationOn() && (p1564_routine_log(text)||(p1592RegistrationOn()&&p1592_routine_log(text))) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n)';
+assert(sink.includes(oneSink),'paired routine-only complete console write gate');
+assert(/\{\s*pthread_mutex_unlock\(&lock\);return;\s*\}/.test(sink.slice(sink.indexOf(oneSink)+oneSink.length)),'one-sink success unlock and return');
+assert(sink.indexOf(oneSink)<sink.indexOf('if (fileFd == -2)')&&sink.includes('NSLog(@"%s", line);'),'legacy fallback retained');
+const init=r('userland/src/metalvk/p1564_init.h');
+assert(init.includes('static inline bool p1592_routine_log(const char *s)')&&lazy.includes('rev==1592 && p1565LazyOn()'),'new whitelist revision gated');
 assert(m.includes('p1564_lock_wait(began,nowUs())')&&m.includes('stage==7 && !p1564Coordinated')&&m.includes('P1564OpenRelease release'));
 assert(t.includes('if(present65){if(present64 || efficient65!=1)return 0;')&&t.includes('return p1565_dual_window(p1563_big_window'));
 assert(m.includes('p1565_open_phase(p1565OpenEnabled()')&&m.includes('p1565_wait(phase,began,nowUs())')&&m.includes('O_RDONLY|O_NOFOLLOW|O_CLOEXEC')&&m.includes('p1565-open-coord:'));
