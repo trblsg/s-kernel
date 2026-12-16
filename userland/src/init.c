@@ -1083,8 +1083,11 @@ forget_launchservices_on_new_image(void)
  * New directories follow the original path with no additional stat.
  * Special mode bits, symlinks, stat errors and mismatches fall back. */
 static int p1593_dir_same(const struct stat *st,int mode,unsigned uid,unsigned gid){
-    return (st->st_mode&S_IFMT)==S_IFDIR && (mode&~0777)==0 &&
-        (st->st_mode&07777)==mode && st->st_uid==uid && st->st_gid==gid;
+    /* Normalize mode bits explicitly: Darwin st_mode is uint16_t,
+     * while the portable GCC fixture uses unsigned int. Reject negative
+     * and nonordinary modes before comparing the unsigned values. */
+    return (st->st_mode&S_IFMT)==S_IFDIR && mode>=0 && (mode&~0777)==0 &&
+        ((unsigned)st->st_mode&07777u)==(unsigned)mode && st->st_uid==uid && st->st_gid==gid;
 }
 static void
 mount_writable(void)

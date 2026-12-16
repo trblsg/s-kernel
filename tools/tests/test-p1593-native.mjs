@@ -32,7 +32,7 @@ typedef unsigned uid_t;
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
 #define S_IFLNK 0120000
-struct stat {unsigned st_mode,st_uid,st_gid;};
+#ifdef P1593_DARWIN_MODE\nstruct stat {uint16_t st_mode;unsigned st_uid,st_gid;};\n#else\nstruct stat {unsigned st_mode,st_uid,st_gid;};\n#endif
 `+helper+`
 static uintptr_t admitted_pc=100;
 static unsigned enabled,claimed,done,uid_bins[4],nulls,esrch,othererr,closed;
@@ -48,7 +48,7 @@ static void report(const char *reason){assert(reason&&*reason);logs++;errno=EIO;
 `+impl+`
 int main(void){
  struct stat st={S_IFDIR|0700,501,501};
- assert(p1593_dir_same(&st,0700,501,501));
+ assert(p1593_dir_same(&st,0700,501,501));\n assert(!p1593_dir_same(&st,-1,501,501)&&!p1593_dir_same(&st,0100700,501,501));
  assert(!p1593_dir_same(&st,0755,501,501)&&!p1593_dir_same(&st,0700,0,501)&&!p1593_dir_same(&st,0700,501,0));
  st.st_mode=S_IFLNK|0700;assert(!p1593_dir_same(&st,0700,501,501));
  st.st_mode=S_IFDIR|01700;assert(!p1593_dir_same(&st,01700,501,501));
