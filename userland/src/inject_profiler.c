@@ -15,7 +15,7 @@
 #include <unistd.h>
 static bool enabled(void){
     int rev=0;size_t n=sizeof(rev);
-    if(sysctlbyname("kern.hakios.p1592_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1592)return false;
+    if(sysctlbyname("kern.hakios.p1593_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1593)return false;
     char args[4096]={0};n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)||n>=sizeof(args))return false;
     args[n]=0;const char *p=args;

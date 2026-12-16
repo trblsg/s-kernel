@@ -11,7 +11,7 @@
 #define P1588_CODES 640u
 #define P1589_EVENTS 4u
 #define P1589_PHASES (2u+P1589_EVENTS)
-#define P1589_PATH_CLASSES 46u
+#define P1589_PATH_CLASSES 52u
 extern uint64_t hakios_p1589_task_identity(void);
 #define P1588_IPC 128u
 #define P1588_STACKS 32u
@@ -31,6 +31,10 @@ struct p1588_cohort {
     struct p1588_stack_row stack[P1588_STACKS];
 };
 static struct p1588_cohort p1588_cohorts[P1589_PHASES][P1588_TARGETS];
+/* Error subtype evidence for PosterBoard only, 6*640*4*4 bytes.
+ * No extra syscall or copyin. No data protection behavior changes. */
+struct p1593_fs_err {uint32_t denied,unsupported,invalid,io;};
+static struct p1593_fs_err p1593_fs_errors[P1589_PHASES][P1588_CODES];
 static unsigned p1588_phase,p1588_event;
 static uint64_t p1591_poster_work;
 uint64_t hakios_p1591_poster_work(void);
@@ -57,13 +61,34 @@ static int p1588_task_identity(__unused struct sysctl_oid *o,__unused void *a,__
     return SYSCTL_OUT(req,&id,sizeof(id));
 }
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p1588_task_identity,CTLTYPE_QUAD|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p1588_task_identity,"Q","P1588 current task identity only");
+/* Exact old MAXCOMLEN matching, but do not scan all 16 names for every
+ * syscall (including the many untracked processes). No PID/task cache. */
+static unsigned p1593_target(const char *name){
+    if(!name)return P1588_TARGETS;
+#define P1593_MATCH(i) if(!strncmp(name,p1588_names[i],MAXCOMLEN))return i
+    switch(name[0]){
+        case 'l': P1593_MATCH(0);P1593_MATCH(15);break;
+        case 'S': P1593_MATCH(1);break;
+        case 'b': P1593_MATCH(2);break;
+        case 'r': P1593_MATCH(3);break;
+        case 'P': P1593_MATCH(4);P1593_MATCH(6);break;
+        case 'C': P1593_MATCH(5);break;
+        case 'E': P1593_MATCH(7);P1593_MATCH(11);break;
+        case 'G': P1593_MATCH(8);break;
+        case 'W': P1593_MATCH(9);break;
+        case 'U': P1593_MATCH(10);break;
+        case 'c': P1593_MATCH(12);break;
+        case 'a': P1593_MATCH(13);break;
+        case 'm': P1593_MATCH(14);break;
+        default:break;
+    }
+#undef P1593_MATCH
+    return P1588_TARGETS;
+}
 static unsigned p1588_find(struct proc *proc,unsigned phase){
     if(!proc || phase<1 || phase>P1589_PHASES)return 0;
-    for(unsigned i=0;i<P1588_TARGETS;i++){
-        /* Event storage is for the Poster/RBS/foreground cohorts. */
-        if(phase>=3 && i>11)continue;
-        /* p_comm is MAXCOMLEN+1, long names are known truncated cohorts. */
-        if(strncmp(proc->p_comm,p1588_names[i],MAXCOMLEN))continue;
+    unsigned i=p1593_target(proc->p_comm);
+    if(i<P1588_TARGETS && (phase<3 || i<=11)){
         struct p1588_cohort *c=&p1588_cohorts[phase-1][i];
         /* Once first identity is published, never issue another CAS on
          * the shared cohort for every syscall. Preserve mixed detection,
@@ -99,6 +124,24 @@ static unsigned p1589_path_class(const char *p,size_t n){
     if(!strcmp(p,"/etc/nsswitch.conf")||!strcmp(p,"/etc/resolv.conf"))return 17;
     if(!strncmp(p,"/var/mobile/Library/Application Support/",sizeof("/var/mobile/Library/Application Support/")-1)){
         const char *sub=p+sizeof("/var/mobile/Library/Application Support/")-1;
+        /* Exact public store name from this repository's iOS27 work.
+         * Hypothesis for 20F66: distinguish root, suffixes and other store
+         * paths without retaining any child name or object identifier. */
+        static const char prb[]="PRBPosterExtensionDataStore";
+        if(!strncmp(sub,prb,sizeof(prb)-1)){
+            const char *tail=sub+sizeof(prb)-1;
+            if(!*tail || (tail[0]=='/'&&!tail[1]))return 46;
+            if(tail[0]=='/'){
+                const char *dot=strrchr(tail,'.');
+                if(dot){
+                    if(!strcmp(dot,".plist"))return 48;
+                    if(!strcmp(dot,".sqlite")||!strcmp(dot,".sqlite3")||!strcmp(dot,".db")||!strcmp(dot,".sqlite-wal")||!strcmp(dot,".sqlite-shm"))return 49;
+                    if(!strcmp(dot,".jpg")||!strcmp(dot,".jpeg")||!strcmp(dot,".png")||!strcmp(dot,".heic")||!strcmp(dot,".heif"))return 50;
+                    if(!strcmp(dot,".json")||!strcmp(dot,".archive"))return 51;
+                }
+                return 47;
+            }
+        }
         /* Fixed directory names only; unknown children classified by file
          * suffix, never retain path components or hashes. */
         static const struct {const char *name;unsigned cls;} known[]={
@@ -220,6 +263,16 @@ static void p1588_error(struct p1588_sys_row *r,int error){
         if(error==ESRCH)__atomic_fetch_add(&r->esrch,1,__ATOMIC_RELAXED);
     }
 }
+static void p1593_fs_error(unsigned slot,unsigned code,int error){
+    if(!slot||code>=P1588_CODES||(slot-1)%P1588_TARGETS!=4||!error)return;
+    unsigned phase=(slot-1)/P1588_TARGETS;
+    if(phase>=P1589_PHASES)return;
+    struct p1593_fs_err *r=&p1593_fs_errors[phase][code];
+    if(error==EACCES||error==EPERM)__atomic_fetch_add(&r->denied,1,__ATOMIC_RELAXED);
+    else if(error==ENOTSUP||error==EOPNOTSUPP)__atomic_fetch_add(&r->unsupported,1,__ATOMIC_RELAXED);
+    else if(error==EINVAL)__atomic_fetch_add(&r->invalid,1,__ATOMIC_RELAXED);
+    else if(error==EIO)__atomic_fetch_add(&r->io,1,__ATOMIC_RELAXED);
+}
 void hakios_p1588_sys_end(unsigned,unsigned,int,unsigned long long,unsigned long long);
 void hakios_p1588_sys_end(unsigned slot,unsigned code,int error,unsigned long long stamp,unsigned long long cpu){
     struct p1588_cohort *c=p1588_cohort(slot);
@@ -231,13 +284,14 @@ void hakios_p1588_sys_end(unsigned slot,unsigned code,int error,unsigned long lo
         if(endcpu>=cpu && endcpu-cpu<=wall)__atomic_fetch_add(&r->cpu,endcpu-cpu,__ATOMIC_RELAXED);
         else __atomic_fetch_add(&r->cpu_invalid,1,__ATOMIC_RELAXED);
     }
-    __atomic_fetch_add(&r->returned,1,__ATOMIC_RELAXED);p1588_error(r,error);
+    __atomic_fetch_add(&r->returned,1,__ATOMIC_RELAXED);p1588_error(r,error);if(error)p1593_fs_error(slot,code,error);
 }
 void hakios_p1588_sys_cont(struct proc *,unsigned,int);
 void hakios_p1588_sys_cont(struct proc *proc,unsigned code,int error){
-    struct p1588_cohort *c=p1588_cohort(p1588_find(proc,hakios_p1588_sys_phase()));
+    unsigned slot=p1588_find(proc,hakios_p1588_sys_phase());
+    struct p1588_cohort *c=p1588_cohort(slot);
     if(!c || code>=P1588_CODES)return;
-    __atomic_fetch_add(&c->sys[code].continuation,1,__ATOMIC_RELAXED);p1588_error(&c->sys[code],error);
+    __atomic_fetch_add(&c->sys[code].continuation,1,__ATOMIC_RELAXED);p1588_error(&c->sys[code],error);if(error)p1593_fs_error(slot,code,error);
 }
 static void p1588_ipc_count(struct p1588_ipc_row *rows,uint64_t *drop,uint64_t key,unsigned result){
     if(!key){__atomic_fetch_add(drop,1,__ATOMIC_RELAXED);return;}
@@ -343,10 +397,21 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
     for(unsigned j=0;j<P1588_IPC;j++){ipc+=P1588_GET(c->ipc[j].count);recv+=P1588_GET(c->recv[j].count);}
     if(!calls&&!ipc&&!cont&&!recv)return;
     emit("p1588-sys-total: phase=%u snapshot=%llu proc=%s pid_first=%u identity_first=%llu mixed=%u calls=%llu returned=%llu cont=%llu errors=%llu sys_drop=%llu send=%llu send_drop=%llu recv=%llu recv_drop=%llu\n",phase,snapshot,p1588_names[i],P1588_GET(c->pid),(unsigned long long)P1588_GET(c->identity_first),P1588_GET(c->mixed),(unsigned long long)calls,(unsigned long long)returned,(unsigned long long)cont,(unsigned long long)errors,(unsigned long long)P1588_GET(c->sys_drop),(unsigned long long)ipc,(unsigned long long)P1588_GET(c->ipc_drop),(unsigned long long)recv,(unsigned long long)P1588_GET(c->recv_drop));
-    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other","master_passwd","pwd_db","hosts","network_db","name_config","posterboard_library","wallpaper_library","data_containers","shared_containers","springboard_library","frontboard_library","root_library","mobile_library_other","application_support","posterboard_domain","photos_library","bulletinboard","coreduet","biome","trial","logs","wallpaper_domain","support_posterboard","support_wallpaper","support_springboard","support_mobileasset","support_paperboard","support_posterkit","support_photos","support_plist","support_database","support_image","support_serialized"};
+    static const char *const classes[P1589_PATH_CLASSES]={"invalid","relative","passwd_group","dslocal","var_db","preferences","caches","system_library","usr","etc","dev","var_other","absolute_other","master_passwd","pwd_db","hosts","network_db","name_config","posterboard_library","wallpaper_library","data_containers","shared_containers","springboard_library","frontboard_library","root_library","mobile_library_other","application_support","posterboard_domain","photos_library","bulletinboard","coreduet","biome","trial","logs","wallpaper_domain","support_posterboard","support_wallpaper","support_springboard","support_mobileasset","support_paperboard","support_posterkit","support_photos","support_plist","support_database","support_image","support_serialized","support_prb_root","support_prb_other","support_prb_plist","support_prb_database","support_prb_image","support_prb_serialized"};
     for(unsigned j=0;j<P1589_PATH_CLASSES;j++){
         uint64_t n=P1588_GET(c->path_classes[j]);
         if(n)emit("p1589-path: phase=%u snapshot=%llu proc=%s class=%s calls=%llu scope=successful_path_copy_not_lookup_result\n",phase,snapshot,p1588_names[i],classes[j],(unsigned long long)n);
+    }
+    if(i==4){
+        static const char *const names[]={"getattrlist","setattrlist","fcntl","getattrlistbulk","getxattr","setxattr","rename","open_dprotected_np"};
+        unsigned limit=compact?3u:(unsigned)(sizeof(names)/sizeof(names[0]));
+        for(unsigned n=0;n<limit;n++)for(unsigned code=0;code<P1588_CODES&&code<nsysent;code++){
+            if(strcmp(p1588_sys_name(code),names[n]))continue;
+            struct p1588_sys_row *s=&c->sys[code];struct p1593_fs_err *f=&p1593_fs_errors[phase-1][code];
+            uint64_t count=P1588_GET(s->calls);
+            if(count)emit("p1593-fs: phase=%u snapshot=%llu proc=%s code=%u name=%s calls=%llu errors=%llu denied=%u unsupported=%u invalid=%u io=%u scope=actual_syscall_results_not_attr_key\n",phase,snapshot,p1588_names[i],code,names[n],(unsigned long long)count,(unsigned long long)P1588_GET(s->errors),P1588_GET(f->denied),P1588_GET(f->unsupported),P1588_GET(f->invalid),P1588_GET(f->io));
+            break;
+        }
     }
     unsigned tops[3][5]={{0}},ntops[3]={0};
     for(unsigned metric=0;metric<3;metric++){

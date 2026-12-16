@@ -57,10 +57,17 @@ static unsigned backtrace_user(uintptr_t *f,unsigned n,void *x,struct backtrace_
 static uint64_t hakios_p125_code(uintptr_t x){return x;}
 const unsigned int nsysent=2;
 const char *syscallnames[]={"zero","read"};
-`+sys.slice(sys.indexOf('#define P1588_CODES'),sys.indexOf('SYSCTL_DECL(_kern_hakios);'))+sys.slice(sys.indexOf('static unsigned p1588_find'))+'\n'+irq+`
+`+sys.slice(sys.indexOf('#define P1588_CODES'),sys.indexOf('SYSCTL_DECL(_kern_hakios);'))+sys.slice(sys.indexOf('static unsigned p1593_target'))+'\n'+irq+`
 static unsigned lines=0,stacklines=0,pclines=0;
 static int emit(const char *fmt,...){char line[1024];va_list v;va_start(v,fmt);int n=vsnprintf(line,sizeof(line),fmt,v);va_end(v);assert(n>0&&n<320);lines++;if(strstr(line,"p1588-stack:"))stacklines++;if(strstr(line,"p1588-pc:"))pclines++;return n;}
 int main(void){
+ /* Check exact old target semantics, including truncated names. */
+ for(unsigned i=0;i<P1588_TARGETS;i++){
+  char name[MAXCOMLEN+1]={0};size_t n=strlen(p1588_names[i]);if(n>MAXCOMLEN)n=MAXCOMLEN;memcpy(name,p1588_names[i],n);
+  unsigned old=P1588_TARGETS;for(unsigned j=0;j<P1588_TARGETS;j++)if(!strncmp(name,p1588_names[j],MAXCOMLEN)){old=j;break;}
+  assert(p1593_target(name)==old&&old==i);
+ }
+ assert(p1593_target("PosterBoard2")==P1588_TARGETS&&p1593_target("SpringBoardX")==P1588_TARGETS&&p1593_target("")==P1588_TARGETS);
  unsigned long long w,c;assert(!hakios_p1588_sys_begin(&proc,1,&w,&c));
  hakios_p1588_set_phase(1);
  for(unsigned i=0;i<128;i++){unsigned s=hakios_p1588_sys_begin(&proc,1,&w,&c);assert(s==1);wall+=50;cpu_ticks+=10;hakios_p1588_sys_end(s,1,i==0?ENOENT:i==1?EAGAIN:0,w,c);}
@@ -95,6 +102,10 @@ int main(void){
  assert(p1589_path_class("/var/mobile/Library/Application Support/com.apple.PosterBoardXYZ",sizeof("/var/mobile/Library/Application Support/com.apple.PosterBoardXYZ"))==26);
  assert(p1589_path_class("/var/mobile/Library/Application Support/unknown/test.sqlite-wal",sizeof("/var/mobile/Library/Application Support/unknown/test.sqlite-wal"))==43);
  assert(p1589_path_class("/var/mobile/Library/Application Support/unknown/test.heic",sizeof("/var/mobile/Library/Application Support/unknown/test.heic"))==44);
+ assert(p1589_path_class("/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore",sizeof("/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore"))==46);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/a/file.plist",sizeof("/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/a/file.plist"))==48);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/a/file.sqlite-wal",sizeof("/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/a/file.sqlite-wal"))==49);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/PRBPosterExtensionDataStoreBak/a",sizeof("/var/mobile/Library/Application Support/PRBPosterExtensionDataStoreBak/a"))==26);
  assert(!co->mixed&&co->pid==42&&co->identity_first==123);
  task.task_uniqueid=124;assert(p1588_find(&proc,1)==1&&co->mixed&&co->identity_first==123);
  task.task_uniqueid=123;assert(p1588_find(&proc,1)==1&&co->mixed);
@@ -102,7 +113,9 @@ int main(void){
  hakios_p1588_set_phase(2);
  strcpy(proc.p_comm,"PosterBoard");hakios_p1588_ipc_recv(99,12,0,2);
  assert(p1589_edge_head==1&&p1589_edges[0].identity==123);
- assert(hakios_p1591_poster_work()==1);hakios_p1588_sys_begin(&proc,1,&w,&c);assert(hakios_p1591_poster_work()==2);
+ assert(hakios_p1591_poster_work()==1);unsigned poster_slot=hakios_p1588_sys_begin(&proc,1,&w,&c);assert(hakios_p1591_poster_work()==2);
+ p1593_fs_error(poster_slot,1,ENOTSUP);p1593_fs_error(poster_slot,1,EACCES);p1593_fs_error(poster_slot,1,EINVAL);p1593_fs_error(poster_slot,1,EIO);
+ p1593_fs_error(1,1,EACCES);assert(p1593_fs_errors[1][1].unsupported==1&&p1593_fs_errors[1][1].denied==1&&p1593_fs_errors[1][1].invalid==1&&p1593_fs_errors[1][1].io==1&&!p1593_fs_errors[0][1].denied);
  unsigned edge_lines=lines;hakios_p1589_dump_edges(1,wall,wall,emit);assert(lines==edge_lines+3);
  strcpy(proc.p_comm,"locationd");
  wall+=260000;hakios_p1588_irq(0,0,0x1024,0x4128);hakios_p1588_irq(0,0,0x1024,0x4128);assert(p1588_kept[0]==1);

@@ -19,6 +19,8 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
 #include <sys/time.h>
 #include <time.h>
 #include <errno.h>
@@ -242,6 +244,49 @@ static void p141_db_meta(void){
         else printf("p127141-db: item=%u mode=%o uid=%u gid=%u size=%llu\n",i,(unsigned)st.st_mode,(unsigned)st.st_uid,(unsigned)st.st_gid,(unsigned long long)st.st_size);
     }
 }
+/* Fixed public paths, no directory enumeration or read of user content.
+ * Called only on three already-due cool/quiet looks. No set operation.
+ * Inode/mtime are compared locally; identifiers are not emitted. */
+static void p1593_store(unsigned stage,uint64_t at){
+    static const char *const paths[]={"/private/var/mobile/Library/Application Support",
+        "/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore"};
+    static struct stat prior[2];static bool have[2];
+    for(unsigned i=0;i<2;i++){
+        struct stat st={0};int err=0,openerr=0,proterr=-1,attrerr=-1,prot=-1;unsigned attr=0,fs=0;
+        unsigned same=0,changed=0,valid=0;
+        if(lstat(paths[i],&st))err=errno;
+        else if(!S_ISDIR(st.st_mode))err=ENOTDIR;
+        else{
+            valid=1;same=have[i]&&prior[i].st_dev==st.st_dev&&prior[i].st_ino==st.st_ino;
+            changed=same&&(prior[i].st_mtimespec.tv_sec!=st.st_mtimespec.tv_sec||prior[i].st_mtimespec.tv_nsec!=st.st_mtimespec.tv_nsec);
+            prior[i]=st;have[i]=true;
+            int fd=open(paths[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+            if(fd<0)openerr=errno;
+            else{
+                struct stat actual={0};
+                if(fstat(fd,&actual))openerr=errno;
+                else if(actual.st_dev!=st.st_dev||actual.st_ino!=st.st_ino)openerr=ESTALE;
+                else{
+                    struct statfs v={0};
+                    if(!fstatfs(fd,&v))fs=!strcmp(v.f_fstypename,"hfs")?1:!strcmp(v.f_fstypename,"apfs")?2:!strcmp(v.f_fstypename,"ramfs")?3:4;
+#ifdef F_GETPROTECTIONCLASS
+                    prot=fcntl(fd,F_GETPROTECTIONCLASS,0);proterr=prot<0?errno:0;
+#endif
+#if defined(ATTR_CMN_DATA_PROTECT_FLAGS)
+                    struct attrlist a={0};struct {uint32_t length,value;} out={0};
+                    a.bitmapcount=ATTR_BIT_MAP_COUNT;a.commonattr=ATTR_CMN_DATA_PROTECT_FLAGS;
+                    if(fgetattrlist(fd,&a,&out,sizeof(out),0))attrerr=errno;
+                    else if(out.length==sizeof(out)){attrerr=0;attr=out.value;}
+                    else attrerr=EIO;
+#endif
+                }
+                close(fd);
+            }
+        }
+        printf("p1593-store: at=%llu stage=%u item=%u valid=%u errno=%d open_errno=%d mode=%u mobile_owner=%u mobile_group=%u same=%u changed=%u fs=%u protect_errno=%d protect=%d attr_errno=%d attr=%u scope=fixed_dir_readonly_root_context\n",
+            (unsigned long long)at,stage,i,valid,err,openerr,valid?(unsigned)(st.st_mode&07777):0,valid&&st.st_uid==501,valid&&st.st_gid==501,same,changed,fs,proterr,prot,attrerr,attr);
+    }
+}
 /* Poll-observed lifetime, not a launchd/DAS decision or exact spawn hook.
  * Names are mapped to stable scalar categories, never sent as free text. */
 static unsigned p1274_process_code(const char *name)
@@ -327,6 +372,7 @@ main(int argc, char **argv)
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
     unsigned p1585_looks_left=10;bool p1585_prev=false;
+    bool p1593_on=p1571_cpu_on&&p141_read_int("kern.hakios.p1593_revision")==1593;unsigned p1593_done=0;
     unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
     int poster84=0;bool poster_search84=false;
     // Reuse names/time from the existing top list, not additional libproc reads.
@@ -611,6 +657,11 @@ main(int argc, char **argv)
                     }
                     if(!event84)next_boot84=boot84+5;
                 }
+            }
+            if(p1593_on&&span>0&&(double)all/span<=0.30){
+                unsigned s93=boot85>=80&&boot85<115?1:boot85>=285&&boot85<315?2:boot85>=430&&boot85<465?3:0;
+                if(s93&&!(p1593_done&(1u<<s93))){int mc93=p141_read_int("kern.hakios.thermal_max_mc");
+                    if(mc93>=1000&&mc93<64000){p1593_done|=1u<<s93;p1593_store(s93,at);}}
             }
             p1577_prev_top=p1577_top;
             memcpy(prior82,current82,sizeof(prior82));context_span82=at-before;

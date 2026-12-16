@@ -1078,6 +1078,14 @@ forget_launchservices_on_new_image(void)
 	    want, removed);
 }
 
+/* Before launchd, only the kept volume's already-correct normal
+ * directories can skip redundant chmod/chown after mkdir reports EEXIST.
+ * New directories follow the original path with no additional stat.
+ * Special mode bits, symlinks, stat errors and mismatches fall back. */
+static int p1593_dir_same(const struct stat *st,int mode,unsigned uid,unsigned gid){
+    return (st->st_mode&S_IFMT)==S_IFDIR && (mode&~0777)==0 &&
+        (st->st_mode&07777)==mode && st->st_uid==uid && st->st_gid==gid;
+}
 static void
 mount_writable(void)
 {
@@ -1108,6 +1116,14 @@ mount_writable(void)
 		check(ok, "mount a memory filesystem on /private/var");
 	}
 
+    int rev93=0;size_t n93=sizeof(rev93);
+    const char *profile93=boot_arg("c68");
+    int paired93=profile93 && !strcmp(profile93,"1") &&
+        sysctlbyname("kern.hakios.p1593_revision",&rev93,&n93,NULL,0)==0 && n93==sizeof(rev93) && rev93==1593;
+    unsigned skipped93=0,legacy93=0;
+    static const char store93[]="/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore";
+    struct stat prior93={0};int pre93=-1,err93=0;
+    if(paired93){pre93=lstat(store93,&prior93);if(pre93)err93=errno;}
 	/* the directories of the data volume, as listed in the template that ships with Darwin (sysimage/mkvarskel.py) */
 	read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
     /* Witness the actual packaged template, not the EXTRA list alone. */
@@ -1133,8 +1149,16 @@ mount_writable(void)
 			int mode = (int)parse_number(f[1], 8);
 
 			/* on the kept volume most of them are there from the boots before */
-			ok = (mkdir(f[4], mode) == 0 || (var_kept && errno == 17 /* EEXIST */)) && chmod(f[4], mode) == 0 &&
-			    chown(f[4], (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
+            unsigned uid93=(unsigned)parse_number(f[2],10),gid93=(unsigned)parse_number(f[3],10);
+            int created93=mkdir(f[4],mode)==0;
+            int existing93=!created93 && var_kept && errno==17 /* EEXIST */;
+            if(paired93 && existing93 && lstat(f[4],&st)==0 && p1593_dir_same(&st,mode,uid93,gid93)){
+                skipped93++;
+            }else{
+                legacy93++;
+                ok = (created93 || existing93) && chmod(f[4], mode) == 0 &&
+                    chown(f[4], (int)uid93, (int)gid93) == 0;
+            }
 			if (!ok) {
 				printf("  %s: %s\n", f[4], strerror(errno));
 			}
@@ -1166,6 +1190,11 @@ mount_writable(void)
 		ok = fd >= 0 && chown(markers[i], 272, 272) == 0;
 		close(fd);
 	}
+    if(paired93){
+        struct stat post93={0};int after93=lstat(store93,&post93),posterr93=after93?errno:0;
+        int same93=!pre93&&!after93&&prior93.st_dev==post93.st_dev&&prior93.st_ino==post93.st_ino;
+        printf("p1593-skeleton: kept=%d skipped=%u legacy=%u pre_errno=%d post_errno=%d same=%d scope=before_launchd_fixed_store\n",var_kept,skipped93,legacy93,err93,posterr93,same93);
+    }
 	gettimeofday(&t1, NULL);
 	printf("  %d directories, %d files, in %ld ms\n", made, files,
 	    (long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000);

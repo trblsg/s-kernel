@@ -50,6 +50,65 @@ export function functionWitness(read,base,size,starts,offset){
   return {offset:hex(offset),status:'BOUNDED_LINEAR_SCAN',span:limit-offset,indirect,conditional,returns,calls:rows};
  }catch(e){return {offset:hex(offset),status:'UNREADABLE'};}
 }
+// Only fixed public module literals at a verified direct BL. Resolve
+// adjacent ADR/ADRP+ADD, otherwise explicitly unresolved (no speculation
+// about register values, rebased pointers or indirect branch targets).
+const publicModules=['file','cache','cache_file','search','muser','ds','darwin_directory','directory','mdns','dns'];
+const sign=(v,b)=>v>=2**(b-1)?v-2**b:v;
+function addressInsn(w,pc){
+ const tag=(w&0x9f000000)>>>0;
+ if(tag!==0x10000000&&tag!==0x90000000)return null;
+ const delta=sign(((w>>>5)&0x7ffff)*4+((w>>>29)&3),21);
+ return {reg:w&31,address:tag===0x90000000?Math.floor(pc/4096)*4096+delta*4096:pc+delta,page:tag===0x90000000};
+}
+export function moduleArgumentWitness(read,base,size,call,target,begin){
+ const out={call:hex(call),status:'UNRESOLVED',module:'unknown'};
+ if(call<begin+4||call+4>size||call%4)return out;
+ try{
+  const proof=callsiteWitness(read,base,call+4,size);
+  if(proof.kind!=='BL'||proof.target!==hex(target))return {...out,status:'TARGET_REFUSED'};
+  const last=U32(read(base+call-4,4),0);
+  let arg=addressInsn(last,base+call-4),start=call-4;
+  if(!(arg&&arg.reg===0&&!arg.page)){
+   arg=null;
+   if(call>=begin+8&&((last&0xff800000)>>>0)===0x91000000&&(last&31)===0){
+    const first=addressInsn(U32(read(base+call-8,4),0),base+call-8);
+    if(first&&first.reg===((last>>>5)&31)&&first.reg!==31){
+     arg={reg:0,address:first.address+((last>>>10)&4095)*((last&(1<<22))?4096:1)};start=call-8;
+    }
+   }
+  }
+  if(!arg||arg.address<base||arg.address+1>base+size)return out;
+  // Refuse a branch that could enter the middle of the producer pair.
+  for(let off=begin;off<call;off+=4){
+   const w=U32(read(base+off,4),0);let dest=null;
+   if((w>>>26)===5)dest=off+sign(w&0x3ffffff,26)*4;
+   else if(((w&0xff000010)>>>0)===0x54000000||((w&0x7e000000)>>>0)===0x34000000)dest=off+sign((w>>>5)&0x7ffff,19)*4;
+   else if(((w&0x7e000000)>>>0)===0x36000000)dest=off+sign((w>>>5)&0x3fff,14)*4;
+   if(dest!==null&&dest>start&&dest<=call)return {...out,status:'BRANCH_INTO_SEQUENCE'};
+  }
+  for(const name of publicModules){
+   if(arg.address+name.length+1<=base+size&&read(arg.address,name.length+1).equals(Buffer.from(name+'\0')))
+    return {...out,status:'FIXED_LITERAL',module:name};
+  }
+  return {...out,status:'NON_WHITELIST_LITERAL'};
+ }catch{return {...out,status:'UNREADABLE'};}
+}
+// Bounded control-flow witnesses, not a claim about which branch executed.
+export function backendBranches(read,base,size,begin,end){
+ const rows=[];
+ try{
+  for(let off=begin;off<Math.min(end,size);off+=4){
+   const w=U32(read(base+off,4),0);
+   if(((w&0x7f80001f)>>>0)===0x7100001f)
+    rows.push({at:hex(off),kind:'CMP_IMM',width:w>>>31?64:32,reg:(w>>>5)&31,imm:((w>>>10)&4095)*((w&(1<<22))?4096:1)});
+   else if(((w&0xff000010)>>>0)===0x54000000)rows.push({at:hex(off),kind:'B_COND',cond:w&15,target:hex(off+sign((w>>>5)&0x7ffff,19)*4)});
+   else if(((w&0x7e000000)>>>0)===0x34000000)rows.push({at:hex(off),kind:w&(1<<24)?'CBNZ':'CBZ',reg:w&31,target:hex(off+sign((w>>>5)&0x7ffff,19)*4)});
+   else if(((w&0x7e000000)>>>0)===0x36000000)rows.push({at:hex(off),kind:w&(1<<24)?'TBNZ':'TBZ',reg:w&31,bit:((w>>>31)*32)+((w>>>19)&31),target:hex(off+sign((w>>>5)&0x3fff,14)*4)});
+  }
+  return {status:'LINEAR_BRANCH_WITNESSES',rows};
+ }catch{return {status:'UNREADABLE',rows:[]};}
+}
 function header(read,addr){
  const h=read(addr,32);
  if(U32(h,0)!==0xfeedfacf||U32(h,4)!==0x0100000c)throw Error('not arm64 Mach-O');
@@ -206,8 +265,8 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
     if(imagePath.endsWith('/CoreFoundation.framework/CoreFoundation')&&mh.uuid==='14b73572a1bc3c77a58aa64a28663d46')
      entry.p1590Callsites=[0xbb8e8,0x710a8,0x7e4cc,0x94084].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
     if(imagePath.endsWith('/PosterBoard.framework/PosterBoard')&&mh.uuid==='9c2136c2e64031c98b01dee1a4e3926a'){
-     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24,0x63ff8,0x63e40,0x6398c,0x6393c,0x3c4dc,0x392b0,0x39028].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
-     const offsets=[0x36f78,0x3c12c,0x36da0,0x38c30,0x63fac,0x63e2c,0x63974,0x638c0];
+     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24,0x63ff8,0x63e40,0x6398c,0x6393c,0x3c4dc,0x392b0,0x39028,0x64130,0x63f8c].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
+     const offsets=[0x36f78,0x3c12c,0x36da0,0x38c30,0x63fac,0x63e2c,0x63974,0x638c0,0x640d0,0x63e90];
      entry.p1592Functions=offsets.map(o=>functionWitness(readVa,mh.text.vm,mh.text.len,entry.starts||[],o));
     }
     if(imagePath.endsWith('/libsystem_info.dylib')&&mh.uuid==='ec39affba7af3e14aa20dc0908df897e'){
@@ -222,6 +281,13 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
       }
      }catch{}
      entry.p1592Libinfo={cacheExport,scope:'export_presence_not_runtime_value'};
+     const moduleFn=(entry.exports||[]).find(r=>r[1]==='_si_module_with_name');
+     const pw=(entry.exports||[]).find(r=>r[1]==='_getpwuid');
+     if(moduleFn&&moduleFn[0]===0x26b0&&pw&&pw[0]===0x1538&&entry.starts?.includes(0x1538)){
+      const end=entry.starts[entry.starts.indexOf(0x1538)+1];
+      if(end===0x15c8)entry.p1593Backend={modules:[0x1564,0x1590].map(o=>moduleArgumentWitness(readVa,mh.text.vm,mh.text.len,o,mh.text.vm+moduleFn[0],0x1538)),branches:backendBranches(readVa,mh.text.vm,mh.text.len,0x1538,end),scope:'static_module_argument_not_executed_branch'};
+      else entry.p1593Backend={status:'FUNCTION_RANGE_REFUSED'};
+     }else entry.p1593Backend={status:'EXPORT_OR_START_REFUSED'};
     }
     images.push(entry);
    }catch(e){if(errors.length<100)errors.push('cache image '+i+': '+e.message);}
@@ -276,6 +342,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  for(const i of result.cache.images.filter(i=>i.p1592Functions)){
   for(const f of i.p1592Functions)console.log('p1592-build-function: image='+i.path+' uuid='+i.uuid+' row='+JSON.stringify(f));
   if(i.p1592Libinfo)console.log('p1592-build-libinfo: image='+i.path+' uuid='+i.uuid+' row='+JSON.stringify(i.p1592Libinfo));
+  if(i.p1593Backend)console.log('p1593-build-backend: image='+i.path+' uuid='+i.uuid+' row='+JSON.stringify(i.p1593Backend));
  }
  console.log('P1588 symbol metadata: cache='+result.cache.status+' images='+result.cache.images.length+' main='+result.mains.length+' errors='+result.errors.length);
 }
