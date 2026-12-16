@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {buildIndex,exportRows,callsiteWitness} from '../p1588-symbol-index.mjs';
+import {buildIndex,exportRows,callsiteWitness,functionWitness} from '../p1588-symbol-index.mjs';
 const word=v=>{const b=Buffer.alloc(4);b.writeUInt32LE(v);return b;};
 assert.deepEqual(callsiteWitness(()=>word(0x94000001),0x1000,4,64),{offset:'4',kind:'BL',target:'1004'});
 assert.deepEqual(callsiteWitness(()=>word(0xd63f0200),0x1000,4,64),{offset:'4',kind:'BLR'});
 assert.equal(callsiteWitness(()=>word(0xd503201f),0x1000,4,64).kind,'NOT_CALL');
+const code=Buffer.concat([word(0x94000002),word(0xd63f0200),word(0x54000000),word(0xd65f03c0),word(0x94000000)]);
+assert.deepEqual(functionWitness((va,n)=>code.subarray(va-0x1000,va-0x1000+n),0x1000,20,[0,16],0),
+ {offset:'0',status:'BOUNDED_LINEAR_SCAN',span:16,indirect:1,conditional:1,returns:1,calls:[{at:'0',target:'1008'}]});
+assert.equal(functionWitness(()=>word(0),0x1000,20,[0,16],4).status,'NO_EXACT_START');
 assert.deepEqual(exportRows(Buffer.from([0,1,95,102,0,6,2,0,32,0]),4096),[[32,'_f']]);
 assert.throws(()=>exportRows(Buffer.from([0,1,95,102,0,0]),4096),/cycle/);
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'p1588-index-'));

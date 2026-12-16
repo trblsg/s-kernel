@@ -5,6 +5,7 @@
 #include <mach-o/loader.h>
 #include <sys/sysctl.h>
 #include <mach/mach_time.h>
+#include <mach/vm_prot.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -14,7 +15,7 @@
 #include <unistd.h>
 static bool enabled(void){
     int rev=0;size_t n=sizeof(rev);
-    if(sysctlbyname("kern.hakios.p1591_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1591)return false;
+    if(sysctlbyname("kern.hakios.p1592_revision",&rev,&n,NULL,0)||n!=sizeof(rev)||rev!=1592)return false;
     char args[4096]={0};n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0)||n>=sizeof(args))return false;
     args[n]=0;const char *p=args;
@@ -61,6 +62,44 @@ static bool image_info(const struct mach_header_64 *mh,intptr_t slide,struct pro
         p+=lc->cmdsize;
     }
     return uuid && m->base && m->size;
+}
+/* Native Libinfo cache policy witness, once in exact locationd only.
+ * No function interposition, cache mutation, lookup, or notification
+ * registration. A hidden/non-data export is explicitly unavailable. */
+static void p1592_libinfo(const struct provenance *main,uint64_t id){
+    static const unsigned char loc[16]={0x9d,0x82,0xfa,0x3b,0xf3,0xc7,0x35,0x5c,0xb6,0x96,0xe2,0x35,0x71,0x8b,0xea,0x1c};
+    static const unsigned char info_uuid[16]={0xec,0x39,0xaf,0xfb,0xa7,0xaf,0x3e,0x14,0xaa,0x20,0xdc,0x09,0x08,0xdf,0x89,0x7e};
+    if(memcmp(main->uuid,loc,16))return;
+    const char *status="symbol_unavailable";unsigned valid=0,value=0;
+    void *sym=dlsym(RTLD_DEFAULT,"gL1CacheEnabled");
+    Dl_info d={0};struct provenance m={0};
+    if(sym){
+        status="image_refused";
+        if(dladdr(sym,&d)&&d.dli_fbase&&image_info(d.dli_fbase,0,&m)&&!memcmp(m.uuid,info_uuid,16)&&
+           !strcmp(m.name,"libsystem_info.dylib")){
+            status="segment_refused";
+            const struct mach_header_64 *h=(const struct mach_header_64 *)d.dli_fbase;
+            const unsigned char *p=(const unsigned char *)(h+1),*end=p+h->sizeofcmds;
+            uint64_t a=(uint64_t)(uintptr_t)sym,slide=(uint64_t)(uintptr_t)h-m.unslid;
+            for(unsigned i=0;i<h->ncmds&&(size_t)(end-p)>=sizeof(struct load_command);i++){
+                const struct load_command *lc=(const struct load_command *)p;
+                if(lc->cmdsize<sizeof(*lc)||lc->cmdsize>(size_t)(end-p))break;
+                if(lc->cmd==LC_SEGMENT_64&&lc->cmdsize>=sizeof(struct segment_command_64)){
+                    const struct segment_command_64 *s=(const struct segment_command_64 *)lc;
+                    uint64_t base=s->vmaddr+slide;
+                    if((s->initprot&VM_PROT_READ)&&!(s->initprot&VM_PROT_EXECUTE)&&
+                       (!strncmp(s->segname,"__DATA",6)||!strncmp(s->segname,"__AUTH",6))&&
+                       s->vmsize>=4&&a>=base&&a-base<=s->vmsize-4&&!(a&3u)){
+                        memcpy(&value,sym,4);
+                        valid=value<=1;status=valid?"observed":"unexpected_value";break;
+                    }
+                }
+                p+=lc->cmdsize;
+            }
+        }
+    }
+    char line[240];int n=snprintf(line,sizeof(line),"p1592-libinfo: pid=%d identity=%llu at=%llu valid=%u l1=%u status=%s scope=readonly_export_not_cache_hit\n",getpid(),(unsigned long long)id,(unsigned long long)mach_absolute_time(),valid,valid?value:0,status);
+    if(n>0&&(size_t)n<sizeof(line))(void)write(2,line,(size_t)n);
 }
 static uint64_t map_id,map_main,map_cache,map_cache_size;
 static unsigned map_started,map_rows;
@@ -112,6 +151,7 @@ void p1589_image_map(void){
      * dlopen, or dyld enumeration from the callback. */
     map_id=id;map_main=m.base;map_cache=(uintptr_t)cache;map_cache_size=cache_size;
     if(id)_dyld_register_func_for_add_image(p1589_added);
+    p1592_libinfo(&m,id);
     if(cn>0 && (size_t)cn<sizeof(cache_line))(void)write(2,cache_line,(size_t)cn);
 }
 #ifndef P1589_EMBEDDED

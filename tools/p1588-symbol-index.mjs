@@ -30,6 +30,26 @@ export function callsiteWitness(read,base,offset,size){
   return {offset:hex(offset),kind:'NOT_CALL'};
  }catch(e){return {offset:hex(offset),kind:'UNREADABLE'};}
 }
+/* Bounded direct-call graph from exact LC_FUNCTION_STARTS. No code bytes,
+ * guessed indirect target, data values or full disassembly in the artifact. */
+export function functionWitness(read,base,size,starts,offset){
+ const ix=starts.indexOf(offset);
+ if(ix<0||offset%4||offset>=size)return {offset:hex(offset),status:'NO_EXACT_START'};
+ const limit=Math.min(size,starts[ix+1]??size,offset+1024);
+ const rows=[];let indirect=0,conditional=0,returns=0;
+ try{
+  for(let o=offset;o+4<=limit;o+=4){
+   const w=U32(read(base+o,4),0);
+   if((w>>>26)===0x25){
+    const target=base+o+((w&0x03ffffff)<<6>>6)*4;
+    if(rows.length<32)rows.push({at:hex(o),target:hex(target)});
+   }else if(((w&0xfffffc1f)>>>0)===0xd63f0000)indirect++;
+   else if(((w&0xff000010)>>>0)===0x54000000 || ((w&0x7e000000)>>>0)===0x34000000 || ((w&0x7e000000)>>>0)===0x36000000)conditional++;
+   else if(((w&0xfffffc1f)>>>0)===0xd65f0000)returns++;
+  }
+  return {offset:hex(offset),status:'BOUNDED_LINEAR_SCAN',span:limit-offset,indirect,conditional,returns,calls:rows};
+ }catch(e){return {offset:hex(offset),status:'UNREADABLE'};}
+}
 function header(read,addr){
  const h=read(addr,32);
  if(U32(h,0)!==0xfeedfacf||U32(h,4)!==0x0100000c)throw Error('not arm64 Mach-O');
@@ -185,8 +205,24 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
     }
     if(imagePath.endsWith('/CoreFoundation.framework/CoreFoundation')&&mh.uuid==='14b73572a1bc3c77a58aa64a28663d46')
      entry.p1590Callsites=[0xbb8e8,0x710a8,0x7e4cc,0x94084].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
-    if(imagePath.endsWith('/PosterBoard.framework/PosterBoard'))
-     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
+    if(imagePath.endsWith('/PosterBoard.framework/PosterBoard')&&mh.uuid==='9c2136c2e64031c98b01dee1a4e3926a'){
+     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24,0x63ff8,0x63e40,0x6398c,0x6393c,0x3c4dc,0x392b0,0x39028].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
+     const offsets=[0x36f78,0x3c12c,0x36da0,0x38c30,0x63fac,0x63e2c,0x63974,0x638c0];
+     entry.p1592Functions=offsets.map(o=>functionWitness(readVa,mh.text.vm,mh.text.len,entry.starts||[],o));
+    }
+    if(imagePath.endsWith('/libsystem_info.dylib')&&mh.uuid==='ec39affba7af3e14aa20dc0908df897e'){
+     const exp=(entry.exports||[]).filter(r=>['_getpwuid','_si_user_byuid','_si_module_allows_caching','_si_item_is_valid'].includes(r[1]));
+     entry.p1592Functions=[...new Set([0x2a34,0x2de0,...exp.map(r=>r[0])])].map(o=>functionWitness(readVa,mh.text.vm,mh.text.len,entry.starts||[],o));
+     let cacheExport='UNAVAILABLE';
+     if(mh.exp&&mh.link)try{
+      const [off,n]=mh.exp;
+      if(n<=8*1024*1024&&off>=mh.link.fo&&off+n<=mh.link.fo+mh.link.fl){
+       const row=exportRows(readVa(mh.link.vm+off-mh.link.fo,n),Number.MAX_SAFE_INTEGER).find(r=>r[1]==='_gL1CacheEnabled');
+       cacheExport=row?'PRESENT_'+hex(row[0]):'NOT_REGULAR_EXPORT';
+      }
+     }catch{}
+     entry.p1592Libinfo={cacheExport,scope:'export_presence_not_runtime_value'};
+    }
     images.push(entry);
    }catch(e){if(errors.length<100)errors.push('cache image '+i+': '+e.message);}
   }
@@ -237,5 +273,9 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  fs.writeFileSync(out,zlib.gzipSync(JSON.stringify(result),{level:6}));
  for(const i of [...result.mains,...result.cache.images].filter(i=>i.p1590Callsites))
   console.log('p1590-build-callsite: image='+i.path+' uuid='+i.uuid+' rows='+JSON.stringify(i.p1590Callsites));
+ for(const i of result.cache.images.filter(i=>i.p1592Functions)){
+  for(const f of i.p1592Functions)console.log('p1592-build-function: image='+i.path+' uuid='+i.uuid+' row='+JSON.stringify(f));
+  if(i.p1592Libinfo)console.log('p1592-build-libinfo: image='+i.path+' uuid='+i.uuid+' row='+JSON.stringify(i.p1592Libinfo));
+ }
  console.log('P1588 symbol metadata: cache='+result.cache.status+' images='+result.cache.images.length+' main='+result.mains.length+' errors='+result.errors.length);
 }

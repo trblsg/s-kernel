@@ -134,6 +134,17 @@ int main(void){
  size_t room=0;unsigned allocations=0;
  for(size_t n=0;n<506;n++){size_t next=p1564_forward_room(n,room);assert(next>n);if(next!=room)allocations++;room=next;}
  assert(room==512&&allocations==3&&p1564_forward_room(SIZE_MAX/sizeof(void*),SIZE_MAX/sizeof(void*))==0);
+ struct p1592_selectors selectors={0};
+ assert(!p1592_seen(&selectors,0)&&!p1592_seen(&selectors,1));
+ p1592_record(&selectors,1);assert(p1592_seen(&selectors,1)&&selectors.inserted==1&&selectors.skipped==1);
+ /* Force collision saturation, then prove no false duplicate. */
+ uintptr_t colliding[17];unsigned found=0;
+ for(uintptr_t i=2;found<17;i++)if(p1592_slot(i)==p1592_slot(1))colliding[found++]=i;
+ for(unsigned i=0;i<15;i++){assert(!p1592_seen(&selectors,colliding[i]));p1592_record(&selectors,colliding[i]);assert(p1592_seen(&selectors,colliding[i]));}
+ assert(selectors.inserted==16&&!p1592_seen(&selectors,colliding[15]));p1592_record(&selectors,colliding[15]);assert(selectors.overflow==1&&!p1592_seen(&selectors,colliding[15]));
+ assert(!p1592_seen(&selectors,colliding[16]));
+ assert(p1592_routine_log("p1580-poster-dispatch: pid=1")&&p1592_routine_log("p1592-registration: pid=1"));
+ assert(!p1592_routine_log("the device could not be opened")&&!p1592_routine_log("p1562-poster-fault:"));
  assert(p1564_routine_log("P12751 layout source=SPI ABI=1 reason=installed"));
  assert(!p1564_routine_log("P12751 layout source=SPI ABI=0 reason=failed"));
  assert(p1564_routine_log("the class HakiosMetalDevice is registered"));

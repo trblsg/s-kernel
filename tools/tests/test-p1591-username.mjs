@@ -8,7 +8,7 @@ const src=read('userland/src/p1591_username.c');
 assert(!src.includes('pw_passwd')&&!src.includes('pw_gecos')&&src.includes('CFStringCreateCopy'));
 assert(src.includes('probe.count==1&&probe.positive')&&src.includes('CFRetain(saved)'));
 assert(src.includes('policy.streak>=P1591_MAX_MISSES')&&src.includes('verified_call'));
-assert(read('userland/build.sh').includes('src/inject_locationd.c src/p1591_username.c'));
+assert(!read('userland/build.sh').includes('src/inject_locationd.c src/p1591_username.c')); // retired; historical portable fixture only
 assert(!read('userland/build.sh').includes('src/inject_locationd.c src/p1590_location_cache.c'));
 const gov=read('drivers/power/exynos/hakios.exynos_cpufreq.c');
 assert(gov.includes('p1591_event_pick(event_mask,load,work,')&&gov.includes('pick>=3&&active_event<3'));

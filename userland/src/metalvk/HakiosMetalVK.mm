@@ -113,6 +113,13 @@ static bool p1564RegistrationOn(){
     }();return on;
 }
 
+static bool p1592RegistrationOn(){
+    static const bool on=[]{
+        if(!p1565_poster_rank(getprogname()))return false;
+        int rev=0;size_t n=sizeof(rev);
+        return sysctlbyname("kern.hakios.p1592_revision",&rev,&n,NULL,0)==0 && n==sizeof(rev) && rev==1592 && p1565LazyOn();
+    }();return on;
+}
 static void
 sayLine(const char *text)
 {
@@ -135,7 +142,7 @@ sayLine(const char *text)
 	}
     /* Preserve every line on console. Skip duplicate storage/NSLog only
      * for exact routine rows and a complete successful console write. */
-    if(p1564RegistrationOn() && p1564_routine_log(text) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n){
+    if(p1564RegistrationOn() && (p1564_routine_log(text)||(p1592RegistrationOn()&&p1592_routine_log(text))) && consoleFd>=0 && write(consoleFd,line,(size_t)n)==n){
         pthread_mutex_unlock(&lock);return;
     }
 	if (fileFd == -2) {
@@ -199,6 +206,8 @@ static uint64_t gRegistryID;
 static SEL *gForwarded;                 /* the selectors of _MTLDevice's that the class forwards until the device is open */
 static unsigned gForwardedCount;
 static size_t p1564ForwardCapacity;
+static struct p1592_selectors p1592Forwarded;
+static bool p1592ForwardActive;
 static unsigned p1564ForwardAllocations,p1564ProtocolVisits,p1564ProtocolDuplicates;
 static Protocol *__unsafe_unretained p1564Protocols[64];
 static char gWhy[512];                  /* why the device could not be opened, or what was opened */
@@ -837,12 +846,14 @@ initWithAcceleratorPort(id self, SEL selector, unsigned port)
 static void
 forwardOne(SEL selector)
 {
+	if(p1592ForwardActive&&p1592_seen(&p1592Forwarded,(uintptr_t)selector))return;
 	Method inherited = class_getInstanceMethod(gBase, selector);
 
 	if (inherited == NULL || class_getInstanceMethod(gClass, selector) != inherited) {
 		return;         /* none to forward, or the class has a method of its own for it (an answer, or forwarded already) */
 	}
 	if (class_addMethod(gClass, selector, (IMP)_objc_msgForward, method_getTypeEncoding(inherited))) {
+        if(p1592ForwardActive)p1592_record(&p1592Forwarded,(uintptr_t)selector);
         if(p1564RegistrationOn()){
             size_t room=p1564_forward_room(gForwardedCount,p1564ForwardCapacity);
             if(room && room==p1564ForwardCapacity){gForwarded[gForwardedCount++]=selector;return;}
@@ -969,9 +980,12 @@ registerDevice(void)
 		class_addProtocol(gClass, spi);
 	}
     uint64_t p1564_reg_at=p1564RegistrationOn()?clock_gettime_nsec_np(CLOCK_UPTIME_RAW):0;
+	p1592ForwardActive=p1592RegistrationOn();
 	forwardProtocol(@protocol(MTLDevice));
 	forwardProtocol(spi);
 	forwardBaseMethods();
+    p1592ForwardActive=false;
+    if(p1592RegistrationOn())say("p1592-registration: pid=%d at_us=%llu inserted=%u skipped=%u overflow=%u scope=successful_selector_dedup",getpid(),(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000),p1592Forwarded.inserted,p1592Forwarded.skipped,p1592Forwarded.overflow);
 	if(p1275_user_boot()){@autoreleasepool {p1275_install_layout_shim();}}
     p1573_install_alignment();
     p1574_install_capabilities();

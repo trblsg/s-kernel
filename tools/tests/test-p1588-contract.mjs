@@ -91,6 +91,14 @@ int main(void){
  assert(p1589_path_class("/var/mobile/Containers/Data/test",sizeof("/var/mobile/Containers/Data/test"))==20);
  assert(p1589_path_class("/private/var/mobile/Library/Caches/test",sizeof("/private/var/mobile/Library/Caches/test"))==6);
  assert(p1589_path_class("/private/var/mobile/Library/Application Support/test",sizeof("/private/var/mobile/Library/Application Support/test"))==26);
+ assert(p1589_path_class("/private/var/mobile/Library/Application Support/com.apple.PosterBoard/test",sizeof("/private/var/mobile/Library/Application Support/com.apple.PosterBoard/test"))==35);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/com.apple.PosterBoardXYZ",sizeof("/var/mobile/Library/Application Support/com.apple.PosterBoardXYZ"))==26);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/unknown/test.sqlite-wal",sizeof("/var/mobile/Library/Application Support/unknown/test.sqlite-wal"))==43);
+ assert(p1589_path_class("/var/mobile/Library/Application Support/unknown/test.heic",sizeof("/var/mobile/Library/Application Support/unknown/test.heic"))==44);
+ assert(!co->mixed&&co->pid==42&&co->identity_first==123);
+ task.task_uniqueid=124;assert(p1588_find(&proc,1)==1&&co->mixed&&co->identity_first==123);
+ task.task_uniqueid=123;assert(p1588_find(&proc,1)==1&&co->mixed);
+ proc.pid=43;assert(p1588_find(&proc,1)==1&&co->pid==42);proc.pid=42;
  hakios_p1588_set_phase(2);
  strcpy(proc.p_comm,"PosterBoard");hakios_p1588_ipc_recv(99,12,0,2);
  assert(p1589_edge_head==1&&p1589_edges[0].identity==123);

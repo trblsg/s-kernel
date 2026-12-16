@@ -100,6 +100,35 @@ static inline size_t p1564_forward_room(size_t count,size_t room){
     if(!room)return max>=128?128:count+1;
     return room<=max/2 && room*2>count?room*2:count+1;
 }
+/* Constructor-only set: record only successful forwarding installations.
+ * On collision saturation fall back to the original Objective-C lookup. */
+#define P1592_SELECTOR_SLOTS 2048u
+struct p1592_selectors {uintptr_t slots[P1592_SELECTOR_SLOTS];unsigned skipped,inserted,overflow;};
+static inline unsigned p1592_slot(uintptr_t v){return (unsigned)((v>>3)^(v>>13)^(v>>23))&(P1592_SELECTOR_SLOTS-1u);}
+static inline bool p1592_seen(struct p1592_selectors *s,uintptr_t v){
+    if(!v)return false;
+    unsigned n=p1592_slot(v);
+    for(unsigned i=0;i<16;i++,n=(n+1)&(P1592_SELECTOR_SLOTS-1u)){
+        if(s->slots[n]==v){s->skipped++;return true;}
+        if(!s->slots[n])return false;
+    }
+    return false;
+}
+static inline void p1592_record(struct p1592_selectors *s,uintptr_t v){
+    if(!v)return;
+    unsigned n=p1592_slot(v);
+    for(unsigned i=0;i<16;i++,n=(n+1)&(P1592_SELECTOR_SLOTS-1u)){
+        if(s->slots[n]==v)return;
+        if(!s->slots[n]){s->slots[n]=v;s->inserted++;return;}
+    }
+    s->overflow++;
+}
+static inline bool p1592_routine_log(const char *s){
+    static const char *const prefixes[]={"p1577-registration:","p1579-poster-init:","p1585-poster-init-tid:","p1580-poster-dispatch:","p1587-cold-open:","p1587-late-stagger:","p1592-registration:"};
+    if(!s)return false;
+    for(unsigned i=0;i<sizeof(prefixes)/sizeof(prefixes[0]);i++)if(!strncmp(s,prefixes[i],strlen(prefixes[i])))return true;
+    return false;
+}
 /* Only routine success/registration rows use one sink. All other rows,
  * including exception, missing selector and MPS evidence, keep old sinks. */
 static inline bool p1564_routine_log(const char *s){
