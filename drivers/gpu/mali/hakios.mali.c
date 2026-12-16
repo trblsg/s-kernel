@@ -2559,6 +2559,11 @@ static void p1583_submit_account(uint64_t start,uint64_t wake,uint64_t setup,uin
     for(unsigned i=0;i<7;i++)__atomic_fetch_add(&p1583_submit_ticks[i],v[i],__ATOMIC_RELAXED);
 }
 struct p1273_wake_info {uint64_t begin,end;uint32_t attempted,success;};
+/* Publish only an existing completed adaptive wake, not a producer PID.
+ * The governor reads this independently; no new IRQ or GPU lock. */
+static uint64_t p1595_last_wake;
+uint64_t hakios_p1595_wake_at(void);
+uint64_t hakios_p1595_wake_at(void){return __atomic_load_n(&p1595_last_wake,__ATOMIC_ACQUIRE);}
 static uint32_t
 mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,uint32_t owner,uint64_t queued)
 {
@@ -2707,6 +2712,8 @@ mali_submit_observed(uint64_t chain, bool fragment,struct p1273_wake_info *obs,u
     if(hold82)end83=mach_absolute_time();
     p1582_hold_end(P1582_SUBMIT,hold82);lck_mtx_unlock(&mali_job_lock);
     if(hold82)p1583_submit_account(hold82,wake83,setup83,wait83,end83,status);
+    if(log82 && job_end>=290ull*26000000ull && job_end<450ull*26000000ull)
+        __atomic_store_n(&p1595_last_wake,job_end,__ATOMIC_RELEASE);
     if(log82)
         say("p1542-gpu-job: ticket=%u off_at=%llu wake_begin=%llu wake_end=%llu job_end=%llu owner=%u queued=%llu fragment=%u input_quiet=%u next_grace=%u scope=first_completed_job_not_producer\n",ticket82,(unsigned long long)off_at,(unsigned long long)wake_begin,(unsigned long long)wake_end,(unsigned long long)job_end,owner,(unsigned long long)queued,(unsigned)fragment,(unsigned)input_quiet,grace82);
 	return status;

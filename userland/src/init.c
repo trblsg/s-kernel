@@ -1078,6 +1078,68 @@ forget_launchservices_on_new_image(void)
 	    want, removed);
 }
 
+/* P1595: exclusive disposable empty files on the known data volume.
+ * Never touch PRB content; if mkdir fails, do not open or remove anything.
+ * Root-only prelaunch check, not a test of app authorization or encryption. */
+static void p1595_scratch(void){
+    static const char dir[]="/private/var/.hakios-p1595-test";
+    static const char file[]="/private/var/.hakios-p1595-test/d";
+    static const char strong[]="/private/var/.hakios-p1595-test/a";
+    int mkdirerr=-1,createerr=-1,reopenerr=-1,geterr=-1,cls=-1,strict=-1,returned=-1,bulk=-1,
+        setstrong=-1,createstrong=-1,cleanup=0,dirclass=-1,gateerr=0,gateclass=-1;
+    int rootfd=open("/private/var",O_RDONLY|O_DIRECTORY|0x100,0);
+    if(rootfd<0)gateerr=errno;
+    else{
+        gateclass=(int)mini_syscall(92,rootfd,63,0,0,0,0);
+        if(gateclass<0)gateerr=errno;
+        close(rootfd);
+    }
+    if(gateerr||gateclass!=4){/* no scratch writes on an unqualified volume */}
+    else if(mkdir(dir,0700)!=0)mkdirerr=errno;
+    else{
+        mkdirerr=0;
+        int fd=(int)mini_syscall(216,(long)file,O_RDWR|O_CREAT|O_EXCL|0x100,4,0,0600,0);
+        if(fd<0)createerr=errno;
+        else{
+            createerr=0;
+            if(mini_syscall(92,fd,64,1,0,0,0)<0)setstrong=errno;
+            else setstrong=0;
+            close(fd);
+            fd=open(file,O_RDONLY|0x100,0);
+            if(fd<0)reopenerr=errno;
+            else{
+                reopenerr=0;
+                cls=(int)mini_syscall(92,fd,63,0,0,0,0);
+                geterr=cls<0?errno:0;
+                struct {uint16_t count,reserved;uint32_t common,vol,dir,file,fork;} req={5,0,0x40000000u,0,0,0,0};
+                uint32_t out[7]={0};
+                if(mini_syscall(228,fd,(long)&req,(long)out,8,0,0)!=0)strict=errno;
+                else strict=out[0]==8&&out[1]==4?0:5;
+                memset(out,0,sizeof(out));req.common=0xc0000000u;
+                if(mini_syscall(228,fd,(long)&req,(long)out,sizeof(out),0,0)!=0)returned=errno;
+                else returned=out[0]==28&&(out[1]&0x40000000u)&&out[6]==4?0:5;
+                close(fd);
+            }
+            int dd=open(dir,O_RDONLY|O_DIRECTORY|0x100,0);
+            if(dd>=0){
+                dirclass=(int)mini_syscall(92,dd,63,0,0,0,0);
+                struct {uint16_t count,reserved;uint32_t common,vol,dir,file,fork;} req={5,0,0xc0000001u,0,0,0,0};
+                uint32_t out[64]={0};
+                long n=mini_syscall(461,dd,(long)&req,(long)out,sizeof(out),0,0);
+                if(n<0)bulk=errno;
+                else bulk=n==1&&out[0]>=36&&out[0]<=sizeof(out)&&(out[1]&0xc0000001u)==0xc0000001u&&out[8]==4?0:5;
+                close(dd);
+            }
+        }
+        int a=(int)mini_syscall(216,(long)strong,O_RDWR|O_CREAT|O_EXCL|0x100,1,0,0600,0);
+        if(a<0)createstrong=errno;
+        else{createstrong=0;close(a);if(unlink(strong)!=0)cleanup|=1;}
+        if(createerr==0&&unlink(file)!=0)cleanup|=2;
+        if(rmdir(dir)!=0)cleanup|=4;
+    }
+    printf("p1595-scratch: gate_errno=%d gateclass=%d mkdir_errno=%d create_errno=%d reopen_errno=%d get_errno=%d class=%d dirclass=%d strict_errno=%d returned_errno=%d bulk_errno=%d strong_set_errno=%d strong_create_errno=%d cleanup=%d scope=exclusive_empty_root_test_not_encryption\n",
+        gateerr,gateclass,mkdirerr,createerr,reopenerr,geterr,cls,dirclass,strict,returned,bulk,setstrong,createstrong,cleanup);
+}
 /* Before launchd, only the kept volume's already-correct normal
  * directories can skip redundant chmod/chown after mkdir reports EEXIST.
  * New directories follow the original path with no additional stat.
@@ -1239,6 +1301,9 @@ mount_writable(void)
         if(ok&&sysctlbyname("kern.hakios.p1594_revision",&rev94,&n94,NULL,0)==0&&n94==sizeof(rev94)&&rev94==1594){
             p1594_early_store(0,"/private/var/mobile/Library/Application Support");
             p1594_early_store(1,store93);
+            int rev95=0;size_t n95=sizeof(rev95);
+            if(var_kept&&sysctlbyname("kern.hakios.p1595_revision",&rev95,&n95,NULL,0)==0&&n95==sizeof(rev95)&&rev95==1595)
+                p1595_scratch();
         }
         struct stat post93={0};int after93=lstat(store93,&post93),posterr93=after93?errno:0;
         int same93=!pre93&&!after93&&prior93.st_dev==post93.st_dev&&prior93.st_ino==post93.st_ino;

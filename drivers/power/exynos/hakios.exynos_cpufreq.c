@@ -2396,6 +2396,7 @@ extern void hakios_p1588_dump_pc(unsigned,uint64_t,uint64_t,int (*)(const char *
 extern void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*)(const char *,...));
 extern void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern uint64_t hakios_p1591_poster_work(void);
+extern uint64_t hakios_p1595_wake_at(void);
 static void p1588_tick(uint64_t now){
     if(!p1463_repair_boot || !p1568_on)return;
     uint64_t ns=0;absolutetime_to_nanoseconds(now,&ns);uint64_t ms=ns/NSEC_PER_MSEC;
@@ -2403,6 +2404,7 @@ static void p1588_tick(uint64_t now){
     static unsigned prev,boot_cursor,event_mask,active_event,burst_stage,baseline_cursor;
     static uint64_t next_pc_ms,next_dump_ms,burst_ms,quiet_ms,last_event_ms,event_until,burst_ticks;
     static uint64_t last_work,poster_quiet_ms,last_poster_ms;
+    static uint64_t wake_seen95;static unsigned wake_budget95=4;
     static unsigned event_cursor[4],boot_full_cursor;
     static bool armed=true,poster_armed=true;
     static const unsigned boot_targets[]={0,1,2,3,4,12,13,14,15};
@@ -2434,6 +2436,17 @@ static void p1588_tick(uint64_t now){
     }
     if(phase==2){
         unsigned load=clusters[0].sum_now+clusters[1].sum_now;
+        uint64_t wake95=hakios_p1595_wake_at();
+        if(wake95 && wake95!=wake_seen95 && now>=wake95){
+            wake_seen95=wake95;
+            /* Existing ring only; don't compete with a reserved burst dump.
+             * No sample when past the normal thermal veto or stale. */
+            if(wake_budget95 && !burst_stage && now-wake95<=2600000ull){
+                wake_budget95--;
+                say("p1595-wake-pc: at=%llu wake=%llu load=%u big_mc=%d little_mc=%d left=%u scope=existing_irq_ring_not_cause\n",(unsigned long long)now,(unsigned long long)wake95,load,clusters[1].temp_mc,clusters[0].temp_mc,wake_budget95);
+                hakios_p1588_dump_pc(2,now,7800000ull,say);
+            }
+        }
         if(baseline_cursor<2 && ms>=320000u+1000u*baseline_cursor && load<100u){
             hakios_p1588_dump_sys(2,baseline_cursor++==0?4:3,1,say);
         }
