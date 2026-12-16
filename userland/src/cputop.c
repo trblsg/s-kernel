@@ -207,6 +207,22 @@ struct sample {
 
 static struct sample last[MAX_PROCS], now[MAX_PROCS];
 static int last_count;
+/* One process-name lookup per existing look; never cache across PID reuse. */
+static char p1596_names[MAX_PROCS][64];
+static unsigned char p1596_named[MAX_PROCS];
+static unsigned p1596_name_calls,p1596_name_hits;
+static int p1596_name(int index,char *out,size_t size){
+    if(index<0||index>=MAX_PROCS||!out||!size)return 0;
+    if(!p1596_named[index]){
+        p1596_name_calls++;
+        p1596_names[index][0]=0;
+        int n=proc_name(now[index].pid,p1596_names[index],sizeof(p1596_names[index]));
+        p1596_names[index][63]=0;p1596_named[index]=n>0?1:2;
+    }else p1596_name_hits++;
+    if(p1596_named[index]!=1)return 0;
+    size_t n=strlen(p1596_names[index]);if(n>=size)n=size-1;
+    memcpy(out,p1596_names[index],n);out[n]=0;return (int)n;
+}
 /* P1585: exact names, existing taskinfo snapshots. Extra metadata only:
  * proc_name up to 256 per look, unique-ID flavor17 only for selected names.
  * No new task CPU sample, timer, launchd hook or job configuration change. */
@@ -302,7 +318,7 @@ static unsigned p1274_process_code(const char *name)
 }
 
 struct share {
-	int pid;
+	int pid,index;
 	uint64_t time;
 };
 
@@ -372,7 +388,10 @@ main(int argc, char **argv)
     unsigned p1560_fast_left=0;bool p1560_fast_used=false,p1563_window_used=false;
     unsigned p1576_birth_budget=32;
     unsigned p1585_looks_left=10;bool p1585_prev=false;
-    bool p1593_on=p1571_cpu_on&&p141_read_int("kern.hakios.p1593_revision")==1593;unsigned p1593_done=0;
+    bool p1596_on=p1571_cpu_on&&p141_read_int("kern.hakios.p1596_revision")==1596;
+    bool p1593_on=!p1596_on&&p1571_cpu_on&&p141_read_int("kern.hakios.p1593_revision")==1593;unsigned p1593_done=0;
+    if(p1596_on)p1552_next_look=10; /* earlier existing idle pair, same budget */
+    unsigned p1596_bursts[3]={0},p1596_name_reports=0;
     unsigned p1577_prev_top=0,p1577_event_budget[3]={6,6,6};
     int poster84=0;bool poster_search84=false;
     // Reuse names/time from the existing top list, not additional libproc reads.
@@ -390,6 +409,7 @@ main(int argc, char **argv)
 		p12751_persist_next();
 		uint64_t sample_begin=mach_absolute_time();
 		int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)), count = 0, shown = 0;
+        memset(p1596_named,0,sizeof(p1596_named));p1596_name_calls=p1596_name_hits=0;
 		uint64_t at = mach_absolute_time(), all = 0;
         // Include a baseline before 14s and the next existing look after 45s.
         // No extra cadence. Wall clock is bracketed in monotonic ticks.
@@ -425,7 +445,7 @@ main(int argc, char **argv)
             if(boot85_on && names85<256){
                 names85++;
                 char name85[64]={0};
-                if(proc_name(now[count].pid,name85,sizeof(name85))>0){
+                if(p1596_name(count,name85,sizeof(name85))>0){
                     unsigned t85=p1585_target(name85);now[count].target85=t85;
                     if(t85){
                         targets85++;
@@ -469,7 +489,7 @@ main(int argc, char **argv)
                    at>=before && (double)at*timebase.numer/timebase.denom>=300000000000.0 &&
                    (double)at*timebase.numer/timebase.denom<450000000000.0){
                     char name76[64]={};
-                    if(proc_name(now[i].pid,name76,sizeof(name76))>0 && p1565_poster_rank(name76)){
+                    if(p1596_name(i,name76,sizeof(name76))>0 && p1565_poster_rank(name76)){
                         p1576_birth_budget--;
                         printf("p1576-poster-seen: at=%llu prior_at=%llu pid=%d proc=%s cpu_ticks=%llu scope=new_to_sampler_not_launch_time\n",
                           (unsigned long long)at,(unsigned long long)before,now[i].pid,name76,(unsigned long long)now[i].time);
@@ -477,7 +497,7 @@ main(int argc, char **argv)
                 }
 				if((p1274_observe || p12751_observe) && (!found || now[i].time>then)){
 					char name[64]={0};
-					if(proc_name(now[i].pid,name,sizeof(name))>0){
+					if(p1596_name(i,name,sizeof(name))>0){
                         if(p1571_cpu_on && !strcmp(name,"PosterBoard"))poster84=now[i].pid;
 						unsigned code=p1274_process_code(name);
 						if(p12751_observe && detailed<12 && (code<=9 || code==13 || code==14 || code==23 || code==24) && code &&
@@ -505,7 +525,7 @@ main(int argc, char **argv)
 
 				if(p141 && p141_detailed<12 && now[i].time>then && now[i].time-then>(at-before)/20){
                     char pname[80]={0};
-                    if(proc_name(now[i].pid,pname,sizeof(pname))>0 && p141_focus(pname)){
+                    if(p1596_name(i,pname,sizeof(pname))>0 && p141_focus(pname)){
                         bool valid=prior && now[i].user>=prior->user && now[i].sys>=prior->sys &&
                            now[i].sent>=prior->sent && now[i].received>=prior->received && now[i].csw>=prior->csw && now[i].pageins>=prior->pageins;
                         printf("p127141-cpu: ticks=%llu pid=%d proc=%s user_ticks=%llu sys_ticks=%llu sent=%d recv=%d csw=%d pageins=%d threads=%d running=%d valid=%u\n",
@@ -517,7 +537,7 @@ main(int argc, char **argv)
                     }
                 }
                 if (now[i].time > then) {
-					shares[n].pid = now[i].pid;
+					shares[n].pid = now[i].pid;shares[n].index=i;
 					shares[n].time = now[i].time - then;
 					all += shares[n].time;
 					n++;
@@ -538,7 +558,7 @@ main(int argc, char **argv)
 				if (percent < 1) {
 					break;
 				}
-				proc_name(shares[i].pid, name, sizeof(name));
+				p1596_name(shares[i].index,name,sizeof(name));
                 if(p1571_cpu_on && !strcmp(name,"PosterBoard"))poster84=shares[i].pid;
                 if(p1562_cpu_on && (strstr(name,"Poster") || !strcmp(name,"PosterBoard")))p1562_poster_percent+=percent;
                 if(p1571_cpu_on)for(unsigned c82=0;c82<6;c82++)
@@ -553,6 +573,20 @@ main(int argc, char **argv)
 				shown++;
 			}
 			printf("\n");
+            /* Existing sample, all processes, early or late. No extra
+             * proc_listpids or taskinfo read. Bound extra output; first
+             * two hot boot rows remain useful even when guard later stops. */
+            unsigned bucket96=boot85<50?0:boot85<290?1:2;
+            if(p1596_on&&span>0&&p1596_bursts[bucket96]<(bucket96==2?6u:4u)&&(double)all/span>=2.0){
+                p1596_bursts[bucket96]++;
+                printf("p1596-cpu-burst: at=%llu prior=%llu span=%llu ticks=%llu count=%d shown=%u scope=existing_process_look_not_full_cpu\n",(unsigned long long)at,(unsigned long long)before,(unsigned long long)(at-before),(unsigned long long)all,count,shown);
+                for(int z=0;z<n&&z<5;z++){
+                    const struct sample *a=&now[shares[z].index];char label[64]="?";
+                    p1596_name(shares[z].index,label,sizeof(label));
+                    for(unsigned q=0;label[q];q++)if((unsigned char)label[q]<=32||label[q]=='=')label[q]='_';
+                    printf("p1596-cpu-top: at=%llu pid=%d proc=%s ticks=%llu identity=%llu scope=existing_pid_share_birth_inclusive\n",(unsigned long long)at,a->pid,label,(unsigned long long)shares[z].time,(unsigned long long)a->identity85);
+                }
+            }
             /* c63 reserves a boot-age window even if an idle pair is
              * incomplete; discard that baseline before fast sampling. */
             if(p1560_cpu_on && (p1563_cpu_on || p1552_looks>=8u || (p1561_cpu_on && !(p1552_looks%2u))) && span>0){
@@ -651,7 +685,7 @@ main(int argc, char **argv)
                         if(!poster84 && !poster_search84){
                             poster_search84=true;
                             for(int i84=0;i84<count && i84<256;i84++){char n84[64]={0};
-                                if(proc_name(now[i84].pid,n84,sizeof(n84))>0 && !strcmp(n84,"PosterBoard")){poster84=now[i84].pid;break;}}
+                                if(p1596_name(i84,n84,sizeof(n84))>0 && !strcmp(n84,"PosterBoard")){poster84=now[i84].pid;break;}}
                         }
                         p1584_poster_threads(poster84,event84,boot84,timebase.numer,timebase.denom);
                     }
@@ -702,6 +736,8 @@ main(int argc, char **argv)
                 if(keep){p1557_retry_looks++;p1552_next_look=look+1u;}
                 else {p1552_prev_n=0;p1552_prev_at=0;p1557_retry_looks=0;}
             }
+            if(p1596_on&&p1596_name_reports<16u){p1596_name_reports++;
+                printf("p1596-name-cache: at=%llu calls=%u reused=%u scope=within_same_look\n",(unsigned long long)at,p1596_name_calls,p1596_name_hits);}
 			printf("cputop-meta: ticks=%llu sample_ticks=%llu processes=%d truncated=%u\n",
 			    (unsigned long long)at,(unsigned long long)(mach_absolute_time()-sample_begin),count,bytes>=(int)sizeof(pids)?1u:0u);
 		}

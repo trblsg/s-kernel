@@ -108,6 +108,25 @@ volatile uint64_t hakios_p124_irq[8][1020],hakios_p124_vtimer[8];
 volatile uint64_t hakios_p124_wfi_hist[8][5];
 volatile uint64_t hakios_p124_wfi_bounds[4];
 #include "hakios_p125_impl.h"
+/* P1596: three never-reused short observation windows. No wakeups,
+ * MMIO, new timer or changed idle instruction. At deadline the governor
+ * closes the gate and waits for existing short writers without spinning.
+ * Completed WFI intervals only; a crossing interval is not residency. */
+volatile uint32_t hakios_p1596_idle_active,hakios_p1596_idle_writers[3];
+volatile uint64_t hakios_p1596_idle_end,hakios_p1596_idle_counts[3][8][6];
+static unsigned p1596_idle_claim(unsigned cpu,uint64_t at){
+    unsigned slot=__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_ACQUIRE);
+    if(!slot||slot>3||cpu>=8)return 0;
+    if(!at)at=mach_absolute_time();
+    if(at>=__atomic_load_n(&hakios_p1596_idle_end,__ATOMIC_ACQUIRE))return 0;
+    __atomic_fetch_add(&hakios_p1596_idle_writers[slot-1],1,__ATOMIC_ACQ_REL);
+    if(slot!=__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_ACQUIRE)||
+       at>=__atomic_load_n(&hakios_p1596_idle_end,__ATOMIC_ACQUIRE)){
+        __atomic_fetch_sub(&hakios_p1596_idle_writers[slot-1],1,__ATOMIC_RELEASE);return 0;
+    }
+    return slot;
+}
+static void p1596_idle_done(unsigned slot){__atomic_fetch_sub(&hakios_p1596_idle_writers[slot-1],1,__ATOMIC_RELEASE);}
 #include "hakios_p1588_impl.h"
 /* P12.4.1: classify actual software timer service and deadline requests.
  * Overlapping reasons are counted independently; no callback/deadline changes.
@@ -119,6 +138,8 @@ void hakios_p1241_pop_observe(unsigned cpu,uint64_t deadline,uint64_t now,unsign
 void
 hakios_p1241_timer_observe(unsigned cpu,unsigned reasons)
 {
+    unsigned slot=p1596_idle_claim(cpu,0);
+    if(slot){__atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][4],1,__ATOMIC_RELAXED);p1596_idle_done(slot);}
     if(!__atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED) || cpu>=8)return;
     __atomic_fetch_add(&hakios_p1241_timer[cpu][0],1,__ATOMIC_RELAXED);
     for(unsigned i=0;i<3;i++)
@@ -129,6 +150,8 @@ hakios_p1241_timer_observe(unsigned cpu,unsigned reasons)
 void
 hakios_p1241_pop_observe(unsigned cpu,uint64_t deadline,uint64_t now,unsigned ticks)
 {
+    unsigned slot=p1596_idle_claim(cpu,now);
+    if(slot){__atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][5],1,__ATOMIC_RELAXED);p1596_idle_done(slot);}
     if(!__atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED) || cpu>=8)return;
     __atomic_fetch_add(&hakios_p1241_timer[cpu][6],1,__ATOMIC_RELAXED);
     if(deadline<=now)__atomic_fetch_add(&hakios_p1241_timer[cpu][7],1,__ATOMIC_RELAXED);
@@ -143,6 +166,14 @@ hakios_p124_irq_observe(int cpu,uint32_t intid,bool timer)
     if(cpu>=0 && cpu<8 && intid<1020 && hakios_p125_active()){
         if(timer)hakios_p125_inc((unsigned)cpu,P125_IRQ27,1);
         if(hakios_p127_mode() || (__atomic_load_n(&hakios_p12753_observe,__ATOMIC_ACQUIRE) && hakios_p125_active()))__atomic_fetch_add(&hakios_p127_irq[cpu][intid<16?0:intid<32?1:2],1,__ATOMIC_RELAXED);
+    }
+    if(cpu>=0&&cpu<8&&intid<1020){
+        unsigned slot=p1596_idle_claim((unsigned)cpu,0);
+        if(slot){
+            __atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][2],1,__ATOMIC_RELAXED);
+            if(timer)__atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][cpu][3],1,__ATOMIC_RELAXED);
+            p1596_idle_done(slot);
+        }
     }
     if(!__atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED) ||
         cpu<0 || cpu>=8 || intid>=1020)return;
@@ -695,7 +726,8 @@ cpu_idle(void)
 		 * Sampling is opt-in because even two timestamps cost energy. */
 		uint64_t p12_began = 0;
         uint64_t p1274_end=__atomic_load_n(&hakios_p1274_deadline,__ATOMIC_ACQUIRE);
-		if ((p12_probe || p127_probe || p1274_end) && p12_id < 8)
+        unsigned p1596_slot=__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_ACQUIRE);
+		if ((p12_probe || p127_probe || p1274_end || p1596_slot) && p12_id < 8)
 			p12_began = mach_absolute_time();
 #if HAS_RETENTION_STATE
 		arm64_retention_wfi();
@@ -705,6 +737,16 @@ cpu_idle(void)
 		if (p12_began && p12_id < 8) {
 			uint64_t p12_ended = mach_absolute_time();
 			if (p12_ended >= p12_began) {
+                if(p1596_slot && p1596_slot==__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_ACQUIRE)){
+                    unsigned slot=p1596_idle_claim(p12_id,p12_ended);
+                    if(slot){
+                        if(slot==p1596_slot){
+                            __atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][p12_id][0],1,__ATOMIC_RELAXED);
+                            __atomic_fetch_add(&hakios_p1596_idle_counts[slot-1][p12_id][1],p12_ended-p12_began,__ATOMIC_RELAXED);
+                        }
+                        p1596_idle_done(slot);
+                    }
+                }
                 if(p1274_end && p12_began<p1274_end &&
                     p1274_writer_enter(p12_began)){
                     uint64_t end=p12_ended<p1274_end?p12_ended:p1274_end;

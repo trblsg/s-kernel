@@ -46,6 +46,17 @@ struct p1594_bin {
 static struct p1594_bin p1594_bins[P1589_PHASES][P1594_KINDS][P1594_BINS];
 static unsigned p1594_drops[P1589_PHASES][P1594_KINDS];
 static unsigned p1588_phase,p1588_event;
+static uint64_t p1596_generic_calls[2][P1588_TARGETS];
+unsigned hakios_p1596_generic_pick(unsigned event,unsigned excluded);
+unsigned hakios_p1596_generic_pick(unsigned event,unsigned excluded){
+    if(event<1||event>2)return P1588_TARGETS;
+    unsigned best=P1588_TARGETS;uint64_t top=0;
+    for(unsigned i=0;i<P1588_TARGETS;i++){
+        uint64_t n=__atomic_load_n(&p1596_generic_calls[event-1][i],__ATOMIC_RELAXED);
+        if(!(excluded&(1u<<i))&&n>top){best=i;top=n;}
+    }
+    return best;
+}
 static uint64_t p1591_poster_work;
 uint64_t hakios_p1591_poster_work(void);
 uint64_t hakios_p1591_poster_work(void){return __atomic_load_n(&p1591_poster_work,__ATOMIC_RELAXED);}
@@ -154,7 +165,7 @@ static void p1594_scalar(unsigned slot,unsigned kind,unsigned code,uint64_t comm
 static unsigned p1588_find(struct proc *proc,unsigned phase){
     if(!proc || phase<1 || phase>P1589_PHASES)return 0;
     unsigned i=p1593_target(proc->p_comm);
-    if(i<P1588_TARGETS && (phase<3 || i<=11)){
+    if(i<P1588_TARGETS && (phase<5 || i<=11)){
         struct p1588_cohort *c=&p1588_cohorts[phase-1][i];
         /* Once first identity is published, never issue another CAS on
          * the shared cohort for every syscall. Preserve mixed detection,
@@ -314,6 +325,7 @@ unsigned hakios_p1588_sys_begin(struct proc *proc,unsigned code,unsigned long lo
     unsigned target=(slot-1)%P1588_TARGETS;
     if(phase>=2&&target>=4&&target<=11)__atomic_fetch_add(&p1591_poster_work,1,__ATOMIC_RELAXED);
     uint64_t old=__atomic_fetch_add(&c->sys[code].calls,1,__ATOMIC_RELAXED);
+    if(phase==3||phase==4)__atomic_fetch_add(&p1596_generic_calls[phase-3][target],1,__ATOMIC_RELAXED);
     /* Sparse, bounded actual stacks for repeated syscalls, not an IRQ walk.
      * Stack observation is excluded from the following syscall timing. */
     if(old==127 || old==511 || old==2047 || (old&4095u)==4095u ||

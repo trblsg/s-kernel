@@ -73,7 +73,7 @@ function xattrs(s){
  }
  return s;
 }
-export function apply(root,retireXattr=false){
+export function apply(root,retireXattr=false,retireAll=false){
  const specs=[
  ['bsd/vfs/vfs_attrlist.c','206dfc157ad7d64f21242354dfbbab7aa9216e2fc4f67580ad529191805634f4',attrs],
  ['bsd/vfs/vfs_syscalls.c','a12d289cd073fd84e5ba5a979cad529a4f747e9e7c28725b88c478a6ecf28231',xattrs]
@@ -83,8 +83,8 @@ export function apply(root,retireXattr=false){
   // The fork builds a fresh pinned tree. Reapplication is refused;
   // no patching of an unverified vendor source or partial output.
   if(sha(s)!==pin)throw Error('P1594 source mismatch '+rel+' '+sha(s));
-  return [f,retireXattr&&fn===xattrs?s:fn(s)];
+  return [f,retireAll||(retireXattr&&fn===xattrs)?s:fn(s)];
  });
  for(const [f,s] of files){fs.writeFileSync(f,s);console.log('P1594 installed '+f);}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))apply(process.argv[2],process.argv[3]==='--retire-xattr');
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))apply(process.argv[2],process.argv[3]==='--retire-xattr',process.argv.includes('--retire-vfs'));

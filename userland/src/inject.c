@@ -1466,6 +1466,12 @@ static void p144_tap_note(unsigned phase,unsigned mask,unsigned held,unsigned mo
         (unsigned long long)(stamp && now>=stamp?now-stamp:UINT64_MAX),duration);
 }
 static IOHIDEventSystemClientRef hid_client;    /* input_thread()'s, once the touch screen is made */
+static dispatch_semaphore_t p1596_sensor_ready;
+/* Separate one-shot publication; never consume the existing ALS semaphore. */
+static void p1596_publish_hid(IOHIDEventSystemClientRef client){
+    __atomic_store_n(&hid_client,client,__ATOMIC_RELEASE);
+    if(p1596_sensor_ready)dispatch_semaphore_signal(p1596_sensor_ready);
+}
 
 static struct {
 	IOHIDServiceClientRef accel, light, proximity, gyro, compass;
@@ -1869,12 +1875,16 @@ sensors_thread(void *arg)
 	uint64_t lux_at = 0;
 
 	pthread_setname_np("redwood sensors");
-	while (hid_client == NULL) {
-		usleep(100000);
+	/* P1596: block until input has finished its existing service attempt.
+	 * A failed input attempt is also published; never poll forever. */
+	if(!p1596_sensor_ready){say("p1596-hid-ready: at=%llu pid=%d client=0 scope=missing_semaphore\n",(unsigned long long)mach_absolute_time(),getpid());return NULL;}
+	dispatch_semaphore_wait(p1596_sensor_ready,DISPATCH_TIME_FOREVER);
+	if(!__atomic_load_n(&hid_client,__ATOMIC_ACQUIRE)){
+	    say("p1596-hid-ready: at=%llu pid=%d client=0 scope=input_attempt_finished\n",(unsigned long long)mach_absolute_time(),getpid());
+	    return NULL;
 	}
+	say("p1596-hid-ready: at=%llu pid=%d client=1 scope=input_attempt_finished\n",(unsigned long long)mach_absolute_time(),getpid());
 	make_sensor_services();
-    /* Avoid a separate profiler dylib constructor in backboardd. */
-    if(p1558_input_on)p1589_image_map();
     const unsigned capacity=p1553_input_on?P1553_BATCH:1u;
     for(;;){
         ssize_t n=read(device,samples,capacity*sizeof(samples[0]));
@@ -1976,6 +1986,7 @@ static void
 sensors_start(void)
 {
 	pthread_t thread;
+	if(!p1596_sensor_ready)return;
 	int device = open(HAKIOS_SENSORS_DEVICE, O_RDWR);
 
 	if (device < 0 && (device = open(HAKIOS_SENSORS_DEVICE, O_RDONLY)) < 0) {
@@ -2088,6 +2099,7 @@ input_thread(__unused void *arg)
 	device = open(HAKIOS_TOUCH_DEVICE, O_RDONLY);
 	if (device < 0) {
 		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+		p1596_publish_hid(NULL);
 		return NULL;
 	}
 	sleep(3);                       /* let backboardd get as far as starting its event server */
@@ -2109,8 +2121,8 @@ input_thread(__unused void *arg)
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false, NULL);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
-	hid_client = client;            /* the sensors' services are made on it too (sensors_thread()) */
-	dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
+	p1596_publish_hid(client);      /* sensors use the already-created client */
+	if(input_services_made)dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
 	if (screen == NULL) {
 		return NULL;
 	}
@@ -2150,9 +2162,10 @@ input_start(void)
 	pthread_t thread;
 
 	input_services_made = dispatch_semaphore_create(0);
+	p1596_sensor_ready=dispatch_semaphore_create(0);
 	if (pthread_create(&thread, NULL, input_thread, NULL) == 0) {
 		pthread_detach(thread);
-	}
+	}else p1596_publish_hid(NULL);
 }
 
 /* ---- containermanagerd ---------------------------------------------------------------------------- */
@@ -2350,6 +2363,9 @@ hakios_init(void)
         }
         size=sizeof(arguments)-1;
         if(p1553_input_on)say("p1553-input: sensor batch=8 producer observation=16 no rate change\n");
+        /* P1595 first process aborted before sensor setup completed.
+         * Capture exact main/cache provenance before any HID service launch. */
+        if(p1558_input_on)p1589_image_map();
 
 		/*
 		 * Boot-arg ca_vbl=1: CoreAnimation's frame clock from the display driver's refresh

@@ -52,6 +52,8 @@ static bool interrupts=true;
 static bool ml_set_interrupts_enabled(bool v){bool old=interrupts;interrupts=v;return old;}
 static bool ml_get_interrupts_enabled(void){return interrupts;}
 static uint64_t wall=1000000,cpu_ticks=100;
+static volatile uint32_t hakios_p1596_idle_active;
+static volatile uint64_t hakios_p1596_idle_end;
 static uint64_t mach_absolute_time(void){return wall;}
 static uint64_t recount_current_thread_time_mach(void){assert(!interrupts);return cpu_ticks;}
 struct backtrace_user_info {unsigned btui_info;int btui_error;};

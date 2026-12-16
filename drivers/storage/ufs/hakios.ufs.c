@@ -463,6 +463,19 @@ static int p15371_irq_boot_window(__unused struct sysctl_oid *o,__unused void *a
 SYSCTL_PROC(_kern_hakios,OID_AUTO,p15371_irq_boot_window,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_KERN,NULL,0,p15371_irq_boot_window,"A","Boot IRQ activation bracket and cumulative wait counters");
 bool hakios_p124_ufs_busy(void);
 bool hakios_p124_ufs_busy(void) { return ufs_write_busy || __atomic_load_n(&p124_native_inflight,__ATOMIC_ACQUIRE)!=0; }
+/* Read-only witness of loader/native transport. Wall time is service
+ * duration, not CPU0 busy time or energy. Existing counters only. */
+void hakios_p1596_ufs_snapshot(uint64_t out[8]);
+void hakios_p1596_ufs_snapshot(uint64_t out[8]){
+    out[0]=__atomic_load_n(&ufs_requests,__ATOMIC_RELAXED);
+    out[1]=__atomic_load_n(&nufs_sum.reads_native,__ATOMIC_RELAXED);
+    out[2]=__atomic_load_n(&nufs_sum.reads_loader,__ATOMIC_RELAXED);
+    out[3]=__atomic_load_n(&ufs_writes,__ATOMIC_RELAXED);
+    out[4]=__atomic_load_n(&p124_read_ticks,__ATOMIC_RELAXED);
+    out[5]=__atomic_load_n(&p124_write_ticks,__ATOMIC_RELAXED);
+    out[6]=(hakios_p124_loader_gone()?1u:0u)|(hakios_loader_core_taken()?2u:0u)|(hakios_p124_ufs_safe()?4u:0u)|(hakios_p124_ufs_busy()?8u:0u)|(ufs_nufs_on?16u:0u);
+    out[7]=__atomic_load_n(&p124_native_inflight,__ATOMIC_ACQUIRE);
+}
 unsigned hakios_p12712_ufs_state(void);
 unsigned hakios_p12712_ufs_state(void){return (__atomic_load_n(&p12_read_inflight,__ATOMIC_ACQUIRE)?1u:0u)|(__atomic_load_n(&p12_write_inflight,__ATOMIC_ACQUIRE)?2u:0u)|(ufs_write_busy?4u:0u)|(__atomic_load_n(&p124_native_inflight,__ATOMIC_ACQUIRE)?8u:0u);}
 static int

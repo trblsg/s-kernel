@@ -18,9 +18,13 @@ static uint64_t p1588_seen[P1588_CPUS],p1588_kept[P1588_CPUS],p1588_idle[P1588_C
 void hakios_p1588_irq(unsigned cpu,unsigned mode,unsigned long long pc,unsigned long long lr);
 void hakios_p1588_irq(unsigned cpu,unsigned mode,unsigned long long pc,unsigned long long lr){
     unsigned phase=hakios_p1588_phase();
-    if(!phase || cpu>=P1588_CPUS)return;
-    __atomic_fetch_add(&p1588_seen[cpu],1,__ATOMIC_RELAXED);
+    if(cpu>=P1588_CPUS)return;
+    /* IRQ-only idle windows must not activate the BSD syscall tables. */
+    if(!phase && __atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_ACQUIRE))phase=7;
+    if(!phase)return;
     uint64_t now=mach_absolute_time();
+    if(phase==7&&now>=__atomic_load_n(&hakios_p1596_idle_end,__ATOMIC_ACQUIRE))return;
+    __atomic_fetch_add(&p1588_seen[cpu],1,__ATOMIC_RELAXED);
     /* S9 26MHz monotonic clock. Existing IRQs may be sparse or biased. */
     if(now-p1588_last[cpu]<260000u)return;
     p1588_last[cpu]=now;

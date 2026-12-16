@@ -57,7 +57,7 @@ fork_checkout() {
 			node "$HERE/p1584-vm-entry.mjs" osfmk/vm/vm_user.c || return 1
 			node "$HERE/p1585-pmap.mjs" osfmk/arm/pmap/pmap.c || return 1
 			node "$HERE/p1588-profiler.mjs" bsd/dev/arm/systemcalls.c osfmk/arm64/sleh.c osfmk/ipc/mach_msg.c bsd/vfs/vfs_lookup.c || return 1
-			node "$HERE/p1594-prb-fs.mjs" . --retire-xattr || return 1
+			node "$HERE/p1594-prb-fs.mjs" . --retire-xattr --retire-vfs || return 1
 			node "$HERE/p1595-class-d.mjs" . || return 1
 		fi
 	fi

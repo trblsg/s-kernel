@@ -2390,6 +2390,7 @@ stat_line(uint64_t seconds, uint64_t now, bool active)
 
 /* P1588 observes the existing 40ms governor; no extra timer or worker. */
 extern unsigned hakios_p1588_phase(void);
+extern unsigned hakios_p1588_sys_phase(void);
 extern void hakios_p1588_set_phase(unsigned);
 extern void hakios_p1588_set_event(unsigned);
 extern void hakios_p1588_dump_pc(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
@@ -2397,24 +2398,28 @@ extern void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*)(const char 
 extern void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern uint64_t hakios_p1591_poster_work(void);
 extern uint64_t hakios_p1595_wake_at(void);
+extern unsigned hakios_p1596_generic_pick(unsigned,unsigned);
+static void p1596_tick(uint64_t now,uint64_t ms);
 static void p1588_tick(uint64_t now){
     if(!p1463_repair_boot || !p1568_on)return;
     uint64_t ns=0;absolutetime_to_nanoseconds(now,&ns);uint64_t ms=ns/NSEC_PER_MSEC;
     unsigned phase=ms>=8000u && ms<50000u?1u:ms>=290000u && ms<450000u?2u:0u;
     static unsigned prev,boot_cursor,event_mask,active_event,burst_stage,baseline_cursor;
+    static unsigned generic_seen96;
     static uint64_t next_pc_ms,next_dump_ms,burst_ms,quiet_ms,last_event_ms,event_until,burst_ticks;
     static uint64_t last_work,poster_quiet_ms,last_poster_ms;
     static uint64_t wake_seen95;static unsigned wake_budget95=4;
     static unsigned event_cursor[4],boot_full_cursor;
     static bool armed=true,poster_armed=true;
     static const unsigned boot_targets[]={0,1,2,3,4,12,13,14,15};
-    static const unsigned late_targets[]={4,3,5,6,7,8,9,10,11,2,1};
+    static const unsigned late_targets[]={4,3,5,6,7,8,9,10,11,2,1,0,12,13,14,15};
     if(phase!=prev){
         hakios_p1588_set_phase(phase);
         say("p1588-phase: at=%llu phase=%u previous=%u scope=existing_governor_windows\n",(unsigned long long)now,phase,prev);
         prev=phase;
     }
     if(event_until && ms>=event_until){hakios_p1588_set_event(0);event_until=0;burst_stage=0;active_event=0;}
+    p1596_tick(now,ms);
     uint64_t work_total=hakios_p1591_poster_work(),work_delta=work_total-last_work;
     last_work=work_total;
     unsigned work=work_delta>0xffffffffu?0xffffffffu:(unsigned)work_delta;
@@ -2464,7 +2469,7 @@ static void p1588_tick(uint64_t now){
         /* A real Poster crossing may preempt a generic event, never a
          * Poster event. Its closed table is retained for quiet draining. */
         if(pick && (!event_until || (pick>=3&&active_event<3))){
-            event_mask|=1u<<(pick-1);active_event=pick;
+            event_mask|=1u<<(pick-1);active_event=pick;generic_seen96=0;
             burst_ms=ms;last_event_ms=ms;burst_stage=1;armed=false;
             if(pick>=3){poster_armed=false;last_poster_ms=ms;}
             hakios_p1588_set_event(pick);event_until=ms+1000u;burst_ticks=now;
@@ -2478,9 +2483,17 @@ static void p1588_tick(uint64_t now){
             hakios_p1589_dump_edges(active_event,burst_ticks,now,say);
             burst_stage=2;
         }else if(burst_stage==2 && ms-burst_ms>=240u){
-            hakios_p1588_dump_sys(2u+active_event,4,1,say);burst_stage=3;
+            if(active_event<3){
+                unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
+                if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
+            }else hakios_p1588_dump_sys(2u+active_event,4,1,say);
+            burst_stage=3;
         }else if(burst_stage==3 && ms-burst_ms>=360u){
-            hakios_p1588_dump_sys(2u+active_event,3,1,say);burst_stage=0;
+            if(active_event<3){
+                unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
+                if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
+            }else hakios_p1588_dump_sys(2u+active_event,3,1,say);
+            burst_stage=0;
         }
     }
     /* No event table reuse. Drain newest closed event first, one cohort per
@@ -3005,6 +3018,71 @@ SYSCTL_QUAD(_kern_hakios,OID_AUTO,p127148_gov_choices,CTLFLAG_RD|CTLFLAG_LOCKED|
 
 #include "hakios.p12713_ufs.h"
 #include "hakios.p1533_floor.h"
+
+/* Boot/idle observation on the already-running governor. No new hardware
+ * accesses, power state, timer, governor writer or UFS wait. Each short
+ * WFI/IRQ window is owned once, closes on any loss of quiet/thermal gate,
+ * and is drained only after admitted short writers have finished. */
+extern volatile uint32_t hakios_p1596_idle_active,hakios_p1596_idle_writers[3];
+extern volatile uint64_t hakios_p1596_idle_end,hakios_p1596_idle_counts[3][8][6];
+extern void hakios_p1596_ufs_snapshot(uint64_t out[8]);
+static void p1596_tick(uint64_t now,uint64_t ms){
+    static unsigned attempted,active,drain,reason;
+    static uint64_t begin,end,closed,next;
+    unsigned slot=ms>=60000u&&ms<100000u?1:ms>=125000u&&ms<215000u?2:ms>=300000u&&ms<445000u?3:0;
+    bool stage_due=ms>=14000u&&ms<470000u&&ms>=next;
+    if(!active&&!drain&&!stage_due&&(!slot||(attempted&(1u<<(slot-1)))))return;
+    bool fresh=clusters[1].temp_mc>0&&clusters[0].temp_mc>0&&hakios_exynos_tmu_age_ms()<=2000;
+    bool cool=fresh&&clusters[1].temp_mc<64000&&clusters[0].temp_mc<64000;
+    if(stage_due){
+        next=ms+(ms<80000u?5000u:15000u);
+        unsigned refs=__atomic_load_n(&p1533_ufs_refs,__ATOMIC_ACQUIRE);
+        uint64_t last=__atomic_load_n(&p1533_ufs_last,__ATOMIC_ACQUIRE),u[8]={0};
+        hakios_p1596_ufs_snapshot(u);
+        unsigned guard=cool?p1533_guard(1,now,true):0xffffffffu;
+        say("p1596-stage: at=%llu big=%d little=%d age_ms=%u fresh=%u big_khz=%u little_khz=%u big_mhz=%u little_mhz=%u big_load=%u little_load=%u floor_state=%u floor_guard=%u refs=%u scope=cached_governor_not_watts\n",
+            (unsigned long long)now,clusters[1].temp_mc,clusters[0].temp_mc,(unsigned)hakios_exynos_tmu_age_ms(),(unsigned)fresh,
+            clusters[1].cur,clusters[0].cur,clusters[1].measured,clusters[0].measured,clusters[1].sum_now,clusters[0].sum_now,
+            __atomic_load_n(&p1533_phase,__ATOMIC_ACQUIRE),guard,refs);
+        say("p1596-ufs: at=%llu req=%llu native=%llu loader=%llu writes=%llu read_ticks=%llu write_ticks=%llu flags=%u inflight=%u last_io=%llu scope=cumulative_service_not_cpu0\n",
+            (unsigned long long)now,(unsigned long long)u[0],(unsigned long long)u[1],(unsigned long long)u[2],(unsigned long long)u[3],
+            (unsigned long long)u[4],(unsigned long long)u[5],(unsigned)u[6],(unsigned)u[7],(unsigned long long)last);
+        say("p1596-bus: at=%llu sample=%llu valid=%u mif=%u int=%u intcam=%u cam=%u disp=%u aud=%u scope=existing_cache_only\n",
+            (unsigned long long)now,(unsigned long long)__atomic_load_n(&p127_bus_at,__ATOMIC_ACQUIRE),__atomic_load_n(&p127_bus_valid,__ATOMIC_ACQUIRE),
+            __atomic_load_n(&p127_bus_khz[0],__ATOMIC_RELAXED),__atomic_load_n(&p127_bus_khz[1],__ATOMIC_RELAXED),__atomic_load_n(&p127_bus_khz[2],__ATOMIC_RELAXED),
+            __atomic_load_n(&p127_bus_khz[3],__ATOMIC_RELAXED),__atomic_load_n(&p127_bus_khz[4],__ATOMIC_RELAXED),__atomic_load_n(&p127_bus_khz[5],__ATOMIC_RELAXED));
+    }
+    if(!active&&!drain&&(!slot||(attempted&(1u<<(slot-1)))))return;
+    unsigned why=0;
+    if(!cool)why|=1;
+    if(clusters[0].sum_now+clusters[1].sum_now>=80u)why|=2;
+    if(!hakios_p123_input_quiet(now)||frames_moving(now)||touch_held(now)||hakios_display_requested_on()!=1)why|=4;
+    if(p1533_busy()||hakios_p127_mode()||__atomic_load_n(&hakios_p1274_deadline,__ATOMIC_ACQUIRE)||
+       __atomic_load_n(&hakios_p12_wfi_probe_enable,__ATOMIC_RELAXED)||hakios_p1588_sys_phase()>2)why|=8;
+    if(active&&(why||now>=end)){
+        __atomic_store_n(&hakios_p1596_idle_active,0,__ATOMIC_RELEASE);
+        reason=why;closed=now;drain=active;active=0;
+    }
+    if(drain){
+        if(!cool||__atomic_load_n(&hakios_p1596_idle_writers[drain-1],__ATOMIC_ACQUIRE))return;
+        say("p1596-idle-window: slot=%u at=%llu begin=%llu end=%llu closed=%llu reason=%u scope=completed_wfi_not_deep_idle\n",
+            drain,(unsigned long long)now,(unsigned long long)begin,(unsigned long long)end,(unsigned long long)closed,reason);
+        for(unsigned cpu=0;cpu<8;cpu++){
+            uint64_t v[6];for(unsigned j=0;j<6;j++)v[j]=__atomic_load_n(&hakios_p1596_idle_counts[drain-1][cpu][j],__ATOMIC_RELAXED);
+            say("p1596-idle-core: slot=%u cpu=%u phys_valid=%u phys=%u wfi=%llu wfi_ticks=%llu irq=%llu timer_irq=%llu timer_service=%llu setpop=%llu scope=completed_intervals\n",
+                drain,cpu,__atomic_load_n(&hakios_p124_phys_valid[cpu],__ATOMIC_ACQUIRE),__atomic_load_n(&hakios_p124_phys[cpu],__ATOMIC_RELAXED),
+                (unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3],(unsigned long long)v[4],(unsigned long long)v[5]);
+        }
+        if(!reason&&now>=closed&&now-closed<=p1274_ticks_ms(200)&&now>=begin)
+            hakios_p1588_dump_pc(drain==3?2:7,now,now-begin,say);
+        drain=0;return;
+    }
+    if(active||why)return;
+    if(!slot||(attempted&(1u<<(slot-1))))return;
+    attempted|=1u<<(slot-1);active=slot;begin=now;end=now+p1274_ticks_ms(2000);
+    __atomic_store_n(&hakios_p1596_idle_end,end,__ATOMIC_RELEASE);
+    __atomic_store_n(&hakios_p1596_idle_active,slot,__ATOMIC_RELEASE);
+}
 
 /* A native reservation sets io_abort before waking boost_event. The
  * ordinary boost predicate does not cover it. Check after wait assertion
