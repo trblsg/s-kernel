@@ -176,6 +176,45 @@ hakios_hsi2c_reset(struct hakios_hsi2c *bus)
 	wr(r, CONF, rd(r, CONF) | CONF_AUTO);
 }
 
+/* P1598: per-controller transfer observations, never retain bus pointers.
+ * Counts are cumulative and independently atomic, not synchronized samples.
+ * No clock, IRQ, timeout or STOP/repeated-start policy changes. */
+struct p1598_hsi_row { uint64_t key,calls,bytes,polls,stop_polls,ticks,errors,saved; };
+static struct p1598_hsi_row p1598_hsi[16];
+static uint64_t p1598_hsi_drop;
+static void p1598_hsi_note(uint64_t key,uint32_t len,uint64_t polls,uint64_t stop_polls,uint64_t ticks,bool error,unsigned saved){
+    if(key)for(unsigned i=0;i<16;i++){
+        struct p1598_hsi_row *b=&p1598_hsi[i];
+        uint64_t old=__atomic_load_n(&b->key,__ATOMIC_ACQUIRE);
+        if(!old){uint64_t zero=0;if(__atomic_compare_exchange_n(&b->key,&zero,key,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))old=key;else old=zero;}
+        if(old!=key)continue;
+        __atomic_fetch_add(&b->calls,1,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->bytes,len,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->polls,polls,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->stop_polls,stop_polls,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->ticks,ticks,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->errors,(unsigned)error,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->saved,saved,__ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_fetch_add(&p1598_hsi_drop,1,__ATOMIC_RELAXED);
+}
+void hakios_p1598_hsi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1598_hsi_report(uint64_t at,int (*say)(const char *,...)){
+    for(unsigned i=0;i<16;i++){
+        struct p1598_hsi_row *b=&p1598_hsi[i];
+        uint64_t key=__atomic_load_n(&b->key,__ATOMIC_ACQUIRE);
+        if(!key)continue;
+        say("p1598-hsi: at=%llu pa=%llx calls=%llu bytes=%llu polls=%llu stop_polls=%llu ticks=%llu errors=%llu saved=%llu scope=cumulative_wall_not_cpu\n",
+            (unsigned long long)at,(unsigned long long)key,
+            (unsigned long long)__atomic_load_n(&b->calls,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&b->bytes,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->polls,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&b->stop_polls,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->ticks,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&b->errors,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->saved,__ATOMIC_RELAXED));
+    }
+    say("p1598-hsi-summary: at=%llu dropped=%llu scope=bounded_controller_keys\n",(unsigned long long)at,(unsigned long long)__atomic_load_n(&p1598_hsi_drop,__ATOMIC_RELAXED));
+}
+
 uint32_t
 hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8_t *buf, uint32_t len, bool stop)
 {
@@ -183,6 +222,9 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 	uint32_t trigger = len < 8 ? len : 8, done = 0, status = 0;
 	uint64_t deadline;
 	bool late = false;
+    uint64_t began=mach_absolute_time(),polls=0,stop_polls=0;
+    bool observe=began<125ull*26000000ull;
+    unsigned saved=0;
 
 	bus->transfers++;
 	wr(r, INT_STAT, rd(r, INT_STAT));
@@ -196,6 +238,7 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 	/* a second at most, by the clock */
 	for (deadline = deadline_us(1000000);;) {
 		uint32_t fifo = rd(r, FIFO_STAT);
+        if(observe)polls++;
 
 		status = rd(r, INT_STAT);
 		if (status & INT_ERRORS) {
@@ -204,6 +247,8 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 		if (reading) {
 			while (done < len && !(fifo & RX_EMPTY)) {
 				buf[done++] = (uint8_t)rd(r, RX_DATA);
+                /* Last byte exits immediately; its FIFO status is unused. */
+                if(done==len){saved++;break;}
 				fifo = rd(r, FIFO_STAT);
 			}
 			if (done == len) {
@@ -225,7 +270,9 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 	}
 	/* after a STOP: the master no longer busy (the target may stretch the clock); without one it holds the bus */
 	for (deadline = deadline_us(100000); stop && (rd(r, TRANS_STATUS) & MASTER_BUSY) && mach_absolute_time() < deadline;) {
+        if(observe)stop_polls++;
 	}
+    if(observe)p1598_hsi_note(bus->regs_pa,len,polls,stop_polls,mach_absolute_time()-began,(status&INT_ERRORS)||late,saved);
 	if ((status & INT_ERRORS) || late) {
 		bus->errors++;
 		bus->last_error = (status & INT_ERRORS) ? (status & INT_ERRORS) : 1;

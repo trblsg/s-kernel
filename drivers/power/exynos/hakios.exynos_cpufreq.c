@@ -3030,10 +3030,23 @@ extern volatile uint64_t hakios_p1597_timer[3][8][11],hakios_p1597_cb_drop[3][8]
 struct p1597_cb {uint64_t func,count;};
 extern struct p1597_cb hakios_p1597_cb[3][8][2][16];
 extern int hakios_p1597_cmu_snapshot(uint32_t out[7]);
+extern void hakios_p1598_hsi_report(uint64_t at,int (*say)(const char *,...));
+extern void hakios_p1598_spi_report(uint64_t at,int (*say)(const char *,...));
 static void p1596_tick(uint64_t now,uint64_t ms){
-    static unsigned attempted,active,drain,reason;
+    static unsigned attempted,active,drain,reason,bus_reported,skip_reported;
+    static unsigned refused[3];
     static uint64_t begin,end,closed,next;
-    unsigned slot=ms>=60000u&&ms<100000u?1:ms>=125000u&&ms<215000u?2:ms>=300000u&&ms<445000u?3:0;
+    unsigned slot=ms>=60000u&&ms<125000u?1:ms>=125000u&&ms<215000u?2:ms>=300000u&&ms<445000u?3:0;
+    /* Report at existing boot checkpoints, never add a timer. */
+    unsigned report=ms>=125000u?0u:ms>=80000u?4u:ms>=50000u?2u:ms>=19000u?1u:0u;
+    if(report && !(bus_reported&report) && clusters[1].temp_mc>0 && clusters[0].temp_mc>0 &&
+       clusters[1].temp_mc<68000 && clusters[0].temp_mc<66000 && hakios_exynos_tmu_age_ms()<=2000){
+        bus_reported|=report;hakios_p1598_hsi_report(now,say);hakios_p1598_spi_report(now,say);
+    }
+    const unsigned ends[3]={125000u,215000u,445000u};
+    for(unsigned i=0;i<3;i++)if(ms>=ends[i]&&!(attempted&(1u<<i))&&!(skip_reported&(1u<<i))){
+        skip_reported|=1u<<i;say("p1598-idle-skip: slot=%u at=%llu reasons=%u scope=never_admitted_union\n",i+1,(unsigned long long)now,refused[i]);
+    }
     bool stage_due=ms>=14000u&&ms<470000u&&ms>=next;
     if(!active&&!drain&&!stage_due&&(!slot||(attempted&(1u<<(slot-1)))))return;
     bool fresh=clusters[1].temp_mc>0&&clusters[0].temp_mc>0&&hakios_exynos_tmu_age_ms()<=2000;
@@ -3104,6 +3117,10 @@ static void p1596_tick(uint64_t now,uint64_t ms){
             say("p1597-cmu: slot=%u at=%llu error=%d valid=%u busc=%u bus1=%u disp=%u mif_pll=%u ddrphy2x=%u fsys0=%u scope=stable_cmu_not_domain_opp\n",drain,(unsigned long long)mach_absolute_time(),err,rates[6],rates[0],rates[1],rates[2],rates[3],rates[4],rates[5]);
         }
         drain=0;return;
+    }
+    if(slot&&why&&!(attempted&(1u<<(slot-1)))){
+        unsigned old=refused[slot-1];refused[slot-1]|=why;
+        if(!old)say("p1598-idle-refuse: slot=%u at=%llu reasons=%u scope=first_denial_not_terminal\n",slot,(unsigned long long)now,why);
     }
     if(active||why)return;
     if(!slot||(attempted&(1u<<(slot-1))))return;

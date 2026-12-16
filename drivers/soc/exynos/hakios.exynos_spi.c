@@ -211,11 +211,38 @@ hakios_exynos_spi_select(struct hakios_exynos_spi *bus, bool on)
 	wr(bus->regs, SLAVE_SEL, on ? 0 : SLAVE_SIG_INACT);
 }
 
+/* P1598: FIFO level is a count, not a boolean. The sole reader may
+ * consume up to the observed count; each packet is <= half the FIFO.
+ * An implausible count falls back to the original single-byte read. */
+static inline uint32_t p1598_spi_batch(uint32_t level,uint32_t remaining,uint32_t capacity){
+    if(level>capacity)level=1;
+    return level<remaining?level:remaining;
+}
+static uint64_t p1598_spi_calls,p1598_spi_bytes,p1598_spi_polls,p1598_spi_saved,p1598_spi_ticks,p1598_spi_errors;
+void hakios_p1598_spi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1598_spi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1598-spi: at=%llu calls=%llu bytes=%llu polls=%llu saved=%llu ticks=%llu errors=%llu scope=cumulative_all_spi_wall_not_cpu\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1598_spi_calls,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1598_spi_bytes,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1598_spi_polls,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1598_spi_saved,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1598_spi_ticks,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1598_spi_errors,__ATOMIC_RELAXED));
+}
+static void p1598_spi_note(uint64_t start,uint32_t len,uint64_t polls,uint64_t saved,bool failed){
+    if(start>=125ull*26000000ull)return;
+    __atomic_fetch_add(&p1598_spi_calls,1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1598_spi_bytes,len,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1598_spi_polls,polls,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1598_spi_saved,saved,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1598_spi_ticks,mach_absolute_time()-start,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1598_spi_errors,(unsigned)failed,__ATOMIC_RELAXED);
+}
+
 uint32_t
 hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
 	vm_offset_t r = bus->regs;
 	uint32_t done = 0;
+    uint64_t start=mach_absolute_time(),polls=0,saved=0;
 
 	bus->transfers++;
 	while (done < len) {
@@ -233,14 +260,17 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 		/* 10 ms at most for a FIFO's worth: at 100 kHz, 32 bytes take 2.6 ms */
 		for (deadline = deadline_us(10000);;) {
 			status = rd(r, STATUS);
+            polls++;
 			while (got < n && rx_level(bus, status)) {
-				uint8_t b = (uint8_t)rd(r, RX_DATA);
-
-				if (rx) {
-					rx[done + got] = b;
-				}
-				got++;
+                uint32_t batch=p1598_spi_batch(rx_level(bus,status),n-got,bus->fifo_bytes);
+                for(uint32_t i=0;i<batch;i++){
+                    uint8_t b=(uint8_t)rd(r,RX_DATA);
+                    if(rx)rx[done+got]=b;
+                    got++;
+                }
+                saved+=batch-1u;
 				status = rd(r, STATUS);
+                polls++;
 			}
 			if (got == n) {
 				break;
@@ -259,10 +289,12 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 				    rd(r, CH_CFG), rd(r, MODE_CFG), rd(r, SLAVE_SEL), status, rd(r, PACKET_CNT), rd(r, USI_CON));
 			}
 			flush(bus);
+            p1598_spi_note(start,len,polls,saved,true);
 			return bus->last_status;
 		}
 		done += n;
 	}
+    p1598_spi_note(start,len,polls,saved,false);
 	return 0;
 }
 
