@@ -2482,13 +2482,13 @@ static void p1588_tick(uint64_t now){
             hakios_p1588_dump_pc(2,now,15600000ull,say);
             hakios_p1589_dump_edges(active_event,burst_ticks,now,say);
             burst_stage=2;
-        }else if(burst_stage==2 && ms-burst_ms>=240u){
+        }else if(burst_stage==2 && ms-burst_ms>=(active_event>=3?180u:240u)){
             if(active_event<3){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
             }else hakios_p1588_dump_sys(2u+active_event,4,1,say);
             burst_stage=3;
-        }else if(burst_stage==3 && ms-burst_ms>=360u){
+        }else if(burst_stage==3 && ms-burst_ms>=(active_event>=3?270u:360u)){
             if(active_event<3){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
@@ -3045,6 +3045,8 @@ extern void hakios_p1601_wifi_report(uint64_t,int (*)(const char *,...));
 extern void hakios_p1601_touch_report(uint64_t,int (*)(const char *,...));
 extern void hakios_p1601_net_report(uint64_t,int (*)(const char *,...));
 extern void hakios_p1601_spi_report(uint64_t,int (*)(const char *,...));
+extern void hakios_p1602_shub_report(uint64_t,int (*)(const char *,...));
+extern void hakios_p1602_usb_report(uint64_t,int (*)(const char *,...));
 struct p1599_wait_row {uint64_t tid,owner,pid,site,arms,expires,stale,short_arms,zero_leeway;};
 extern struct p1599_wait_row hakios_p1599_wait[3][8][32];
 extern uint64_t hakios_p1599_wait_drop[3][8][2];
@@ -3060,6 +3062,7 @@ static void p1596_tick(uint64_t now,uint64_t ms){
         bus_reported|=report;hakios_p1598_hsi_report(now,say);hakios_p1598_spi_report(now,say);
         hakios_p1599_touch_report(now,say);hakios_p1599_spi_report(now,say);hakios_p1599_usb_report(now,say);
         hakios_p1600_shub_report(now,say);hakios_p1601_spi_report(now,say);
+        hakios_p1602_shub_report(now,say);hakios_p1602_usb_report(now,say);
     }
     const unsigned ends[3]={125000u,215000u,445000u};
     for(unsigned i=0;i<3;i++)if(ms>=ends[i]&&!(attempted&(1u<<i))&&!(skip_reported&(1u<<i))){
@@ -3159,6 +3162,7 @@ static void p1596_tick(uint64_t now,uint64_t ms){
         hakios_p1600_wifi_report(now,say);hakios_p1600_abox_report(now,say);hakios_p1600_shub_report(now,say);
         hakios_p1601_bt_report(now,say);hakios_p1601_wifi_report(now,say);
         hakios_p1601_touch_report(now,say);hakios_p1601_net_report(now,say);hakios_p1601_spi_report(now,say);
+        hakios_p1602_shub_report(now,say);hakios_p1602_usb_report(now,say);
         if(!reason&&now>=closed&&now-closed<=p1274_ticks_ms(200)&&now>=begin)
             hakios_p1588_dump_pc(drain==3?2:7,now,now-begin,say);
         /* Snapshot after writers drained, only if the quiet window completed

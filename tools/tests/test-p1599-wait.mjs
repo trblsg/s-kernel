@@ -10,7 +10,7 @@ const overlay=read('xnu/p125-timer-observer.py');
 const edits=JSON.parse(overlay.split("EDITS=json.loads(r'''")[1].split("''')")[0]);
 assert(edits['osfmk/kern/sched_prim.c'].some(x=>x[1].includes('hakios_p1599_wait_note(thread,thread->wait_timer_armed?1u:2u')));
 assert(edits['osfmk/kern/waitq.c'].some(x=>x[1].includes('hakios_p1599_wait_note(thread,0,deadline>now?deadline-now:0,leeway)')));
-for(const s of ['!cline.len','!pep[PEP_IN].active','!want_return','!want_restart','!hold_log_until','!(rd(GEVNTCOUNT)&GEVNTCOUNT_MASK)','n_events==events99'])assert(usb.includes(s));
+for(const s of ['cline.len || cline.overflow','(pep[PEP_IN].active?8u:0u)','!want_return','!want_restart','hold_log_until || p1522_hold_usb_quiescing','(rd(GEVNTCOUNT)&GEVNTCOUNT_MASK)','n_events!=events99','quiet99=deny==0'])assert(usb.includes(s));
 const c=`#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

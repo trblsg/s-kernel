@@ -84,6 +84,9 @@ int main(void){
  unsigned found=0;for(unsigned i=0;i<P1588_IPC;i++)if(co->recv[i].count){assert(co->recv[i].key==(((uint64_t)12<<32)|99)+1&&co->recv[i].errors==1);found++;}assert(found==1);
  hakios_p1588_dump_sys(1,0,0,emit);assert(lines>=5&&stacklines==1);
  wall=27ull*26000000ull; p1588_stack(co,&proc,1);assert(co->stack_reserved_late==1&&co->stack[16].valid&&co->stack[16].identity==123);
+ struct p1588_cohort *poster=&p1588_cohorts[4][4];
+ p1588_stack(poster,&proc,515);p1588_stack(poster,&proc,3);
+ assert(poster->stack_reserved==1&&poster->stack_reserved_late==1&&poster->stack[0].code==515&&poster->stack[16].code==3);
  hakios_p1588_set_phase(2);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==P1588_TARGETS+1);
  hakios_p1588_set_event(1);assert(hakios_p1588_sys_begin(&proc,1,&w,&c)==2*P1588_TARGETS+1);
  hakios_p1588_set_event(2);assert(hakios_p1588_sys_phase()==4);

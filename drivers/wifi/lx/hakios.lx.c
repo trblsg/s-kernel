@@ -401,7 +401,7 @@ lx_os_random(void *buffer, unsigned long size)
 /* Rev14.8 independently selected firmware PM (next join) and OFF-only
  * fallback poll experiment. No changes to the INTx ownership path. */
 extern unsigned hakios_p1568_requested(void);
-static uint64_t p1600_wifi_worker_wait,p1600_wifi_slow;
+static uint64_t p1600_wifi_worker_wait,p1600_wifi_slow,p1602_wifi_slow;
 static uint64_t p1601_tick_wait,p1601_tick_due,p1601_tick_wake,p1601_tick_fault;
 void hakios_p1601_wifi_report(uint64_t at,int (*say)(const char *,...));
 void hakios_p1601_wifi_report(uint64_t at,int (*say)(const char *,...)){
@@ -413,6 +413,7 @@ void hakios_p1601_wifi_report(uint64_t at,int (*say)(const char *,...)){
 }
 void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...));
 void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1602-wifi: at=%llu slow=%llu scope=unassociated_quiet_8ms\n",(unsigned long long)at,(unsigned long long)__atomic_load_n(&p1602_wifi_slow,__ATOMIC_RELAXED));
     say("p1600-wifi: at=%llu worker_wait=%llu slow=%llu scope=chosen_waits_not_irq\n",
         (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_wifi_worker_wait,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1600_wifi_slow,__ATOMIC_RELAXED));
@@ -467,6 +468,7 @@ lx_os_option(const char *name)
     if(strcmp(name,"p148_wifi_slow_poll")==0){__atomic_fetch_add(&p148_wifi_slow_polls,1,__ATOMIC_RELAXED);return 0;}
     if(strcmp(name,"p1600_wifi_quiet")==0)return hakios_p1568_requested()!=0;
     if(strcmp(name,"p1600_wifi_slow")==0){__atomic_fetch_add(&p1600_wifi_slow,1,__ATOMIC_RELAXED);return 0;}
+    if(strcmp(name,"p1602_wifi_slow")==0){__atomic_fetch_add(&p1602_wifi_slow,1,__ATOMIC_RELAXED);return 0;}
 	if(strcmp(name,"p126_worker_wait")==0){
 		if(hakios_p126_active(P126_WIFI_WORK)||hakios_p1568_requested()){hakios_p126_hit(1);__atomic_fetch_add(&p1600_wifi_worker_wait,1,__ATOMIC_RELAXED);return 1;}
 		return 0;

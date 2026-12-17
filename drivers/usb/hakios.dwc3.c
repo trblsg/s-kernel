@@ -334,6 +334,11 @@ static bool p1599_usb_on;
 static uint64_t p1599_usb_slow,p1599_usb_fast,p1599_usb_restore;
 static unsigned p1599_usb_quiet;
 static bool p1599_usb_was_slow;
+static uint64_t p1602_usb_deny[10],p1602_usb_mid;
+static unsigned p1602_usb_last;
+static unsigned p1602_usb_mid_choose(unsigned chosen,unsigned stock,bool quiet,unsigned streak){
+    return quiet&&stock==2&&chosen==2&&streak>=10?4:chosen;
+}
 static unsigned p1599_usb_choose(bool enabled,bool quiet,unsigned stock,unsigned *streak){
     if(!enabled||!quiet||stock!=2){*streak=0;return stock;}
     if(*streak<50)++*streak;
@@ -2287,6 +2292,14 @@ void hakios_p1599_usb_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)__atomic_load_n(&p1599_usb_fast,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1599_usb_restore,__ATOMIC_RELAXED));
 }
+void hakios_p1602_usb_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1602_usb_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1602-usb: at=%llu mid=%llu last=%u scope=overlapping_admission_reasons\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1602_usb_mid,__ATOMIC_RELAXED),
+        __atomic_load_n(&p1602_usb_last,__ATOMIC_RELAXED));
+    for(unsigned i=0;i<10;i++)say("p1602-usb-deny: at=%llu bit=%u count=%llu scope=cumulative_overlapping\n",
+        (unsigned long long)at,1u<<i,(unsigned long long)__atomic_load_n(&p1602_usb_deny[i],__ATOMIC_RELAXED));
+}
 static void
 tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
@@ -2339,15 +2352,22 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
      * queued event/log, transfer completion or recovery operation.
      * New traffic may arrive after this check: at most the next 8ms poll
      * detects it, then stock cadence resumes. No IRQ/endpoint change. */
-    quiet99=p1599_usb_on && stage==5 && connected && !link_stopped &&
-        vbus_seen==1 && acm.config!=0 && !acm.halted && ep0_state==EP0_SETUP &&
-        pep[PEP_OUT].active && !pep[PEP_IN].active && !pep[PEP_NOTIFY].active &&
-        !cline.len && !cline.overflow && shot.phase==SHOT_OFF &&
-        !want_return && !return_asked_at && !want_restart && !want_drop_ms && !want_wifi_report &&
-        !hold_log_until && !p1522_hold_usb_quiescing &&
-        !__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE) &&
-        n_events==events99 && __atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)==ring_tail &&
-        !(rd(GEVNTCOUNT)&GEVNTCOUNT_MASK);
+    if(p1599_usb_on){
+        unsigned deny=(!(stage==5 && connected && !link_stopped && vbus_seen==1)?1u:0u) |
+            (!(acm.config!=0 && !acm.halted && ep0_state==EP0_SETUP)?2u:0u) |
+            (!pep[PEP_OUT].active?4u:0u) | (pep[PEP_IN].active?8u:0u) |
+            (pep[PEP_NOTIFY].active?16u:0u) |
+            ((cline.len || cline.overflow || shot.phase!=SHOT_OFF)?32u:0u) |
+            ((want_return || return_asked_at || want_restart || want_drop_ms || want_wifi_report ||
+              hold_log_until || p1522_hold_usb_quiescing ||
+              __atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE))?64u:0u) |
+            (n_events!=events99?128u:0u) |
+            (__atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)!=ring_tail?256u:0u) |
+            ((stage==5 && connected && !link_stopped && (rd(GEVNTCOUNT)&GEVNTCOUNT_MASK))?512u:0u);
+        __atomic_store_n(&p1602_usb_last,deny,__ATOMIC_RELAXED);
+        for(unsigned i=0;i<10;i++)if(deny&(1u<<i))__atomic_fetch_add(&p1602_usb_deny[i],1,__ATOMIC_RELAXED);
+        quiet99=deny==0;
+    }
 	os_atomic_store(&busy, 0, release);
 	if (want_wifi_report) {
 		want_wifi_report = false;
@@ -2366,6 +2386,10 @@ again:
         unsigned chosen=p1599_usb_choose(true,quiet99&&connected&&!link_stopped&&
             !want_return&&!want_restart&&!want_drop_ms&&
             __atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)==ring_tail,next_ms,&p1599_usb_quiet);
+        /* The original strict admission remains mandatory. Intermediate
+         * cadence only after ten consecutive fully quiet polls. */
+        chosen=p1602_usb_mid_choose(chosen,next_ms,quiet99,p1599_usb_quiet);
+        if(chosen==4&&next_ms==2)__atomic_fetch_add(&p1602_usb_mid,1,__ATOMIC_RELAXED);
         bool slow=chosen==8&&next_ms==2;
         __atomic_fetch_add(slow?&p1599_usb_slow:&p1599_usb_fast,1,__ATOMIC_RELAXED);
         if(p1599_usb_was_slow&&!slow)__atomic_fetch_add(&p1599_usb_restore,1,__ATOMIC_RELAXED);

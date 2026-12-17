@@ -293,8 +293,14 @@ static void p1588_stack(struct p1588_cohort *c,struct proc *proc,unsigned code){
     if(!ml_get_interrupts_enabled()){__atomic_fetch_add(&c->stack_skip,1,__ATOMIC_RELAXED);return;}
     /* Reserve half the locationd boot stacks for its observed 27–50s
      * CPU peak. A noisy syscall may not monopolize either half. */
-    bool split=c==&p1588_cohorts[0][0];
-    unsigned late=split && mach_absolute_time()>=27ull*26000000ull;
+    bool loc_split=c==&p1588_cohorts[0][0];
+    /* Reserve half of each late Poster cohort for file-related entry
+     * stacks. Other noisy syscalls cannot consume that half. Same total
+     * stack budget; no additional user memory access or path identifiers. */
+    bool poster_split=c==&p1588_cohorts[4][4]||c==&p1588_cohorts[5][4];
+    bool split=loc_split||poster_split;
+    unsigned late=poster_split?(code==3||code==5||code==10||code==92||code==216||code==220):
+        (loc_split && mach_absolute_time()>=27ull*26000000ull);
     unsigned limit=split?P1588_STACKS/2:P1588_STACKS;
     if(__atomic_fetch_add(&c->sys[code].stack_claims[late],1,__ATOMIC_RELAXED)>=4){
         __atomic_fetch_add(&c->stack_skip,1,__ATOMIC_RELAXED);return;

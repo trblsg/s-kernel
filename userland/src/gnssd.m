@@ -1514,7 +1514,7 @@ static double p1535_status_at;
 static bool p1535_status_idle;
 static unsigned long p1535_status_writes,p1535_status_skips;
 static bool p1535_idle_status(void){return !running && !have_last && [state isEqualToString:@"off"] && !last_error;}
-static bool p1558_status_on;
+static bool p1558_status_on,p1602_status_phase;
 static NSDictionary *p1558_last_semantic;
 static unsigned long p1558_status_same,p1558_status_saved,p1558_status_failed,p1597_wait_saved;
 static void
@@ -1523,6 +1523,7 @@ p1558_status_profile(void)
     char args[4096]={0};size_t n=sizeof(args)-1;
     if(sysctlbyname("kern.bootargs",args,&n,NULL,0) || n>=sizeof(args))return;
     args[n]=0;
+    for(const char *s=args;*s;s++)if((s==args||s[-1]==' ')&&!strncmp(s,"c68=1",5)&&(!s[5]||s[5]==' ')){p1602_status_phase=true;break;}
     for(const char *p=args;*p;p++)if((p==args || p[-1]==' ') && (!strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || (!strncmp(p,"c66=1",5) || (!strncmp(p,"c67=1",5) || !strncmp(p,"c68=1",5)))) || !strncmp(p,"c62=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c60=1",5) || !strncmp(p,"c59=1",5) || !strncmp(p,"c58=1",5)) && (!p[5] || p[5]==' ')){
         if(!strncmp(p,"c60=1",5) || !strncmp(p,"c61=1",5) || !strncmp(p,"c62=1",5) || !strncmp(p,"c63=1",5) || !strncmp(p,"c64=1",5) || (!strncmp(p,"c65=1",5) || (!strncmp(p,"c66=1",5) || (!strncmp(p,"c67=1",5) || !strncmp(p,"c68=1",5))))){p1567_gnss_on=(p[2]=='7' || p[2]=='8');p1563_gnss_on=p[2]=='3' || p[2]=='4' || p[2]=='5' || p[2]=='6' || (p[2]=='7' || p[2]=='8');p1562_gnss_on=p[2]=='2' || p1563_gnss_on;p1561_gnss_on=p[2]!='0';p1560_gnss_on=p1559_gnss_on=p1558_status_on=true;break;}
         if(!strncmp(p,"c59=1",5)){p1559_gnss_on=true;p1558_status_on=true;break;}
@@ -1646,7 +1647,12 @@ status_start(void)
 	chown(STATUS_DIR, 501, 501);
 	chmod(STATUS_DIR, 0755);
 	tick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-	dispatch_source_set_timer(tick, dispatch_time(DISPATCH_TIME_NOW, 0), NSEC_PER_SEC, NSEC_PER_SEC / 10);
+    /* Dephase the status-cache timer from whole-second storage trials.
+     * No freshness extension, no suppression/defer of forced writes.
+     * First publication remains within the existing 1s period. */
+    uint64_t phase_ns=p1602_status_phase?NSEC_PER_SEC/2:0;
+	dispatch_source_set_timer(tick, dispatch_time(DISPATCH_TIME_NOW, (int64_t)phase_ns), NSEC_PER_SEC, NSEC_PER_SEC / 10);
+    if(p1602_status_phase)say("p1602-gnss: phase_ms=500 period_ms=1000 scope=status_timer_phase_only\n");
 	dispatch_source_set_event_handler(tick, ^{
 		static unsigned n;
 

@@ -224,6 +224,12 @@ extern int lx_os_irq_line_is_watchdog(void);
 static void line_fired(void *argument);
 
 extern void lx_os_p149_poll(unsigned,unsigned long long);
+extern bool lx_p1602_station_quiet(void);
+static unsigned p1602_poll_interval(unsigned chosen,bool eligible,unsigned *streak){
+    if(chosen!=4 || !eligible){*streak=0;return chosen;}
+    if(*streak<250)++*streak;
+    return *streak>=250?8:chosen;
+}
 static unsigned
 p1600_poll_interval(unsigned stock,bool enabled,bool idle,bool fault,unsigned *streak)
 {
@@ -235,8 +241,9 @@ static void
 poller(void *argument)
 {
 	unsigned ms = lx_os_option("brcmfmac_poll_ms");
+    bool default_poll=ms==0;
 	bool restore_pending=false;
-	unsigned empty=0,interval=0,p1600_empty=0;
+	unsigned empty=0,interval=0,p1600_empty=0,p1602_empty=0;
 
 	ms = ms == 0 ? 2 : ms;
 	interval=ms;
@@ -265,7 +272,7 @@ poller(void *argument)
 			}
 		}
 		if(lp.exp_line){
-			empty=0;interval=ms;p1600_empty=0;
+			empty=0;interval=ms;p1600_empty=0;p1602_empty=0;
 			/* Back off only when real INTx traffic is quiet. The IRQ storm
 			 * limit below is independent of watchdog scheduling. Rollback
 			 * polling sleep is at most 80ms, plus scheduling and handler delay. */
@@ -300,7 +307,11 @@ poller(void *argument)
             interval=p1600_poll_interval(ms,true,r==IRQ_NONE,
                 restore_pending || __atomic_load_n(&lp.exp_fault,__ATOMIC_ACQUIRE),&p1600_empty);
             if(interval==4)(void)lx_os_option("p1600_wifi_slow");
-        }else p1600_empty=0;
+            interval=p1602_poll_interval(interval,default_poll && r==IRQ_NONE &&
+                !restore_pending && !__atomic_load_n(&lp.exp_fault,__ATOMIC_ACQUIRE) &&
+                lx_p1602_station_quiet(),&p1602_empty);
+            if(interval==8)(void)lx_os_option("p1602_wifi_slow");
+        }else {p1600_empty=0;p1602_empty=0;}
 		if(restore_pending){(void)lx_os_option("p127_intx_poll_restored");restore_pending=false;}
 		if(interval!=ms)(void)lx_os_option("p148_wifi_slow_poll");
 		unsigned long long before=lx_os_nanoseconds();

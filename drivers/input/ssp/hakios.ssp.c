@@ -87,6 +87,7 @@ static inline void hakios_p126_hit(unsigned index){(void)index;}
 static inline void hakios_p126_diag_add(unsigned index,uint64_t count){(void)index;(void)count;}
 #endif
 #include <kern/locks.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_time.h>
@@ -502,6 +503,8 @@ static uint64_t bytes_in, bytes_out;
 
 static void handle_packet(const uint8_t *raw, size_t len);
 static bool pay_ack(void);
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1602_flow_sleeps;
 
 static void
 log_frame(const char *dir, const uint8_t *p, size_t n)
@@ -630,7 +633,12 @@ ssi_tx(const uint8_t *p, size_t m)
 	}
 	memcpy(pending, p, m);
 	if (shub_ssi_room(last_status) != 0 && m > shub_ssi_room(last_status)) {
-		delay(1000);    /* as bcm_rxtx_work_func(): chip short of buffer room; wait 1 ms, then send anyway */
+        /* Same minimum 1ms before selecting the SPI slave; no sleep
+         * while CS is asserted and no change to the three retry attempts. */
+        if(hakios_p1568_requested()){
+            __atomic_fetch_add(&p1602_flow_sleeps,1,__ATOMIC_RELAXED);
+            sleep_ms(1);
+        }else delay(1000);
 	}
 	for (int tries = 0; tries < 3 && left > 0; tries++) {
 		uint16_t nread, taken;
@@ -699,7 +707,6 @@ exchange(const uint8_t *p, size_t n)
  * loads and answers are awaited, 4 ms once the sensors run (samples come every 20 ms or slower).
  */
 static uint32_t idle_us = 500;
-extern unsigned hakios_p1568_requested(void);
 static uint64_t p1600_shub_yields,p1600_gnss_waits;
 void hakios_p1600_shub_report(uint64_t at,int (*say)(const char *,...));
 void hakios_p1600_shub_report(uint64_t at,int (*say)(const char *,...)){
@@ -707,6 +714,106 @@ void hakios_p1600_shub_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_shub_yields,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1600_gnss_waits,__ATOMIC_RELAXED));
 }
 static uint32_t p126_shub_interval(bool (*done)(void));
+static bool gnss_pending(void);
+/* S9 Samsung DT e5906667: GPA1 pin7 -> SPI51, EINT level high.
+ * Only the running worker owns the bus. IRQ handler never reads SPI.
+ * Preserve neighboring GPIO fields; leave PUD/DRV untouched. */
+#define P1602_SHUB_INTID 83u
+#define P1602_SHUB_BIT (1u<<PIN_HOST_REQ)
+#define P1602_SHUB_SHIFT (4u*PIN_HOST_REQ)
+#define P1602_SHUB_FIELD (15u<<P1602_SHUB_SHIFT)
+#define P1602_SHUB_CON 0x704u
+#define P1602_SHUB_MASK 0x904u
+#define P1602_SHUB_PEND 0xa04u
+extern kern_return_t gic_v3_spi_attach(uint32_t,bool,void (*)(void *,uint32_t),void *);
+extern void gic_v3_spi_mask(uint32_t);
+extern void gic_v3_spi_unmask(uint32_t);
+extern void gic_v3_spi_detach(uint32_t);
+static bool p1602_shub_attached,p1602_shub_fault;
+static uint32_t p1602_shub_saved_con,p1602_shub_saved_mask,p1602_shub_saved_pin,p1602_shub_errors;
+static unsigned p1602_shub_seq,p1602_shub_proof,p1602_shub_empty;
+static uint64_t p1602_shub_irqs,p1602_shub_waits,p1602_shub_timeouts,p1602_shub_missed,p1602_shub_fallbacks,p1602_shub_admissions,p1602_shub_qualified;
+static void p1602_shub_irq(__unused void *ctx,uint32_t id){
+    gic_v3_spi_mask(id);
+    __atomic_fetch_add(&p1602_shub_irqs,1,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&p1602_shub_seq,1,__ATOMIC_RELEASE);
+    thread_wakeup((event_t)&p1602_shub_seq);
+}
+static void p1602_shub_stop(void){
+    if(!p1602_shub_attached)return;
+    gic_v3_spi_mask(P1602_SHUB_INTID);
+    wr(alive,P1602_SHUB_MASK,rd(alive,P1602_SHUB_MASK)|P1602_SHUB_BIT);
+    gic_v3_spi_detach(P1602_SHUB_INTID);
+    wr(alive,BANK_GPA1,(rd(alive,BANK_GPA1)&~P1602_SHUB_FIELD)|p1602_shub_saved_pin);
+    wr(alive,P1602_SHUB_CON,(rd(alive,P1602_SHUB_CON)&~P1602_SHUB_FIELD)|p1602_shub_saved_con);
+    wr(alive,P1602_SHUB_PEND,P1602_SHUB_BIT);
+    wr(alive,P1602_SHUB_MASK,(rd(alive,P1602_SHUB_MASK)&~P1602_SHUB_BIT)|p1602_shub_saved_mask);
+    p1602_shub_attached=false;p1602_shub_fault=true;
+    __atomic_fetch_add(&p1602_shub_fallbacks,1,__ATOMIC_RELAXED);
+}
+static void p1602_shub_start(void){
+    if(strcmp(HAKIOS_DEVICE,"starlte") || !hakios_p1568_requested() || p1602_shub_fault || p1602_shub_attached ||
+       pin_con(alive,BANK_GPA1,PIN_HOST_REQ)!=0)return;
+    p1602_shub_saved_con=rd(alive,P1602_SHUB_CON)&P1602_SHUB_FIELD;
+    p1602_shub_saved_mask=rd(alive,P1602_SHUB_MASK)&P1602_SHUB_BIT;
+    p1602_shub_saved_pin=rd(alive,BANK_GPA1)&P1602_SHUB_FIELD;
+    if(gic_v3_spi_attach(P1602_SHUB_INTID,false,p1602_shub_irq,NULL)!=KERN_SUCCESS){
+        p1602_shub_fault=true;__atomic_fetch_add(&p1602_shub_fallbacks,1,__ATOMIC_RELAXED);return;
+    }
+    p1602_shub_attached=true;gic_v3_spi_mask(P1602_SHUB_INTID);
+    wr(alive,P1602_SHUB_MASK,rd(alive,P1602_SHUB_MASK)|P1602_SHUB_BIT);
+    wr(alive,P1602_SHUB_CON,(rd(alive,P1602_SHUB_CON)&~P1602_SHUB_FIELD)|(1u<<P1602_SHUB_SHIFT));
+    wr(alive,BANK_GPA1,(rd(alive,BANK_GPA1)&~P1602_SHUB_FIELD)|P1602_SHUB_FIELD);
+    wr(alive,P1602_SHUB_PEND,P1602_SHUB_BIT);
+    if((rd(alive,BANK_GPA1)&P1602_SHUB_FIELD)!=P1602_SHUB_FIELD ||
+       (rd(alive,P1602_SHUB_CON)&P1602_SHUB_FIELD)!=(1u<<P1602_SHUB_SHIFT)){
+        p1602_shub_stop();return;
+    }
+    p1602_shub_errors=spi_errors;
+    /* Unmask EINT only; the GIC stays masked until a registered wait. */
+    wr(alive,P1602_SHUB_MASK,rd(alive,P1602_SHUB_MASK)&~P1602_SHUB_BIT);
+    if(rd(alive,P1602_SHUB_MASK)&P1602_SHUB_BIT)p1602_shub_stop();
+    else __atomic_fetch_add(&p1602_shub_admissions,1,__ATOMIC_RELAXED);
+}
+static unsigned p1602_shub_watchdog(unsigned proof){return proof>=3?8u:4u;}
+static bool p1602_shub_idle(uint64_t deadline){
+    if(!p1602_shub_attached)return false;
+    if(spi_errors!=p1602_shub_errors){p1602_shub_stop();return false;}
+    uint64_t now=mach_absolute_time();
+    if(deadline<=now)return true;
+    uint64_t until=0;
+    clock_interval_to_deadline(p1602_shub_watchdog(p1602_shub_proof),NSEC_PER_MSEC,&until);
+    if(until>deadline)until=deadline;
+    unsigned seq=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE);
+    if(assert_wait_deadline((event_t)&p1602_shub_seq,THREAD_UNINT,until)!=THREAD_WAITING)return true;
+    wr(alive,P1602_SHUB_PEND,P1602_SHUB_BIT);
+    gic_v3_spi_unmask(P1602_SHUB_INTID);
+    if(host_req() || gnss_pending() || seq!=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE))
+        (void)clear_wait(current_thread(),THREAD_AWAKENED);
+    __atomic_fetch_add(&p1602_shub_waits,1,__ATOMIC_RELAXED);
+    wait_result_t w=thread_block(THREAD_CONTINUE_NULL);
+    gic_v3_spi_mask(P1602_SHUB_INTID);
+    bool irq=seq!=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE),high=host_req();
+    if(w==THREAD_TIMED_OUT)__atomic_fetch_add(&p1602_shub_timeouts,1,__ATOMIC_RELAXED);
+    if(irq && high){if(p1602_shub_proof<3 && ++p1602_shub_proof==3)__atomic_fetch_add(&p1602_shub_qualified,1,__ATOMIC_RELAXED);p1602_shub_empty=0;}
+    else if(irq && !high && ++p1602_shub_empty>=8)p1602_shub_stop();
+    else if(w==THREAD_TIMED_OUT && high && !irq){
+        __atomic_fetch_add(&p1602_shub_missed,1,__ATOMIC_RELAXED);p1602_shub_stop();
+    }
+    return true;
+}
+void hakios_p1602_shub_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1602_shub_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1602-shub: at=%llu irqs=%llu waits=%llu timeouts=%llu missed=%llu fallbacks=%llu flow_sleeps=%llu admissions=%llu qualified=%llu scope=host_req_irq_wait\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1602_shub_irqs,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_waits,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_timeouts,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_missed,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_fallbacks,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_flow_sleeps,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_admissions,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1602_shub_qualified,__ATOMIC_RELAXED));
+}
 
 static void
 pump(uint32_t ms, bool (*done)(void))
@@ -719,6 +826,9 @@ pump(uint32_t ms, bool (*done)(void))
 		}
 		if (host_req()) {
 			(void)exchange(NULL, 0);
+            if(p1602_shub_attached && spi_errors!=p1602_shub_errors)p1602_shub_stop();
+        } else if (idle_us==4000 && ms==100 && done==gnss_pending && p1602_shub_idle(deadline)){
+            /* IRQ or bounded watchdog; loop rechecks HOST_REQ and requests. */
 		} else if (idle_us >= 1000) {
 			delay_for_interval(p126_shub_interval(done), NSEC_PER_USEC);
 		} else {
@@ -2627,6 +2737,7 @@ run(void)
 	}
 	state = "running";
 	idle_us = 4000;
+    p1602_shub_start();
 	gnss_live = true;
 	for (;;) {
         p12_shub_step();
@@ -2760,6 +2871,7 @@ out:
 static void
 console_do(void)
 {
+    p1602_shub_stop(); /* console mutation: retire pilot before changing GPIO/SPI */
     p1547_shub_invalidate(); /* includes raw mutation and retry */
 	char a[sizeof(console_cmd)];
 	uint8_t v = 0;

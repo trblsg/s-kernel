@@ -813,14 +813,15 @@ station_join(const struct hakios_sta_join *what)
 
 /* ---- the station boundary: what the kernel asks through sys/hakios.sta.h ------------------------------------- */
 
+static unsigned p1602_station_busy;
 static int
 boundary_power(bool on)
 {
-	if (on) {
-		return (station_up());
-	}
-	station_down();
-	return (0);
+    __atomic_fetch_add(&p1602_station_busy,1,__ATOMIC_ACQ_REL);
+    int error=0;
+    if(on)error=station_up();else station_down();
+    __atomic_fetch_sub(&p1602_station_busy,1,__ATOMIC_RELEASE);
+    return error;
 }
 
 extern void lx_os_p1532_scan_backend(unsigned,unsigned,unsigned,unsigned long long,unsigned long long,unsigned long long,int,const unsigned short *,unsigned);
@@ -831,7 +832,9 @@ boundary_scan(const struct hakios_sta_scan *what)
 	unsigned long long began = lx_os_nanoseconds();
 	int error;
 
+    __atomic_fetch_add(&p1602_station_busy,1,__ATOMIC_ACQ_REL);
 	if ((error = station_up()) != 0) {
+        __atomic_fetch_sub(&p1602_station_busy,1,__ATOMIC_RELEASE);
 		return (error);
 	}
 	error = station_scan(what);
@@ -846,9 +849,20 @@ boundary_scan(const struct hakios_sta_scan *what)
 		    what->frequency_count, what->passive ? "listening" : "asking", error, c.heard_count,
 		    (lx_os_nanoseconds() - began) / 1000000ull);
 	}
+    __atomic_fetch_sub(&p1602_station_busy,1,__ATOMIC_RELEASE);
 	return (error);
 }
 
+/* Passive snapshot only: no scan, association, leave or station-up
+ * operation is inferred from an empty interrupt alone. A later request
+ * may still arrive; the poller's cap is 8ms, not an event guarantee. */
+bool lx_p1602_station_quiet(void);
+bool lx_p1602_station_quiet(void){
+    return !__atomic_load_n(&p1602_station_busy,__ATOMIC_ACQUIRE) && __atomic_load_n(&c.scan_over,__ATOMIC_ACQUIRE)==1 &&
+        !__atomic_load_n(&c.joining,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&c.joined,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&c.leaving,__ATOMIC_ACQUIRE);
+}
 static void
 boundary_heard(void (*each)(const struct hakios_sta_bss *, void *), void *context)
 {
@@ -866,17 +880,21 @@ boundary_heard(void (*each)(const struct hakios_sta_bss *, void *), void *contex
 static int
 boundary_join(const struct hakios_sta_join *what)
 {
+    __atomic_fetch_add(&p1602_station_busy,1,__ATOMIC_ACQ_REL);
 	int error = station_join(what);
 
 	c.last_error = error;
+    __atomic_fetch_sub(&p1602_station_busy,1,__ATOMIC_RELEASE);
 	return (error);
 }
 
 static int
 boundary_leave(void)
 {
+    __atomic_fetch_add(&p1602_station_busy,1,__ATOMIC_ACQ_REL);
 	station_leave();
 	c.last_error = 0;
+    __atomic_fetch_sub(&p1602_station_busy,1,__ATOMIC_RELEASE);
 	return (0);
 }
 

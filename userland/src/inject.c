@@ -61,7 +61,8 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
-static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on,p1558_input_on;
+static bool p1553_input_on,p1554_input_on,p1555_input_on,p1556_input_on,p1558_input_on,p1602_input_on;
+static unsigned p1602_rate_motion,p1602_rate_other;
 static unsigned p1558_method_all,p1558_struct_all;
 static uint64_t p1558_dispatch_count[32],p1558_dispatch_ticks[32];
 static unsigned p1556_wrap_method,p1556_wrap_struct,p1556_wrap_early,p1556_wrap_scalars;
@@ -1029,7 +1030,7 @@ struct service {
 	uint32_t last_type;
 	volatile int64_t interval_us;   /* a sensor's: the event server's "ReportInterval" (us); -1 until it sets one */
 	uint64_t sent_us;               /* a sensor's: when its last event went out */
-    bool p1555_compass,p1589_proximity;
+    bool p1555_compass,p1589_proximity,p1602_motion;
     unsigned p1589_placement_reads;
     unsigned p1555_notifies,p1555_interval_reads,p1555_interval_sets,p1555_copies;
 };
@@ -1127,7 +1128,12 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
         if(p1555_input_on && !exact)us=-1;
 		if (us >= 0 && us != __atomic_load_n(&((struct service *)refcon)->interval_us,__ATOMIC_ACQUIRE)) {
 			__atomic_store_n(&((struct service *)refcon)->interval_us,us,__ATOMIC_RELEASE);
-			sensor_rates_changed();
+            /* Only motion intervals feed sensor_rates_changed(). Other
+             * services still retain their exact interval and callbacks. */
+            if(!p1602_input_on || ((struct service *)refcon)->p1602_motion){
+                __atomic_fetch_add(&p1602_rate_motion,1,__ATOMIC_RELAXED);
+                sensor_rates_changed();
+            }else __atomic_fetch_add(&p1602_rate_other,1,__ATOMIC_RELAXED);
 		}
 	}
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("TouchDetectionMode")) && CFGetTypeID(value) == CFNumberGetTypeID()) {
@@ -1196,6 +1202,7 @@ make_service_with(IOHIDEventSystemClientRef client, const char *product, int pag
 	made->interval_us = -1;
     made->p1555_compass=p1555_input_on && !strcmp(product,"HakiOS magnetometer");
     made->p1589_proximity=!strcmp(product,"HakiOS proximity sensor");
+    made->p1602_motion=!strcmp(product,"HakiOS accelerometer") || !strcmp(product,"HakiOS gyroscope") || !strcmp(product,"HakiOS magnetometer");
 	CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
 	    &kCFTypeDictionaryValueCallBacks);
 	CFMutableDictionaryRef pair = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -1972,6 +1979,8 @@ sensors_thread(void *arg)
                     (unsigned long long)count[HAKIOS_SENSOR_MAG],(unsigned long long)p1553_hid_sent[21],
                     (unsigned long long)count[HAKIOS_SENSOR_LIGHT],(unsigned long long)p1553_hid_sent[HID_EVENT_ALS],
                     (unsigned long long)count[HAKIOS_SENSOR_PROXIMITY],(unsigned long long)p1553_hid_sent[HID_EVENT_PROXIMITY]);
+                if(p1602_input_on)say("p1602-hid-rates: motion=%u other=%u scope=changed_interval_callbacks\n",
+                    __atomic_load_n(&p1602_rate_motion,__ATOMIC_RELAXED),__atomic_load_n(&p1602_rate_other,__ATOMIC_RELAXED));
                 if(p1554_input_on){p1554_demand_report();p1554_wrap_replay();}
                 last_report=now;reports++;
             }
@@ -2103,6 +2112,12 @@ input_thread(__unused void *arg)
 		return NULL;
 	}
 	sleep(3);                       /* let backboardd get as far as starting its event server */
+    if(p1602_input_on){
+        CFBundleRef main=CFBundleGetMainBundle();
+        CFStringRef identifier=main?CFBundleGetIdentifier(main):NULL;
+        say("p1602-hid: bundle_present=%u scope=real_main_bundle_only_no_identity_override\n",
+            (unsigned)(identifier && CFStringGetLength(identifier)>0));
+    }
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
 		/* this waits until the server (this very program) answers */
 		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
@@ -2360,6 +2375,7 @@ hakios_init(void)
             p1555_input_on=s9_has_boot_flag(arguments,"c55=1") || p1556_input_on;
             p1554_input_on=s9_has_boot_flag(arguments,"c54=1") || p1555_input_on;
             p1553_input_on=s9_has_boot_flag(arguments,"c53=1") || p1554_input_on;
+            p1602_input_on=s9_has_boot_flag(arguments,"c68=1");
         }
         size=sizeof(arguments)-1;
         if(p1553_input_on)say("p1553-input: sensor batch=8 producer observation=16 no rate change\n");
