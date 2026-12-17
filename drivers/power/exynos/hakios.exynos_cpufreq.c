@@ -3032,6 +3032,12 @@ extern struct p1597_cb hakios_p1597_cb[3][8][2][16];
 extern int hakios_p1597_cmu_snapshot(uint32_t out[7]);
 extern void hakios_p1598_hsi_report(uint64_t at,int (*say)(const char *,...));
 extern void hakios_p1598_spi_report(uint64_t at,int (*say)(const char *,...));
+extern void hakios_p1599_touch_report(uint64_t at,int (*say)(const char *,...));
+extern void hakios_p1599_spi_report(uint64_t at,int (*say)(const char *,...));
+extern void hakios_p1599_usb_report(uint64_t at,int (*say)(const char *,...));
+struct p1599_wait_row {uint64_t tid,owner,pid,site,arms,expires,stale,short_arms,zero_leeway;};
+extern struct p1599_wait_row hakios_p1599_wait[3][8][32];
+extern uint64_t hakios_p1599_wait_drop[3][8][2];
 static void p1596_tick(uint64_t now,uint64_t ms){
     static unsigned attempted,active,drain,reason,bus_reported,skip_reported;
     static unsigned refused[3];
@@ -3042,6 +3048,7 @@ static void p1596_tick(uint64_t now,uint64_t ms){
     if(report && !(bus_reported&report) && clusters[1].temp_mc>0 && clusters[0].temp_mc>0 &&
        clusters[1].temp_mc<68000 && clusters[0].temp_mc<66000 && hakios_exynos_tmu_age_ms()<=2000){
         bus_reported|=report;hakios_p1598_hsi_report(now,say);hakios_p1598_spi_report(now,say);
+        hakios_p1599_touch_report(now,say);hakios_p1599_spi_report(now,say);hakios_p1599_usb_report(now,say);
     }
     const unsigned ends[3]={125000u,215000u,445000u};
     for(unsigned i=0;i<3;i++)if(ms>=ends[i]&&!(attempted&(1u<<i))&&!(skip_reported&(1u<<i))){
@@ -3108,6 +3115,35 @@ static void p1596_tick(uint64_t now,uint64_t ms){
                 if(total||__atomic_load_n(&hakios_p1597_cb_drop[drain-1][cpu][kind],__ATOMIC_RELAXED))say("p1597-callback-summary: slot=%u cpu=%u layer=%u count=%llu printed=%llu dropped=%llu scope=bounded_distinct_keys\n",drain,cpu,kind,(unsigned long long)total,(unsigned long long)printed,(unsigned long long)__atomic_load_n(&hakios_p1597_cb_drop[drain-1][cpu][kind],__ATOMIC_RELAXED));
             }
         }
+        /* Drain only immutable, closed windows. Top four expire owners
+         * per CPU; coverage distinguishes omitted and dropped rows. */
+        for(unsigned cpu=0;cpu<8;cpu++){
+            uint32_t seen=0;uint64_t arms=0,expires=0,stale=0,printed=0,printed_arms=0;
+            for(unsigned j=0;j<32;j++){
+                struct p1599_wait_row *b=&hakios_p1599_wait[drain-1][cpu][j];
+                arms+=b->arms;expires+=b->expires;stale+=b->stale;
+            }
+            for(unsigned rank=0;rank<4;rank++){
+                unsigned best=32;uint64_t n=0;
+                for(unsigned j=0;j<32;j++){
+                    struct p1599_wait_row *b=&hakios_p1599_wait[drain-1][cpu][j];
+                    uint64_t score=b->expires+b->stale+b->arms;
+                    if(!(seen&(1u<<j))&&score>n){n=score;best=j;}
+                }
+                if(best==32)break;
+                seen|=1u<<best;
+                struct p1599_wait_row *b=&hakios_p1599_wait[drain-1][cpu][best];
+                printed+=b->expires;printed_arms+=b->arms;
+                say("p1599-wait: slot=%u cpu=%u tid=%llu owner=%llu pid=%llu site=%llx arms=%llu expires=%llu stale=%llu short_arms=%llu zero_leeway=%llu scope=target_thread_not_current\n",
+                    drain,cpu,(unsigned long long)b->tid,(unsigned long long)b->owner,(unsigned long long)b->pid,(unsigned long long)b->site,
+                    (unsigned long long)b->arms,(unsigned long long)b->expires,(unsigned long long)b->stale,(unsigned long long)b->short_arms,(unsigned long long)b->zero_leeway);
+            }
+            if(arms||expires||stale||hakios_p1599_wait_drop[drain-1][cpu][0]||hakios_p1599_wait_drop[drain-1][cpu][1])
+                say("p1599-wait-coverage: slot=%u cpu=%u arms=%llu expires=%llu stale=%llu printed=%llu printed_arms=%llu drop_arms=%llu drop_expire=%llu scope=bounded_distinct_threads\n",
+                    drain,cpu,(unsigned long long)arms,(unsigned long long)expires,(unsigned long long)stale,(unsigned long long)printed,(unsigned long long)printed_arms,
+                    (unsigned long long)hakios_p1599_wait_drop[drain-1][cpu][0],(unsigned long long)hakios_p1599_wait_drop[drain-1][cpu][1]);
+        }
+        hakios_p1599_usb_report(now,say);
         if(!reason&&now>=closed&&now-closed<=p1274_ticks_ms(200)&&now>=begin)
             hakios_p1588_dump_pc(drain==3?2:7,now,now-begin,say);
         /* Snapshot after writers drained, only if the quiet window completed

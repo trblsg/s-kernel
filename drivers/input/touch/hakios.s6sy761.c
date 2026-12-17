@@ -184,6 +184,20 @@ chip_read(uint8_t cmd, uint8_t *answer, uint32_t len)
 	return error;
 }
 
+/* Same two-attempt boot-status transaction, STOP between messages.
+ * This thread alone owns the bus before IRQ/poll sensing starts. */
+extern uint32_t hakios_p1599_touch_probe_message(struct hakios_hsi2c *,uint8_t,bool,uint8_t *,uint32_t,bool);
+static uint32_t p1599_boot_status(uint8_t *answer){
+    uint8_t cmd=CMD_BOOT_STATUS;
+    uint32_t error=0;
+    for(unsigned attempt=0;attempt<2;attempt++){
+        error=hakios_p1599_touch_probe_message(&bus,CHIP,false,&cmd,1,true);
+        if(!error)error=hakios_p1599_touch_probe_message(&bus,CHIP,true,answer,1,true);
+        if(!error)break;
+    }
+    return error;
+}
+
 /* ---- events ---- */
 
 extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority,
@@ -592,7 +606,7 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 	}
 
 	say("s6sy761: step 4: ask the chip at 0x%x\n", CHIP);
-	error = chip_read(CMD_BOOT_STATUS, answer, 1);
+	error = p1599_boot_status(answer);
 	/* no answer: cycle the supplies, up to three times; after each, ask every 500 ms for 12 s */
 	for (uint32_t cycle = 1; error != 0 && ldo_cycles != 0 && cycle <= 3; cycle++) {
 		say("s6sy761: no answer (INT_STAT %x): its supplies switched off and on, cycle %u of 3\n", error, cycle);
@@ -601,7 +615,7 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 		}
 		for (uint32_t probe = 0; probe < 24 && error != 0; probe++) {
 			delay_for_interval(500, NSEC_PER_MSEC);
-			error = chip_read(CMD_BOOT_STATUS, answer, 1);
+			error = p1599_boot_status(answer);
 		}
 		if (error == 0) {
 			say("s6sy761: the chip answers after %u cycle(s) of its supplies\n", cycle);

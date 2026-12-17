@@ -154,6 +154,39 @@ void hakios_p1597_timer_callback(uintptr_t fn,unsigned kind){
     }
     p1596_idle_done(slot);
 }
+/* Wait owner comes from the locked target thread, not current_thread().
+ * Separate per-CPU bins: arms and expires may run on different CPUs.
+ * Thread IDs are boot-unique; no task/thread pointer retained. */
+struct p1599_wait_row {uint64_t tid,owner,pid,site,arms,expires,stale,short_arms,zero_leeway;};
+struct p1599_wait_row hakios_p1599_wait[3][8][32];
+uint64_t hakios_p1599_wait_drop[3][8][2];
+void hakios_p1599_wait_note(void *ptr,unsigned kind,uint64_t delta,uint64_t leeway);
+void hakios_p1599_wait_note(void *ptr,unsigned kind,uint64_t delta,uint64_t leeway){
+    if(!ptr||kind>2||!__atomic_load_n(&hakios_p1596_idle_active,__ATOMIC_RELAXED))return;
+    unsigned cpu=hakios_p125_cpu(),slot=p1596_idle_claim(cpu,0);
+    if(!slot)return;
+    thread_t th=(thread_t)ptr;
+    uint64_t tid=th->thread_id,owner,aux,site;
+    hakios_p125_owner(ptr,&owner,&aux,&site);
+    if(tid)for(unsigned i=0;i<32;i++){
+        struct p1599_wait_row *b=&hakios_p1599_wait[slot-1][cpu][i];
+        uint64_t key=__atomic_load_n(&b->tid,__ATOMIC_ACQUIRE);
+        if(!key){uint64_t zero=0;if(__atomic_compare_exchange_n(&b->tid,&zero,tid,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))key=tid;else key=zero;}
+        if(key!=tid)continue;
+        if(owner)__atomic_store_n(&b->owner,owner,__ATOMIC_RELAXED);
+        __atomic_store_n(&b->pid,aux,__ATOMIC_RELAXED);
+        if(site)__atomic_store_n(&b->site,site,__ATOMIC_RELAXED);
+        if(kind==0){
+            __atomic_fetch_add(&b->arms,1,__ATOMIC_RELAXED);
+            if(delta<26000ull)__atomic_fetch_add(&b->short_arms,1,__ATOMIC_RELAXED);
+            if(!leeway)__atomic_fetch_add(&b->zero_leeway,1,__ATOMIC_RELAXED);
+        }else if(kind==1)__atomic_fetch_add(&b->expires,1,__ATOMIC_RELAXED);
+        else __atomic_fetch_add(&b->stale,1,__ATOMIC_RELAXED);
+        p1596_idle_done(slot);return;
+    }
+    __atomic_fetch_add(&hakios_p1599_wait_drop[slot-1][cpu][kind?1:0],1,__ATOMIC_RELAXED);
+    p1596_idle_done(slot);
+}
 void hakios_p1241_timer_observe(unsigned cpu,unsigned reasons);
 void hakios_p1241_pop_observe(unsigned cpu,uint64_t deadline,uint64_t now,unsigned ticks);
 void

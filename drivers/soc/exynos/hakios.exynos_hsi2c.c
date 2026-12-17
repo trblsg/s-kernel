@@ -215,8 +215,15 @@ void hakios_p1598_hsi_report(uint64_t at,int (*say)(const char *,...)){
     say("p1598-hsi-summary: at=%llu dropped=%llu scope=bounded_controller_keys\n",(unsigned long long)at,(unsigned long long)__atomic_load_n(&p1598_hsi_drop,__ATOMIC_RELAXED));
 }
 
-uint32_t
-hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8_t *buf, uint32_t len, bool stop)
+/* Only the dedicated touchscreen boot thread opts in. Never sleep on
+ * a generic message, repeated-start sequence, or MAX77705 transaction. */
+extern void IOSleep(unsigned milliseconds);
+static uint64_t p1599_touch_sleeps,p1599_touch_stop_sleeps,p1599_camera_stop_sleeps;
+static bool p1599_touch_pause(bool allowed,uint64_t now,uint64_t progress,uint64_t deadline){
+    return allowed && now>=progress && now-progress>=52000ull && deadline>now && deadline-now>=52000ull;
+}
+static uint32_t
+p1599_hsi_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8_t *buf, uint32_t len, bool stop,unsigned boot_probe)
 {
 	vm_offset_t r = bus->regs;
 	uint32_t trigger = len < 8 ? len : 8, done = 0, status = 0;
@@ -225,6 +232,9 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
     uint64_t began=mach_absolute_time(),polls=0,stop_polls=0;
     bool observe=began<125ull*26000000ull;
     unsigned saved=0;
+    bool sleep_ok=boot_probe==1 && bus->regs_pa==0x104b0000ull && addr==0x48 && stop && len==1;
+    bool camera_stop=boot_probe==2 && bus->regs_pa==0x108f0000ull && reading && stop && len==1;
+    uint64_t progress=began;
 
 	bus->transfers++;
 	wr(r, INT_STAT, rd(r, INT_STAT));
@@ -241,6 +251,7 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
         if(observe)polls++;
 
 		status = rd(r, INT_STAT);
+        uint32_t prior=done;
 		if (status & INT_ERRORS) {
 			break;
 		}
@@ -263,14 +274,27 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 				break;
 			}
 		}
-		if (mach_absolute_time() > deadline) {
+        uint64_t now=mach_absolute_time();
+		if (now > deadline) {
 			late = true;
 			break;
 		}
+        if(sleep_ok){
+            if(done!=prior)progress=now;
+            if(p1599_touch_pause(true,now,progress,deadline)){
+                __atomic_fetch_add(&p1599_touch_sleeps,1,__ATOMIC_RELAXED);
+                IOSleep(1);
+            }
+        }
 	}
 	/* after a STOP: the master no longer busy (the target may stretch the clock); without one it holds the bus */
+    progress=(sleep_ok||camera_stop)?mach_absolute_time():0;
 	for (deadline = deadline_us(100000); stop && (rd(r, TRANS_STATUS) & MASTER_BUSY) && mach_absolute_time() < deadline;) {
         if(observe)stop_polls++;
+        if((sleep_ok||(camera_stop&&(status&INT_ERRORS))) && p1599_touch_pause(true,mach_absolute_time(),progress,deadline)){
+            __atomic_fetch_add(sleep_ok?&p1599_touch_stop_sleeps:&p1599_camera_stop_sleeps,1,__ATOMIC_RELAXED);
+            IOSleep(1);
+        }
 	}
     if(observe)p1598_hsi_note(bus->regs_pa,len,polls,stop_polls,mach_absolute_time()-began,(status&INT_ERRORS)||late,saved);
 	if ((status & INT_ERRORS) || late) {
@@ -289,6 +313,26 @@ hakios_hsi2c_message(struct hakios_hsi2c *bus, uint8_t addr, bool reading, uint8
 		return bus->last_error;
 	}
 	return 0;
+}
+
+uint32_t
+hakios_hsi2c_message(struct hakios_hsi2c *bus,uint8_t addr,bool reading,uint8_t *buf,uint32_t len,bool stop){
+    return p1599_hsi_message(bus,addr,reading,buf,len,stop,false);
+}
+uint32_t hakios_p1599_touch_probe_message(struct hakios_hsi2c *,uint8_t,bool,uint8_t *,uint32_t,bool);
+uint32_t hakios_p1599_touch_probe_message(struct hakios_hsi2c *bus,uint8_t addr,bool reading,uint8_t *buf,uint32_t len,bool stop){
+    return p1599_hsi_message(bus,addr,reading,buf,len,stop,1);
+}
+uint32_t hakios_p1599_camera_scan_message(struct hakios_hsi2c *,uint8_t,uint8_t *);
+uint32_t hakios_p1599_camera_scan_message(struct hakios_hsi2c *bus,uint8_t addr,uint8_t *buf){
+    return p1599_hsi_message(bus,addr,true,buf,1,true,2);
+}
+void hakios_p1599_touch_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1599_touch_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1599-touch-wait: at=%llu sleeps=%llu stop_sleeps=%llu scope=boot_probe_only_not_cpu_time\n",(unsigned long long)at,
+        (unsigned long long)__atomic_load_n(&p1599_touch_sleeps,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1599_touch_stop_sleeps,__ATOMIC_RELAXED));
+    say("p1599-camera-wait: at=%llu stop_sleeps=%llu scope=failed_readonly_scan_only\n",(unsigned long long)at,(unsigned long long)__atomic_load_n(&p1599_camera_stop_sleeps,__ATOMIC_RELAXED));
 }
 
 uint32_t

@@ -148,6 +148,8 @@ unsigned hakios_p125_active(void);
 unsigned hakios_p125_cpu(void);
 uint64_t hakios_p125_code(uintptr_t);
 void hakios_p1597_timer_callback(uintptr_t,unsigned);
+extern volatile uint32_t hakios_p1596_idle_active;
+void hakios_p1599_wait_note(void *,unsigned,uint64_t,uint64_t);
 void hakios_p125_inc(unsigned cpu,unsigned idx,uint64_t n);
 void hakios_p125_interval(unsigned cpu,uint64_t ticks);
 unsigned hakios_p125_short(uint64_t ticks);

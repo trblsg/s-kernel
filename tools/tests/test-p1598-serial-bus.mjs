@@ -17,17 +17,20 @@ const c=`#include <assert.h>
 #include <string.h>
 typedef uintptr_t vm_offset_t;
 static uint64_t clock_now;
-static uint64_t mach_absolute_time(void){return ++clock_now;}
-static uint64_t deadline_us(uint64_t us){return clock_now+us;}
+static uint64_t mach_absolute_time(void){clock_now+=26;return clock_now;}
+static uint64_t deadline_us(uint64_t us){return clock_now+26*us;}
+static unsigned sleeps;
+void IOSleep(unsigned ms){sleeps++;clock_now+=26000ull*ms;}
 ${cut(hsi,'#define CTL ','/* a moment')}
 struct hakios_hsi2c {vm_offset_t regs,pins;uint64_t regs_pa,transfers,errors;uint32_t last_error;const char *name;};
 static unsigned hread,hwrite,hfifo,hreset,hstop,hcount,hfail;
+static uint64_t hbusy_until;
 static uint32_t hrd(vm_offset_t r,uint32_t off){
  (void)r;
  if(off==FIFO_STAT){hfifo++;return hread>=hcount?RX_EMPTY|TX_EMPTY:TX_EMPTY;}
- if(off==INT_STAT)return hfail?INT_ERRORS:INT_DONE;
+ if(off==INT_STAT)return hfail==1?INT_ERRORS:hfail==2?0:INT_DONE;
  if(off==RX_DATA){assert(hread<hcount);return ++hread;}
- if(off==TRANS_STATUS){hstop++;return 0;}
+ if(off==TRANS_STATUS){hstop++;return clock_now<hbusy_until?MASTER_BUSY:0;}
  return 0;
 }
 static void hwr(vm_offset_t r,uint32_t off,uint32_t val){(void)r;(void)val;if(off==TX_DATA)hwrite++;}
@@ -43,7 +46,7 @@ ${cut(hsi,'struct p1598_hsi_row','uint32_t\nhakios_hsi2c_read_reg(')}
 #undef TX_DATA
 #undef USI_CON
 ${cut(spi,'#define CH_CFG ','static inline uint32_t\nrd(')}
-struct hakios_exynos_spi {vm_offset_t regs;uint32_t fifo_bytes,last_status;uint64_t transfers,errors;const char *name;};
+struct hakios_exynos_spi {vm_offset_t regs;uint32_t fifo_bytes,last_status;uint64_t regs_pa,transfers,errors;const char *name;};
 ${cut(spi,'static uint32_t\nlevel_mask(','bool\nhakios_exynos_spi_map(')}
 static unsigned sn,si,spolls,sflush,sbad,sfail;
 static uint8_t stx[256];
@@ -69,11 +72,20 @@ int main(void){
  assert(hwrite==3&&hstop==stop&&p1598_hsi[0].calls==2);
  hfail=1;h.errors=3;assert(hakios_hsi2c_message(&h,0x48,true,buf,1,true)==INT_ERRORS);
  assert(hreset==1&&p1598_hsi[0].errors==1);
- struct hakios_exynos_spi s={.fifo_bytes=64,.name="mock-spi"};assert(tx_level(&s,3u<<6)==3);
+ h.regs_pa=0x104b0000;hfail=2;hcount=hread=0;unsigned sl=sleeps;
+ assert(hakios_p1599_touch_probe_message(&h,0x48,false,buf,1,true)==1);
+ assert(sleeps>sl&&p1599_touch_sleeps>0&&hreset==2);
+ sl=sleeps;assert(hakios_hsi2c_message(&h,0x48,false,buf,1,true)==1&&sleeps==sl);
+ h.regs_pa=0x14360000;assert(hakios_p1599_touch_probe_message(&h,0x48,false,buf,1,true)==1&&sleeps==sl);
+ h.regs_pa=0x108f0000;hfail=1;hbusy_until=clock_now+26000*20;
+ assert(hakios_p1599_camera_scan_message(&h,0x10,buf)==INT_ERRORS&&sleeps>sl&&p1599_camera_stop_sleeps>0);
+ hbusy_until=0;hfail=0;
+ assert(!p1599_touch_pause(1,52000,0,53000)&&p1599_touch_pause(1,52000,0,104000));
+ struct hakios_exynos_spi s={.fifo_bytes=64,.regs_pa=0x1234,.name="mock-spi"};assert(tx_level(&s,3u<<6)==3);
  uint8_t tx[70];for(unsigned i=0;i<70;i++)tx[i]=(uint8_t)i;
  assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0);
  for(unsigned i=0;i<70;i++)assert(buf[i]==(uint8_t)(tx[i]^0xa5));
- assert(sflush==3&&spolls==6&&p1598_spi_saved==67);
+ assert(sflush==3&&spolls==6&&p1598_spi_saved==67&&p1599_spi[0].key==0x1234&&p1599_spi[0].saved==67);
  sbad=1;assert(hakios_exynos_spi_transfer(&s,tx,buf,3)==0);assert(si==3);
  sbad=0;assert(hakios_exynos_spi_transfer(&s,NULL,NULL,8)==0&&si==8);
  sfail=1;s.errors=3;assert(hakios_exynos_spi_transfer(&s,tx,buf,4)!=0&&p1598_spi_errors==1);

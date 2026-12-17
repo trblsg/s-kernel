@@ -330,6 +330,15 @@ enum { EP0_IDLE, EP0_SETUP, EP0_DATA, EP0_STATUS_WAIT, EP0_STATUS };
 static uint32_t steps, poll_ms = 2, drain_ms = 1000, crlf = 1, full_speed, susphy, glue_flags;
 /* P9 optional idle USB poll relaxation; NEVER slow a pending log/shot. */
 static uint32_t p9_usb_off_ms;
+static bool p1599_usb_on;
+static uint64_t p1599_usb_slow,p1599_usb_fast,p1599_usb_restore;
+static unsigned p1599_usb_quiet;
+static bool p1599_usb_was_slow;
+static unsigned p1599_usb_choose(bool enabled,bool quiet,unsigned stock,unsigned *streak){
+    if(!enabled||!quiet||stock!=2){*streak=0;return stock;}
+    if(*streak<50)++*streak;
+    return *streak>=50?8:stock;
+}
 extern int hakios_display_requested_on(void);
 static const struct hakios_usb_glue *glue;
 static vm_offset_t regs;
@@ -2271,11 +2280,20 @@ link_watch(void)
 	}
 }
 
+void hakios_p1599_usb_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1599_usb_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1599-usb: at=%llu slow=%llu fast=%llu restore=%llu scope=cumulative_chosen_schedule_not_irq\n",(unsigned long long)at,
+        (unsigned long long)__atomic_load_n(&p1599_usb_slow,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1599_usb_fast,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1599_usb_restore,__ATOMIC_RELAXED));
+}
 static void
 tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	uint64_t deadline;
 	uint32_t next_ms;
+    bool quiet99=false;
+    uint64_t events99=0;
 
 	__atomic_fetch_add(&p6_usb_ticks, 1, __ATOMIC_RELAXED);
 	if (connected)
@@ -2295,6 +2313,7 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 			return;
 		}
 	}
+    events99=n_events;
 	if (stage >= 4) {
 		link_watch();
 	}
@@ -2315,6 +2334,20 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 			last_phy_say = now;
 		}
 	}
+    /* Under the existing controller owner. A standing OUT/SETUP receive
+     * is normal; never relax a data/status phase, partial console line,
+     * queued event/log, transfer completion or recovery operation.
+     * New traffic may arrive after this check: at most the next 8ms poll
+     * detects it, then stock cadence resumes. No IRQ/endpoint change. */
+    quiet99=p1599_usb_on && stage==5 && connected && !link_stopped &&
+        vbus_seen==1 && acm.config!=0 && !acm.halted && ep0_state==EP0_SETUP &&
+        pep[PEP_OUT].active && !pep[PEP_IN].active && !pep[PEP_NOTIFY].active &&
+        !cline.len && !cline.overflow && shot.phase==SHOT_OFF &&
+        !want_return && !return_asked_at && !want_restart && !want_drop_ms && !want_wifi_report &&
+        !hold_log_until && !p1522_hold_usb_quiescing &&
+        !__atomic_load_n(&p1522_hold_usb_state,__ATOMIC_ACQUIRE) &&
+        n_events==events99 && __atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)==ring_tail &&
+        !(rd(GEVNTCOUNT)&GEVNTCOUNT_MASK);
 	os_atomic_store(&busy, 0, release);
 	if (want_wifi_report) {
 		want_wifi_report = false;
@@ -2329,6 +2362,15 @@ again:
      * transfer; command/DFU/link-reset paths still poll at stock cadence.
      * Link-down's existing 20ms schedule is unchanged. */
     next_ms=connected?poll_ms:20;
+    if(p1599_usb_on){
+        unsigned chosen=p1599_usb_choose(true,quiet99&&connected&&!link_stopped&&
+            !want_return&&!want_restart&&!want_drop_ms&&
+            __atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)==ring_tail,next_ms,&p1599_usb_quiet);
+        bool slow=chosen==8&&next_ms==2;
+        __atomic_fetch_add(slow?&p1599_usb_slow:&p1599_usb_fast,1,__ATOMIC_RELAXED);
+        if(p1599_usb_was_slow&&!slow)__atomic_fetch_add(&p1599_usb_restore,1,__ATOMIC_RELAXED);
+        p1599_usb_was_slow=slow;next_ms=chosen;
+    }
     if(connected && !link_stopped && shot.phase==SHOT_OFF &&
        ring_head==ring_tail && hakios_display_requested_on()==0) {
         uint32_t off=__atomic_load_n(&p9_usb_off_ms,__ATOMIC_ACQUIRE);
@@ -2390,6 +2432,9 @@ usb_gadget_init(void)
 		return;
 	}
 	steps = steps > 5 ? 5 : steps;
+    uint32_t profile99=0,paired99=0;
+    p1599_usb_on=PE_parse_boot_argn("c68",&profile99,sizeof(profile99))&&profile99==1&&
+        PE_parse_boot_argn("p1279",&paired99,sizeof(paired99))&&paired99==1;
 	(void)PE_parse_boot_argn("usb_gadget_soc", soc, sizeof(soc));
 	if (PE_parse_boot_argn("usb_gadget_clk", &value, sizeof(value)) && value) {
 		glue_flags |= USB_GLUE_CLK;

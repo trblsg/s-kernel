@@ -227,7 +227,24 @@ void hakios_p1598_spi_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)__atomic_load_n(&p1598_spi_saved,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1598_spi_ticks,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1598_spi_errors,__ATOMIC_RELAXED));
 }
-static void p1598_spi_note(uint64_t start,uint32_t len,uint64_t polls,uint64_t saved,bool failed){
+/* Fixed controller PA, not a pointer to a live bus. First 125s only. */
+struct p1599_spi_row {uint64_t key,calls,bytes,polls,saved,ticks,errors;};
+static struct p1599_spi_row p1599_spi[8];
+static uint64_t p1599_spi_drop;
+void hakios_p1599_spi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1599_spi_report(uint64_t at,int (*say)(const char *,...)){
+    for(unsigned i=0;i<8;i++){
+        struct p1599_spi_row *b=&p1599_spi[i];uint64_t key=__atomic_load_n(&b->key,__ATOMIC_ACQUIRE);
+        if(!key)continue;
+        say("p1599-spi-bus: at=%llu pa=%llx calls=%llu bytes=%llu polls=%llu saved=%llu ticks=%llu errors=%llu scope=cumulative_wall_not_cpu\n",
+            (unsigned long long)at,(unsigned long long)key,(unsigned long long)__atomic_load_n(&b->calls,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->bytes,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&b->polls,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->saved,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&b->ticks,__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&b->errors,__ATOMIC_RELAXED));
+    }
+    say("p1599-spi-coverage: at=%llu dropped=%llu scope=bounded_controller_keys\n",(unsigned long long)at,(unsigned long long)__atomic_load_n(&p1599_spi_drop,__ATOMIC_RELAXED));
+}
+static void p1598_spi_note(uint64_t key,uint64_t start,uint32_t len,uint64_t polls,uint64_t saved,bool failed){
     if(start>=125ull*26000000ull)return;
     __atomic_fetch_add(&p1598_spi_calls,1,__ATOMIC_RELAXED);
     __atomic_fetch_add(&p1598_spi_bytes,len,__ATOMIC_RELAXED);
@@ -235,6 +252,15 @@ static void p1598_spi_note(uint64_t start,uint32_t len,uint64_t polls,uint64_t s
     __atomic_fetch_add(&p1598_spi_saved,saved,__ATOMIC_RELAXED);
     __atomic_fetch_add(&p1598_spi_ticks,mach_absolute_time()-start,__ATOMIC_RELAXED);
     __atomic_fetch_add(&p1598_spi_errors,(unsigned)failed,__ATOMIC_RELAXED);
+    if(key)for(unsigned i=0;i<8;i++){
+        struct p1599_spi_row *b=&p1599_spi[i];uint64_t old=__atomic_load_n(&b->key,__ATOMIC_ACQUIRE);
+        if(!old){uint64_t zero=0;if(__atomic_compare_exchange_n(&b->key,&zero,key,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))old=key;else old=zero;}
+        if(old!=key)continue;
+        __atomic_fetch_add(&b->calls,1,__ATOMIC_RELAXED);__atomic_fetch_add(&b->bytes,len,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->polls,polls,__ATOMIC_RELAXED);__atomic_fetch_add(&b->saved,saved,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&b->ticks,mach_absolute_time()-start,__ATOMIC_RELAXED);__atomic_fetch_add(&b->errors,(unsigned)failed,__ATOMIC_RELAXED);return;
+    }
+    __atomic_fetch_add(&p1599_spi_drop,1,__ATOMIC_RELAXED);
 }
 
 uint32_t
@@ -289,12 +315,12 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 				    rd(r, CH_CFG), rd(r, MODE_CFG), rd(r, SLAVE_SEL), status, rd(r, PACKET_CNT), rd(r, USI_CON));
 			}
 			flush(bus);
-            p1598_spi_note(start,len,polls,saved,true);
+            p1598_spi_note(bus->regs_pa,start,len,polls,saved,true);
 			return bus->last_status;
 		}
 		done += n;
 	}
-    p1598_spi_note(start,len,polls,saved,false);
+    p1598_spi_note(bus->regs_pa,start,len,polls,saved,false);
 	return 0;
 }
 

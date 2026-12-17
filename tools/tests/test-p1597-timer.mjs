@@ -36,7 +36,7 @@ ${cut(cpu,'volatile uint32_t hakios_p1596_idle_active','#include "hakios_p1588_i
 static unsigned mock_cpu=3;
 static unsigned hakios_p125_cpu(void){return mock_cpu;}
 static uint64_t hakios_p125_code(uintptr_t p){return p;}
-${cut(cpu,'volatile uint64_t hakios_p1597_timer','void hakios_p1241_timer_observe(unsigned cpu,unsigned reasons);')}
+${cut(cpu,'volatile uint64_t hakios_p1597_timer','/* Wait owner comes from the locked target thread')}
 int main(int argc,char **argv){
  assert(argc==3);selected=(unsigned)atoi(argv[1]);invalid=(unsigned)atoi(argv[2]);
  unsigned enabled=hakios_p1568_requested();assert(enabled==(selected==68&&!invalid));

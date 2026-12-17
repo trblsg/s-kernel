@@ -2500,6 +2500,9 @@ static const uint8_t sensor_alternatives[] = { 0x10, 0x1A, 0x20, 0x2D, 0x36, 0x5
 static uint32_t p141_camera_profile,p141_full_scan;
 static uint64_t p141_camera_retry_at;
 
+/* The powered camera probe already runs in a sleepable serialized path.
+ * Only the six-address read-only scan opts into the failed STOP wait. */
+extern uint32_t hakios_p1599_camera_scan_message(struct hakios_hsi2c *,uint8_t,uint8_t *);
 static bool
 bus_scan(void)
 {
@@ -2513,7 +2516,9 @@ bus_scan(void)
             for(unsigned i=0;i<sizeof(sensor_alternatives);i++)if(a==sensor_alternatives[i])candidate=true;
             if(!candidate)continue;
         }
-		if (hakios_hsi2c_message(&sensor_bus, a, true, &b, 1, true) == 0) {
+		uint32_t error=p141_camera_profile&&!p141_full_scan?
+            hakios_p1599_camera_scan_message(&sensor_bus,a,&b):hakios_hsi2c_message(&sensor_bus,a,true,&b,1,true);
+		if (error == 0) {
 			seen[a] = 1;
 			n++;
 			len += (uint32_t)snprintf(list + len, sizeof(list) - len, " %02x", a);
