@@ -19,7 +19,8 @@ typedef uintptr_t vm_offset_t;
 static uint64_t clock_now;
 static uint64_t mach_absolute_time(void){clock_now+=26;return clock_now;}
 static uint64_t deadline_us(uint64_t us){return clock_now+26*us;}
-static unsigned sleeps;
+static unsigned sleeps,profile1601;
+unsigned hakios_p1568_requested(void){return profile1601;}
 void IOSleep(unsigned ms){sleeps++;clock_now+=26000ull*ms;}
 ${cut(hsi,'#define CTL ','/* a moment')}
 struct hakios_hsi2c {vm_offset_t regs,pins;uint64_t regs_pa,transfers,errors;uint32_t last_error;const char *name;};
@@ -88,6 +89,13 @@ int main(void){
  assert(sflush==3&&spolls==6&&p1598_spi_saved==67&&p1599_spi[0].key==0x1234&&p1599_spi[0].saved==67);
  sbad=1;assert(hakios_exynos_spi_transfer(&s,tx,buf,3)==0);assert(si==3);
  sbad=0;assert(hakios_exynos_spi_transfer(&s,NULL,NULL,8)==0&&si==8);
+ profile1601=1;s.regs_pa=0x13ac0000;unsigned before=spolls;
+ assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0&&spolls-before==3&&p1601_spi_final_saved==3);
+ for(unsigned i=0;i<70;i++)assert(buf[i]==(uint8_t)(tx[i]^0xa5));
+ s.regs_pa=0x10470000;before=spolls;
+ assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0&&spolls-before==6&&p1601_spi_final_saved==3);
+ profile1601=0;s.regs_pa=0x13ac0000;before=spolls;
+ assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0&&spolls-before==6&&p1601_spi_final_saved==3);
  sfail=1;s.errors=3;assert(hakios_exynos_spi_transfer(&s,tx,buf,4)!=0&&p1598_spi_errors==1);
  for(unsigned cap=1;cap<=256;cap*=2)for(unsigned level=0;level<=2*cap;level++)for(unsigned rem=0;rem<=cap;rem++){
   unsigned n=p1598_spi_batch(level,rem,cap);assert(n<=rem&&n<=cap);if(level<=cap)assert(n==(level<rem?level:rem));else assert(n==(rem?1u:0u));

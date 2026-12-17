@@ -630,6 +630,13 @@ hakios_net_link_state(bool up)
  * they have changed. The delay is 2 ms while the link reports activity, and 10 ms after 100 polls without it. A link
  * with no poll hook never reports activity.
  */
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1601_net_slow;
+void hakios_p1601_net_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1601_net_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1601-net: at=%llu slow=%llu scope=no_poll_hook_only\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1601_net_slow,__ATOMIC_RELAXED));
+}
 static void
 net_thread(void *parameter, __unused wait_result_t result)
 {
@@ -641,13 +648,15 @@ net_thread(void *parameter, __unused wait_result_t result)
 		quiet = n->link->poll != NULL && n->link->poll() ? 0 : quiet + 1;
 		/* about once a minute, if anything has moved since */
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;
-		if (tick % 8192 == 0 && total != said) {
+        bool stats_only=hakios_p1568_requested() && n->link->poll==NULL;
+		if (tick % (stats_only?600u:8192u) == 0 && total != said) {
 			said = total;
 			printf("net: en%u so far %llu frames sent (%llu bytes), %llu received (%llu bytes); dropped: %llu out, %llu in\n",
 			    n->unit, n->count.sent, n->count.sent_bytes, n->count.received, n->count.received_bytes,
 			    n->count.dropped_out, n->count.dropped_in);
 		}
-		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
+        if(stats_only)__atomic_fetch_add(&p1601_net_slow,1,__ATOMIC_RELAXED);
+		delay_for_interval(stats_only?100:(quiet < 100 ? 2 : 10), NSEC_PER_MSEC);
 	}
 }
 

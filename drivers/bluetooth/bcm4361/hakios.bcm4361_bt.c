@@ -1217,6 +1217,42 @@ void hakios_p1600_bt_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)__atomic_load_n(&p1600_bt_waits,__ATOMIC_RELAXED));
 }
 static uint32_t p127_bt_ucon,p127_bt_uintm,p127_bt_errors,p127_bt_empty;
+static unsigned p1601_owner_seq;
+static uint64_t p1601_owner_waits,p1601_owner_wakes,p1601_owner_timeouts;
+static void p1601_owner_changed(void){
+    __atomic_fetch_add(&p1601_owner_seq,1,__ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&p1601_owner_wakes,1,__ATOMIC_RELAXED);
+    thread_wakeup((event_t)&p1601_owner_seq);
+}
+/* No owner: no consumer exists. Do not touch UART or change IRQ mode
+ * here. Busy includes an in-progress open and console ownership. */
+static bool p1601_ownerless(struct tty *tp){
+    tty_lock(tp);
+    bool empty=!ISSET(tp->t_state,TS_ISOPEN) &&
+        !__atomic_load_n(&kctl_owns,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&busy,__ATOMIC_ACQUIRE);
+    tty_unlock(tp);
+    return empty;
+}
+static bool p1601_owner_idle(struct tty *tp){
+    if(!hakios_p1568_requested() || __atomic_load_n(&p127_bt_attached,__ATOMIC_ACQUIRE) || !p1601_ownerless(tp))return false;
+    unsigned seq=__atomic_load_n(&p1601_owner_seq,__ATOMIC_SEQ_CST);
+    uint64_t until=0;clock_interval_to_deadline(50,NSEC_PER_MSEC,&until);
+    if(assert_wait_deadline((event_t)&p1601_owner_seq,THREAD_UNINT,until)!=THREAD_WAITING)return true;
+    if(!p1601_ownerless(tp) || seq!=__atomic_load_n(&p1601_owner_seq,__ATOMIC_SEQ_CST))
+        (void)clear_wait(current_thread(),THREAD_AWAKENED);
+    __atomic_fetch_add(&p1601_owner_waits,1,__ATOMIC_RELAXED);
+    if(thread_block(THREAD_CONTINUE_NULL)==THREAD_TIMED_OUT)
+        __atomic_fetch_add(&p1601_owner_timeouts,1,__ATOMIC_RELAXED);
+    return true;
+}
+void hakios_p1601_bt_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1601_bt_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1601-bt: at=%llu waits=%llu wakes=%llu timeouts=%llu scope=no_owner_wait_only\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1601_owner_waits,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_owner_wakes,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_owner_timeouts,__ATOMIC_RELAXED));
+}
 
 static void
 p127_bt_wake(void)
@@ -1385,7 +1421,7 @@ bt_tty_pump(__unused void *arg, __unused wait_result_t w)
 		}
 		if(out>0)hakios_p126_diag_add(3,(unsigned)out);
 		if (out == 0 && in == 0) {
-			p127_bt_idle(tp);
+			if(!p1601_owner_idle(tp))p127_bt_idle(tp);
 		}
 	}
 }
@@ -1427,6 +1463,7 @@ bt_cu_open(dev_t dev, int flag, __unused int devtype, __unused proc_t p)
 		say("bt: tty: opened (flags %x) by pid %d\n", flag, proc_pid(current_proc()));
 	}
 	tty_unlock(tp);
+    p1601_owner_changed();
 	return error;
 }
 
@@ -1440,6 +1477,7 @@ bt_cu_close(__unused dev_t dev, int flag, __unused int mode, __unused proc_t p)
 	(void)ttyclose(tp);
 	tty_unlock(tp);
 	OSCompareAndSwap(1, 0, &busy);
+    p1601_owner_changed();
 	say("bt: tty: closed\n");
 	return 0;
 }
@@ -1739,6 +1777,7 @@ kctl_connect(__unused kern_ctl_ref ref, struct sockaddr_ctl *sac, void **unitinf
 	fifo_reset();
 	p545_hci_owner(sac->sc_unit,(uint32_t)proc_pid(current_proc()));
 	OSCompareAndSwap(0, 1, &kctl_owns);
+    p1601_owner_changed();
 	say("bt: com.apple.uart.bluetooth: connected (unit %u) by pid %d, the chip at %u baud\n", sac->sc_unit,
 	    proc_pid(current_proc()), link_baud);
 	return 0;
@@ -1752,6 +1791,7 @@ kctl_disconnect(__unused kern_ctl_ref ref, u_int32_t unit, __unused void *unitin
 		kctl_unit = 0;
 		OSCompareAndSwap(1, 0, &busy);
 	}
+    p1601_owner_changed();
 	say("bt: com.apple.uart.bluetooth: unit %u closed (%u bytes to the chip, %u from it)\n", unit, kctl_bytes_out,
 	    kctl_bytes_in);
 	return 0;

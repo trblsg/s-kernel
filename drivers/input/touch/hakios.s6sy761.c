@@ -576,6 +576,19 @@ power_cycle(void)
  *   5  sense on, the event queue emptied
  *   6  watch it (the default)
  */
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1601_touch_slow,p1601_touch_fast;
+static unsigned p1601_touch_interval(bool enabled,bool quiet,unsigned stock,unsigned *streak){
+    if(!enabled||!quiet||stock!=4){*streak=0;return stock;}
+    if(*streak<50)++*streak;
+    return *streak>=50?8:stock;
+}
+void hakios_p1601_touch_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1601_touch_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1601-touch: at=%llu slow=%llu fast=%llu scope=awake_no_finger_poll\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1601_touch_slow,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_touch_fast,__ATOMIC_RELAXED));
+}
 static void
 touch_thread(void *arg, __unused wait_result_t wr_)
 {
@@ -682,6 +695,7 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 		say("s6sy761: step 6: watching the IRQ pin every %u ms; the coordinates are 0-%u x 0-%u\n", POLL_MS, res_x - 1,
 		    res_y - 1);
 		/* up to four rounds of reads per tick while the pin is low */
+        unsigned quiet1601=0;
 		for (unsigned tick = 1;; tick++) {
             bool dark=__atomic_load_n(&p148_touch_dark,__ATOMIC_ACQUIRE)!=0;
             bool want=__atomic_load_n(&p148_touch_request,__ATOMIC_ACQUIRE) &&
@@ -708,10 +722,12 @@ touch_thread(void *arg, __unused wait_result_t wr_)
                     all_up();break;
                 }
             }else if(dark){
-                delay_for_interval(32,NSEC_PER_MSEC);continue;
+                quiet1601=0;delay_for_interval(32,NSEC_PER_MSEC);continue;
             }
+            bool had_irq1601=irq_low();
 			__atomic_fetch_add(&p6_touch_poll_checks, 1, __ATOMIC_RELAXED);
 			for (int rounds = 0; rounds < 4 && irq_low(); rounds++) {
+                had_irq1601=true;
 				if (rounds == 0) __atomic_fetch_add(&p69_touch_pin_low, 1, __ATOMIC_RELAXED);
 				__atomic_fetch_add(&p69_touch_event_reads, 1, __ATOMIC_RELAXED);
 				read_events();
@@ -745,7 +761,7 @@ touch_thread(void *arg, __unused wait_result_t wr_)
                             __atomic_fetch_add(&p148_touch_offs,1,__ATOMIC_RELAXED);
                         }
                         else __atomic_store_n(&p148_touch_fault,1,__ATOMIC_RELEASE);
-                        delay_for_interval(32,NSEC_PER_MSEC);continue;
+                        quiet1601=0;delay_for_interval(32,NSEC_PER_MSEC);continue;
                     }
 					uint32_t off_ms = __atomic_load_n(&p9_touch_off_ms, __ATOMIC_ACQUIRE);
 					if (off_ms) interval = off_ms;
@@ -757,6 +773,15 @@ touch_thread(void *arg, __unused wait_result_t wr_)
 					}
 				}
 			}
+            bool finger1601=false;
+            for(unsigned f=0;f<FINGERS;f++)finger1601|=finger_down[f];
+            if(hakios_p1568_requested()){
+                bool quiet=hakios_display_requested_on()!=0 && !dark && !want &&
+                    !finger1601 && !had_irq1601 && !irq_low();
+                unsigned chosen=p1601_touch_interval(true,quiet,interval,&quiet1601);
+                __atomic_fetch_add(chosen==8&&interval==4?&p1601_touch_slow:&p1601_touch_fast,1,__ATOMIC_RELAXED);
+                interval=chosen;
+            }
             if(interval>POLL_MS){
                 __atomic_fetch_add(&p149_touch_slow_n,1,__ATOMIC_RELAXED);
                 __atomic_fetch_add(&p149_touch_slow_ms,interval,__ATOMIC_RELAXED);

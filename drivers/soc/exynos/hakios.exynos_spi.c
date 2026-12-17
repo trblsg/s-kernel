@@ -263,12 +263,21 @@ static void p1598_spi_note(uint64_t key,uint64_t start,uint32_t len,uint64_t pol
     __atomic_fetch_add(&p1599_spi_drop,1,__ATOMIC_RELAXED);
 }
 
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1601_spi_empty,p1601_spi_final_saved;
+void hakios_p1601_spi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1601_spi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1601-spi: at=%llu empty=%llu final_saved=%llu scope=hub_fifo_reads_not_cpu\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1601_spi_empty,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_spi_final_saved,__ATOMIC_RELAXED));
+}
 uint32_t
 hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
 	vm_offset_t r = bus->regs;
 	uint32_t done = 0;
-    uint64_t start=mach_absolute_time(),polls=0,saved=0;
+    uint64_t start=mach_absolute_time(),polls=0,saved=0,empty=0,final_saved=0;
+    bool hub=bus->regs_pa==0x13ac0000ull && hakios_p1568_requested();
 
 	bus->transfers++;
 	while (done < len) {
@@ -287,6 +296,7 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 		for (deadline = deadline_us(10000);;) {
 			status = rd(r, STATUS);
             polls++;
+            if(hub && !rx_level(bus,status))empty++;
 			while (got < n && rx_level(bus, status)) {
                 uint32_t batch=p1598_spi_batch(rx_level(bus,status),n-got,bus->fifo_bytes);
                 for(uint32_t i=0;i<batch;i++){
@@ -295,6 +305,7 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
                     got++;
                 }
                 saved+=batch-1u;
+                if(hub && got==n){saved++;final_saved++;break;}
 				status = rd(r, STATUS);
                 polls++;
 			}
@@ -315,11 +326,13 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 				    rd(r, CH_CFG), rd(r, MODE_CFG), rd(r, SLAVE_SEL), status, rd(r, PACKET_CNT), rd(r, USI_CON));
 			}
 			flush(bus);
+            if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);}
             p1598_spi_note(bus->regs_pa,start,len,polls,saved,true);
 			return bus->last_status;
 		}
 		done += n;
 	}
+    if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);}
     p1598_spi_note(bus->regs_pa,start,len,polls,saved,false);
 	return 0;
 }

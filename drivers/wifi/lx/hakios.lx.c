@@ -402,6 +402,15 @@ lx_os_random(void *buffer, unsigned long size)
  * fallback poll experiment. No changes to the INTx ownership path. */
 extern unsigned hakios_p1568_requested(void);
 static uint64_t p1600_wifi_worker_wait,p1600_wifi_slow;
+static uint64_t p1601_tick_wait,p1601_tick_due,p1601_tick_wake,p1601_tick_fault;
+void hakios_p1601_wifi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1601_wifi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1601-ticker: at=%llu waits=%llu due=%llu wakes=%llu faults=%llu scope=deadline_ticker_choices\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1601_tick_wait,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_tick_due,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_tick_wake,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1601_tick_fault,__ATOMIC_RELAXED));
+}
 void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...));
 void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...)){
     say("p1600-wifi: at=%llu worker_wait=%llu slow=%llu scope=chosen_waits_not_irq\n",
@@ -467,11 +476,11 @@ lx_os_option(const char *name)
 	if(strcmp(name,"p1273_wifi_tx")==0){hakios_p1273_event(P1273_WIFI_TX,1);return 0;}
 	if(strcmp(name,"p1273_wifi_handled")==0){hakios_p1273_event(P1273_WIFI_HANDLED,1);return 0;}
 	if(strcmp(name,"p1273_tick_cancel")==0){hakios_p1273_event(P1273_TICK_CANCEL,1);return 0;}
-	if(strcmp(name,"p1273_tick_fail")==0){hakios_p1273_event(P1273_TICK_FAIL,1);return 0;}
-	if(strcmp(name,"p127_ticker")==0)return (hakios_p127_mode()&P127_TICKER)!=0;
-	if(strcmp(name,"p127_ticker_wait")==0){hakios_p127_metric(6,0,1);return 0;}
-	if(strcmp(name,"p127_ticker_due")==0){hakios_p127_metric(6,1,1);return 0;}
-	if(strcmp(name,"p127_ticker_wake")==0){hakios_p127_metric(6,2,1);return 0;}
+	if(strcmp(name,"p1273_tick_fail")==0){__atomic_fetch_add(&p1601_tick_fault,1,__ATOMIC_RELAXED);hakios_p1273_event(P1273_TICK_FAIL,1);return 0;}
+	if(strcmp(name,"p127_ticker")==0)return (hakios_p127_mode()&P127_TICKER)!=0 || hakios_p1568_requested()!=0;
+	if(strcmp(name,"p127_ticker_wait")==0){__atomic_fetch_add(&p1601_tick_wait,1,__ATOMIC_RELAXED);hakios_p127_metric(6,0,1);return 0;}
+	if(strcmp(name,"p127_ticker_due")==0){__atomic_fetch_add(&p1601_tick_due,1,__ATOMIC_RELAXED);hakios_p127_metric(6,1,1);return 0;}
+	if(strcmp(name,"p127_ticker_wake")==0){__atomic_fetch_add(&p1601_tick_wake,1,__ATOMIC_RELAXED);hakios_p127_metric(6,2,1);return 0;}
 	if(strcmp(name,"p127_intx")==0)return (hakios_p127_mode()&P127_WIFI)!=0 ||
         (__atomic_load_n(&p12_wifi_request,__ATOMIC_ACQUIRE) && !__atomic_load_n(&p12_wifi_fault,__ATOMIC_ACQUIRE) && hakios_display_requested_on()==0);
 	if(strcmp(name,"p127_intx_attach")==0){__atomic_store_n(&p13_wifi_independent,!(hakios_p127_mode()&P127_WIFI) && __atomic_load_n(&p12_wifi_request,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);__atomic_store_n(&p12_wifi_attached,1,__ATOMIC_RELEASE);__atomic_fetch_add(&p12_wifi_events[0],1,__ATOMIC_RELAXED);hakios_p127_metric(4,0,1);return 0;}

@@ -19,7 +19,7 @@ assert(base.includes('lx_os_sleep(queue,lx_os_option("p126_worker_wait") ? 10000
 for(const x of ['ms==2 && lx_brcmf_reached(5)','!lx_os_option("p148_wifi_backoff")','restore_pending || __atomic_load_n(&lp.exp_fault','r==IRQ_NONE','p1600_empty=0;'])assert(pci.includes(x),x);
 for(const x of ['hakios_p126_audio_get()==1','sink_head==sink_tail && !amp_running && !hp_on && !hp_want','!hakios_audio_input_wanted()','p148_capture_idle()','dma==&bypass_dma','RDMA_PROGRESS,0,DMA_STOP_US','p127_abox_resume()','area_kept=true;return false'])assert(abox.includes(x),x);
 for(const x of ['if (host_req())','idle_us==500 && deadline>now && deadline-now>=52000ull','delay_for_interval(idle_us,NSEC_PER_USEC)','if(cmd!=GNSS_WAIT_READABLE || (!hakios_p126_active(P126_GNSS) && !hakios_p1568_requested()))','if(!ms || ms>100)return EINVAL','msleep(&gnss_head,&shub_lock,PZERO|PCATCH','wakeup(&gnss_head)'])assert(ssp.includes(x),x);
-assert(gov.includes('for(unsigned rank=0;rank<8;rank++)'));
+assert(gov.includes('for(unsigned rank=0;rank<32;rank++)'));
 const c=`#include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
