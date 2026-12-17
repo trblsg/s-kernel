@@ -224,12 +224,19 @@ extern int lx_os_irq_line_is_watchdog(void);
 static void line_fired(void *argument);
 
 extern void lx_os_p149_poll(unsigned,unsigned long long);
+static unsigned
+p1600_poll_interval(unsigned stock,bool enabled,bool idle,bool fault,unsigned *streak)
+{
+    if(stock!=2 || !enabled || !idle || fault){*streak=0;return stock;}
+    if(*streak<50)++*streak;
+    return *streak>=50?4:stock;
+}
 static void
 poller(void *argument)
 {
 	unsigned ms = lx_os_option("brcmfmac_poll_ms");
 	bool restore_pending=false;
-	unsigned empty=0,interval=0;
+	unsigned empty=0,interval=0,p1600_empty=0;
 
 	ms = ms == 0 ? 2 : ms;
 	interval=ms;
@@ -258,7 +265,7 @@ poller(void *argument)
 			}
 		}
 		if(lp.exp_line){
-			empty=0;interval=ms;
+			empty=0;interval=ms;p1600_empty=0;
 			/* Back off only when real INTx traffic is quiet. The IRQ storm
 			 * limit below is independent of watchdog scheduling. Rollback
 			 * polling sleep is at most 80ms, plus scheduling and handler delay. */
@@ -287,6 +294,13 @@ poller(void *argument)
 		}else if(++empty>=8){
 			empty=0;interval=interval<32?interval*2:32;
 		}
+        /* Independent paired-profile 4ms cap. Do not change explicit
+         * poll intervals, INTx, or the older OFF-only experiment. */
+        if(ms==2 && lx_brcmf_reached(5) && lx_os_option("p1600_wifi_quiet") && !lx_os_option("p148_wifi_backoff")){
+            interval=p1600_poll_interval(ms,true,r==IRQ_NONE,
+                restore_pending || __atomic_load_n(&lp.exp_fault,__ATOMIC_ACQUIRE),&p1600_empty);
+            if(interval==4)(void)lx_os_option("p1600_wifi_slow");
+        }else p1600_empty=0;
 		if(restore_pending){(void)lx_os_option("p127_intx_poll_restored");restore_pending=false;}
 		if(interval!=ms)(void)lx_os_option("p148_wifi_slow_poll");
 		unsigned long long before=lx_os_nanoseconds();

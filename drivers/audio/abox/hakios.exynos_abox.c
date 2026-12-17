@@ -1237,20 +1237,30 @@ stream_stop(void)
 /* Only the existing AP bypass path. Keep the ring allocated and shared
  * ABOX clocks/power untouched. The HAL hint is necessary but not sufficient.
  * Real writes, capture and routing requests immediately disqualify idle. */
+extern unsigned hakios_p1568_requested(void);
+static bool p148_capture_idle(void);
+static uint64_t p1600_abox_pauses,p1600_abox_waits,p1600_abox_resumes;
+void hakios_p1600_abox_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1600_abox_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1600-abox: at=%llu pauses=%llu waits=%llu resumes=%llu scope=guarded_silent_stream\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_abox_pauses,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_abox_waits,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_abox_resumes,__ATOMIC_RELAXED));
+}
 static bool
 p127_abox_quiet(void)
 {
     uint64_t now=now_us(),sounded=last_sound_us;
-    return (hakios_p127_mode()&P127_ABOX) && hakios_p126_audio_get()==1 &&
+    return ((hakios_p127_mode()&P127_ABOX) || hakios_p1568_requested()) && hakios_p126_audio_get()==1 &&
         sink_head==sink_tail && !amp_running && !hp_on && !hp_want &&
-        !hakios_audio_input_wanted() && (!sounded || (now>=sounded && now-sounded>QUIET_STOP_US));
+        !hakios_audio_input_wanted() && (!sounded || (now>=sounded && now-sounded>QUIET_STOP_US)) &&
+        (!hakios_p1568_requested() || p148_capture_idle());
 }
 /* Optional release only of bits acquired by this stream, after the
  * existing RDMA/UAIF stop witness. No AUD domain power-off or PMIC write.
  * Capture/route checks and all MMIO remain on the stream worker. */
 extern bool hakios_p148_guarded_off(void);
 extern int hakios_display_requested_on(void);
-static bool p148_capture_idle(void);
 static uint32_t p148_abox_request,p148_abox_fault,p148_abox_pauses,p148_abox_resumes,p148_abox_denied;
 static uint32_t p148_abox_qmask,p148_abox_smask;
 static uint32_t p152_abox_races;
@@ -1501,6 +1511,7 @@ stream_run(uint64_t tone_until_us, uint64_t until_us)
                     hakios_p127_metric(1,3,1);area_kept=true;return false;
                 }
                 hakios_p127_metric(1,0,1);
+                __atomic_fetch_add(&p1600_abox_pauses,1,__ATOMIC_RELAXED);
                 spin_us(FIFO_FLUSH_US);
                 uaif1_enable(false);
                 if(rd(&abox,ABOX_UAIF_CTRL0(1))&UAIF_SPK_ENABLE){
@@ -1524,13 +1535,14 @@ stream_run(uint64_t tone_until_us, uint64_t until_us)
                     if(assert_wait_deadline((event_t)&hakios_p127_audio_event,THREAD_UNINT,deadline)==THREAD_WAITING){
                         if(!p127_abox_quiet() || seq!=__atomic_load_n(&hakios_p127_audio_event,__ATOMIC_ACQUIRE))
                             (void)clear_wait(current_thread(),THREAD_AWAKENED);
-                        else hakios_p127_metric(1,2,1);
+                        else {hakios_p127_metric(1,2,1);__atomic_fetch_add(&p1600_abox_waits,1,__ATOMIC_RELAXED);}
                         (void)thread_block(THREAD_CONTINUE_NULL);
                     }
                 }
                 if(!p127_abox_resume()){
                     hakios_p127_metric(1,3,1);area_kept=true;return false;
                 }
+                __atomic_fetch_add(&p1600_abox_resumes,1,__ATOMIC_RELAXED);
                 /* Reset position baseline after hardware restart. */
                 next_fill=last_pos=0;outside=0;said_outside=false;
                 moved=false;by_clock=false;start=last_report=now_us();

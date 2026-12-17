@@ -1204,6 +1204,15 @@ static bool motor_broken, motor_on;
 static volatile uint64_t heard_us;
 static volatile uint32_t heard_peak;
 static unsigned p126_haptic_waiting;
+static uint64_t p1600_haptic_waits,p1600_haptic_fast,p1600_haptic_wakes;
+static bool p1600_haptic_event(void){return hakios_p126_active(P126_HAPTIC)||hakios_p1568_requested();}
+void hakios_p1600_haptic_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1600_haptic_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1600-haptic: at=%llu waits=%llu fast=%llu wakes=%llu scope=motor_worker_only\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_haptic_waits,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_haptic_fast,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_haptic_wakes,__ATOMIC_RELAXED));
+}
 static uint64_t motor_since_us;
 static unsigned buzzes, capped;
 
@@ -1309,7 +1318,7 @@ haptic_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (peak > HAPTIC_SILENT_BELOW) {
 			__atomic_store_n(&heard_peak,peak,__ATOMIC_RELAXED);
 			__atomic_store_n(&heard_us,now_us(),__ATOMIC_SEQ_CST);
-			if(__atomic_load_n(&p126_haptic_waiting,__ATOMIC_SEQ_CST))thread_wakeup((event_t)&heard_us);
+			if(__atomic_load_n(&p126_haptic_waiting,__ATOMIC_SEQ_CST)){__atomic_fetch_add(&p1600_haptic_wakes,1,__ATOMIC_RELAXED);thread_wakeup((event_t)&heard_us);}
 		}
 	}
 	return error;
@@ -1355,7 +1364,7 @@ haptic_thread(__unused void *arg, __unused wait_result_t result)
 			said_us=now;
 			say("max77705: haptic: a minute: %u buzzes, %u cut at %u ms\n", buzzes, capped, HAPTIC_MAX_MS);
 		}
-		if(!motor_on && !wanted && hakios_p126_active(P126_HAPTIC)){
+		if(!motor_on && !wanted && p1600_haptic_event()){
 			/* Register wait before rechecking the producer timestamp.
 			 * No mutex or I2C in the writer; timeout is only a rollback
 			 * watchdog, not the active waveform cadence. */
@@ -1365,13 +1374,13 @@ haptic_thread(__unused void *arg, __unused wait_result_t result)
 			if(assert_wait_deadline((event_t)&heard_us,THREAD_UNINT,mach_absolute_time()+span)==THREAD_WAITING){
 				uint64_t latest=__atomic_load_n(&heard_us,__ATOMIC_SEQ_CST);
 				uint64_t check=now_us();
-				if(!hakios_p126_active(P126_HAPTIC) || (latest && check-latest<HAPTIC_ACTIVE_US))
+				if(!p1600_haptic_event() || (latest && check-latest<HAPTIC_ACTIVE_US))
 					(void)clear_wait(current_thread(),THREAD_AWAKENED);
-				else hakios_p126_hit(0);
+				else {hakios_p126_hit(0);__atomic_fetch_add(&p1600_haptic_waits,1,__ATOMIC_RELAXED);}
 				(void)thread_block(THREAD_CONTINUE_NULL);
 			}
 			__atomic_store_n(&p126_haptic_waiting,0,__ATOMIC_RELEASE);
-		}else delay_for_interval(2, NSEC_PER_MSEC);
+		}else {__atomic_fetch_add(&p1600_haptic_fast,1,__ATOMIC_RELAXED);delay_for_interval(2, NSEC_PER_MSEC);}
 	}
 }
 

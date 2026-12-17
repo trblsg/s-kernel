@@ -350,8 +350,10 @@ lx_os_thread(const char *name, void (*function)(void *), void *argument)
 	}
 	thread_set_thread_name(thread, name);
 #if __has_include(<kern/hakios_p125.h>)
-	printf("p126: lx thread tid=%llu name=%s entry=%llx\n",(unsigned long long)thread_tid(thread),name,
-	    (unsigned long long)hakios_p125_code((uintptr_t)function));
+	char identity1600[160];
+    snprintf(identity1600,sizeof(identity1600),"p1600-lx: tid=%llu name=%s entry=%llx scope=created_lx_worker\n",
+        (unsigned long long)thread_tid(thread),name,(unsigned long long)hakios_p125_code((uintptr_t)function));
+    lx_os_tell(identity1600);
 #endif
 	thread_deallocate(thread);
 	return 0;
@@ -398,6 +400,14 @@ lx_os_random(void *buffer, unsigned long size)
 
 /* Rev14.8 independently selected firmware PM (next join) and OFF-only
  * fallback poll experiment. No changes to the INTx ownership path. */
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1600_wifi_worker_wait,p1600_wifi_slow;
+void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1600_wifi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1600-wifi: at=%llu worker_wait=%llu slow=%llu scope=chosen_waits_not_irq\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_wifi_worker_wait,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_wifi_slow,__ATOMIC_RELAXED));
+}
 static uint32_t p148_wifi_pm,p148_wifi_backoff,p148_wifi_pm_ok,p148_wifi_pm_fail;
 static uint64_t p148_wifi_slow_polls,p149_poll_n[5],p149_poll_ns[5];
 void lx_os_p149_poll(unsigned interval,unsigned long long ns);
@@ -446,8 +456,10 @@ lx_os_option(const char *name)
     if(strcmp(name,"p148_wifi_pm_fail")==0){__atomic_fetch_add(&p148_wifi_pm_fail,1,__ATOMIC_RELAXED);return 0;}
     if(strcmp(name,"p148_wifi_backoff")==0)return __atomic_load_n(&p148_wifi_backoff,__ATOMIC_ACQUIRE) && hakios_p148_guarded_off();
     if(strcmp(name,"p148_wifi_slow_poll")==0){__atomic_fetch_add(&p148_wifi_slow_polls,1,__ATOMIC_RELAXED);return 0;}
+    if(strcmp(name,"p1600_wifi_quiet")==0)return hakios_p1568_requested()!=0;
+    if(strcmp(name,"p1600_wifi_slow")==0){__atomic_fetch_add(&p1600_wifi_slow,1,__ATOMIC_RELAXED);return 0;}
 	if(strcmp(name,"p126_worker_wait")==0){
-		if(hakios_p126_active(P126_WIFI_WORK)){hakios_p126_hit(1);return 1;}
+		if(hakios_p126_active(P126_WIFI_WORK)||hakios_p1568_requested()){hakios_p126_hit(1);__atomic_fetch_add(&p1600_wifi_worker_wait,1,__ATOMIC_RELAXED);return 1;}
 		return 0;
 	}
 #if __has_include(<kern/hakios_p125.h>)

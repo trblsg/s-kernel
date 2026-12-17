@@ -1203,6 +1203,19 @@ static struct p545_hci_mark p545_hci_mark_now(void){
     return m;
 }
 static bool p127_bt_fault;
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1600_bt_attaches,p1600_bt_fallbacks,p1600_bt_polls,p1600_bt_waits;
+static bool p1600_bt_wanted(void){
+    return (hakios_p127_mode()&P127_BT)!=0 || hakios_p1568_requested()!=0;
+}
+void hakios_p1600_bt_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1600_bt_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1600-bt: at=%llu attaches=%llu fallbacks=%llu polls=%llu waits=%llu scope=cumulative_transport_choices\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_bt_attaches,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_bt_fallbacks,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_bt_polls,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1600_bt_waits,__ATOMIC_RELAXED));
+}
 static uint32_t p127_bt_ucon,p127_bt_uintm,p127_bt_errors,p127_bt_empty;
 
 static void
@@ -1258,12 +1271,13 @@ p127_bt_attach(void)
     bool ok=(rd(uart,UINTM)&15u)==12u && (rd(uart,UCON)&P127_BT_RX_UCON)==P127_BT_RX_UCON;
     __atomic_add_fetch(&p545_hci_transport_gen,1,__ATOMIC_RELEASE);
     if(!ok){p127_bt_detach();return false;}
+    __atomic_fetch_add(&p1600_bt_attaches,1,__ATOMIC_RELAXED);
     return true;
 }
 static void
 p127_bt_fallback(void)
 {
-    if(!p127_bt_fault)hakios_p127_metric(5,3,1);
+    if(!p127_bt_fault){hakios_p127_metric(5,3,1);__atomic_fetch_add(&p1600_bt_fallbacks,1,__ATOMIC_RELAXED);}
     p127_bt_fault=true;p127_bt_detach();
 }
 static bool
@@ -1274,7 +1288,7 @@ p127_bt_rx_ready(void)
 static void
 p127_bt_idle(struct tty *tp)
 {
-    if(!__atomic_load_n(&p127_bt_attached,__ATOMIC_ACQUIRE)){sleep_ms(1);return;}
+    if(!__atomic_load_n(&p127_bt_attached,__ATOMIC_ACQUIRE)){__atomic_fetch_add(&p1600_bt_polls,1,__ATOMIC_RELAXED);sleep_ms(1);return;}
     if(p127_bt_rx_ready()){p127_bt_fallback();sleep_ms(1);return;}
     if(__atomic_load_n(&p127_bt_irq_pending,__ATOMIC_ACQUIRE) && ++p127_bt_empty>=8){p127_bt_fallback();sleep_ms(1);return;}
     uint32_t seq=__atomic_load_n(&p127_bt_event,__ATOMIC_ACQUIRE);
@@ -1290,9 +1304,10 @@ p127_bt_idle(struct tty *tp)
     tty_lock(tp);
     bool tx=ISSET(tp->t_state,TS_ISOPEN) && tp->t_outq.c_cc!=0;
     tty_unlock(tp);
-    if(tx || p127_bt_rx_ready() || !(hakios_p127_mode()&P127_BT) ||
+    if(tx || p127_bt_rx_ready() || !p1600_bt_wanted() ||
        seq!=__atomic_load_n(&p127_bt_event,__ATOMIC_ACQUIRE))
         (void)clear_wait(current_thread(),THREAD_AWAKENED);
+    __atomic_fetch_add(&p1600_bt_waits,1,__ATOMIC_RELAXED);
     wait_result_t w=thread_block(THREAD_CONTINUE_NULL);
     if(w==THREAD_TIMED_OUT){
         hakios_p127_metric(5,2,1);
@@ -1334,7 +1349,7 @@ bt_tty_pump(__unused void *arg, __unused wait_result_t w)
 		tty_lock(tp);
 		bool owner=ISSET(tp->t_state,TS_ISOPEN) || kctl_owns;
 		tty_unlock(tp);
-		bool wanted=(hakios_p127_mode()&P127_BT)!=0;
+		bool wanted=p1600_bt_wanted();
 		if(!wanted)p127_bt_fault=false;
 		if(__atomic_load_n(&p127_bt_attached,__ATOMIC_ACQUIRE) && (!wanted || !owner))p127_bt_detach();
 		if(wanted && owner && !p127_bt_fault && !__atomic_load_n(&p127_bt_attached,__ATOMIC_ACQUIRE) && !p127_bt_attach())p127_bt_fallback();

@@ -699,6 +699,13 @@ exchange(const uint8_t *p, size_t n)
  * loads and answers are awaited, 4 ms once the sensors run (samples come every 20 ms or slower).
  */
 static uint32_t idle_us = 500;
+extern unsigned hakios_p1568_requested(void);
+static uint64_t p1600_shub_yields,p1600_gnss_waits;
+void hakios_p1600_shub_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1600_shub_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1600-shub: at=%llu yields=%llu gnss_waits=%llu scope=host_req_low_and_gnss_readiness\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1600_shub_yields,__ATOMIC_RELAXED),(unsigned long long)__atomic_load_n(&p1600_gnss_waits,__ATOMIC_RELAXED));
+}
 static uint32_t p126_shub_interval(bool (*done)(void));
 
 static void
@@ -715,7 +722,13 @@ pump(uint32_t ms, bool (*done)(void))
 		} else if (idle_us >= 1000) {
 			delay_for_interval(p126_shub_interval(done), NSEC_PER_USEC);
 		} else {
-			delay(idle_us);
+            /* No active SSI exchange: only HOST_REQ-low reply polling.
+             * Retain the nominal interval and leave 2ms deadline slack. */
+            uint64_t now=mach_absolute_time();
+            if(hakios_p1568_requested() && idle_us==500 && deadline>now && deadline-now>=52000ull){
+                __atomic_fetch_add(&p1600_shub_yields,1,__ATOMIC_RELAXED);
+                delay_for_interval(idle_us,NSEC_PER_USEC);
+            }else delay(idle_us);
 		}
 	} while (mach_absolute_time() < deadline);
 }
@@ -2281,7 +2294,7 @@ gnss_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 static int
 gnss_ioctl(__unused dev_t dev,u_long cmd,caddr_t data,__unused int flags,__unused proc_t p)
 {
-    if(cmd!=GNSS_WAIT_READABLE || !hakios_p126_active(P126_GNSS))return ENOTTY;
+    if(cmd!=GNSS_WAIT_READABLE || (!hakios_p126_active(P126_GNSS) && !hakios_p1568_requested()))return ENOTTY;
     uint32_t ms=*(uint32_t *)data;
     if(!ms || ms>100)return EINVAL;
     struct timespec timeout={.tv_sec=0,.tv_nsec=(long)ms*1000000L};
@@ -2290,6 +2303,7 @@ gnss_ioctl(__unused dev_t dev,u_long cmd,caddr_t data,__unused int flags,__unuse
     if(gnss_head==gnss_tail){
         gnss_waiting=true;
         hakios_p126_hit(2);
+        __atomic_fetch_add(&p1600_gnss_waits,1,__ATOMIC_RELAXED);
         error=msleep(&gnss_head,&shub_lock,PZERO|PCATCH,GNSS_DEV_NAME,&timeout);
         /* Spurious or competing reader: return to nonblocking read. */
         if(!error && gnss_head==gnss_tail)error=EWOULDBLOCK;
