@@ -2395,6 +2395,7 @@ extern void hakios_p1588_set_phase(unsigned);
 extern void hakios_p1588_set_event(unsigned);
 extern void hakios_p1588_dump_pc(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*)(const char *,...));
+extern void hakios_p1604_burst_work(unsigned,unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 extern uint64_t hakios_p1591_poster_work(void);
 extern uint64_t hakios_p1595_wake_at(void);
@@ -2475,10 +2476,14 @@ static void p1588_tick(uint64_t now){
             hakios_p1588_set_event(pick);event_until=ms+1000u;burst_ticks=now;
             say("p1588-burst: at=%llu event=%u load=%u scope=%s\n",(unsigned long long)now,pick,load,pick>=3?"poster_work_crossing_not_activation":"governor_busy_crossing_not_activation");
             say("p1591-event: event=%u at=%llu work=%u load=%u mask=%x scope=%s\n",pick,(unsigned long long)now,work,load,event_mask,pick>=3?"poster_syscall_receive_delta":"generic_load_crossing");
+            if(pick>=3u)
+                say("p1604-burst-start: at=%llu event=%u big_mc=%d little_mc=%d big_load=%u little_load=%u scope=cached_not_cause\n",
+                    (unsigned long long)now,pick,clusters[1].temp_mc,clusters[0].temp_mc,(unsigned)clusters[1].sum_now,(unsigned)clusters[0].sum_now);
         }
         /* Rolling pre-event IRQ ring, then a sample early in the burst.
          * Print bounded direct evidence even if host later stops on heat. */
         if(burst_stage==1 && ms-burst_ms>=120u){
+            if(active_event>=3u)hakios_p1604_burst_work(active_event,1u,now,burst_ticks,say);
             hakios_p1588_dump_pc(2,now,15600000ull,say);
             hakios_p1589_dump_edges(active_event,burst_ticks,now,say);
             burst_stage=2;
@@ -2486,13 +2491,19 @@ static void p1588_tick(uint64_t now){
             if(active_event<3){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
-            }else hakios_p1588_dump_sys(2u+active_event,4,1,say);
+            }else{
+                hakios_p1604_burst_work(active_event,2u,now,burst_ticks,say);
+                hakios_p1588_dump_sys(2u+active_event,4,1,say);
+            }
             burst_stage=3;
         }else if(burst_stage==3 && ms-burst_ms>=(active_event>=3?270u:360u)){
             if(active_event<3){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
-            }else hakios_p1588_dump_sys(2u+active_event,3,1,say);
+            }else{
+                hakios_p1604_burst_work(active_event,3u,now,burst_ticks,say);
+                hakios_p1588_dump_sys(2u+active_event,3,1,say);
+            }
             burst_stage=0;
         }
     }

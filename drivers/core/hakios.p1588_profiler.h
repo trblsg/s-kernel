@@ -531,6 +531,26 @@ static const char *p1588_sys_name(unsigned code){
 }
 /* Worker-only compact emission, one cohort per call. Atomic counts are
  * relaxed snapshots, and a blocking call may return after the window. */
+/* Bounded snapshot from the existing cohort tables. No scan, task lookup,
+ * address, path, hardware read or new sampling policy. Counts are relaxed
+ * and can differ while a syscall is returning. CPU ticks are sampled. */
+void hakios_p1604_burst_work(unsigned,unsigned,uint64_t,uint64_t,int (*)(const char *,...));
+void hakios_p1604_burst_work(unsigned event,unsigned stage,uint64_t now,uint64_t start,int (*emit)(const char *,...)){
+    if(event<3u || event>4u || (stage<1u || stage>3u) || now<start)return;
+    unsigned p=1u+event;
+    if(p>=P1589_PHASES || P1588_CODES<=515u)return;
+    const struct p1588_cohort *pb=&p1588_cohorts[p][4],*rb=&p1588_cohorts[p][3];
+    const struct p1588_sys_row *rd=&pb->sys[3],*rn=&pb->sys[128],*ga=&pb->sys[220],*xa=&pb->sys[234],*ul=&rb->sys[515];
+    emit("p1604-burst-work: at=%llu start=%llu event=%u stage=%u read=%llu rename=%llu getattr=%llu xattr=%llu noattr=%u ulock=%llu kevent=%llu fs_cpu=%llu fs_timed=%llu rb_cpu=%llu rb_timed=%llu pb_mixed=%u rb_mixed=%u scope=relaxed_sampled_not_cause\n",
+        (unsigned long long)now,(unsigned long long)start,event,stage,
+        (unsigned long long)P1588_GET(rd->calls),(unsigned long long)P1588_GET(rn->calls),
+        (unsigned long long)P1588_GET(ga->calls),(unsigned long long)P1588_GET(xa->calls),
+        P1588_GET(p1604_errno[p][234][0]),(unsigned long long)P1588_GET(ul->calls),(unsigned long long)P1588_GET(rb->sys[375].calls),
+        (unsigned long long)(P1588_GET(rd->cpu)+P1588_GET(rn->cpu)+P1588_GET(ga->cpu)+P1588_GET(xa->cpu)),
+        (unsigned long long)(P1588_GET(rd->timed)+P1588_GET(rn->timed)+P1588_GET(ga->timed)+P1588_GET(xa->timed)),
+        (unsigned long long)P1588_GET(ul->cpu),(unsigned long long)P1588_GET(ul->timed),
+        P1588_GET(pb->mixed),P1588_GET(rb->mixed));
+}
 void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*emit)(const char *,...));
 void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit)(const char *,...)){
     if(phase<1||phase>P1589_PHASES||i>=P1588_TARGETS)return;
