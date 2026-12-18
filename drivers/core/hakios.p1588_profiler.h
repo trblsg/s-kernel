@@ -457,10 +457,12 @@ void hakios_p1588_ipc(int id,unsigned result){
 /* Small bounded, nonblocking receive-edge ring: only successful receives
  * by PosterBoard/RBS. No payload or user memory reads. */
 #define P1589_EDGES 256u
-struct p1589_edge {uint64_t seq,at,identity;unsigned pid,sender;int id;};
+#define P1604_EDGE_PRE_TICKS 13000000ull
+enum { P1604_EDGE_RB=3, P1604_EDGE_PB=4 };
+struct p1589_edge {uint64_t seq,at,identity;unsigned pid,sender;int id;unsigned role;};
 static struct p1589_edge p1589_edges[P1589_EDGES];
 static uint64_t p1589_edge_head,p1589_edge_drop;
-static void p1589_edge_record(unsigned pid,unsigned sender,int id){
+static void p1589_edge_record(unsigned pid,unsigned sender,int id,unsigned role){
     uint64_t ticket=__atomic_fetch_add(&p1589_edge_head,1,__ATOMIC_RELAXED)+1;
     struct p1589_edge *r=&p1589_edges[(ticket-1)%P1589_EDGES];
     uint64_t old=__atomic_load_n(&r->seq,__ATOMIC_SEQ_CST);
@@ -472,25 +474,59 @@ static void p1589_edge_record(unsigned pid,unsigned sender,int id){
     __atomic_store_n(&r->pid,pid,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->sender,sender,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->id,id,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->role,role,__ATOMIC_SEQ_CST);
     __atomic_store_n(&r->seq,ticket*2,__ATOMIC_SEQ_CST);
+}
+struct p1604_edge_sample {uint64_t ticket,at,identity;unsigned pid,sender;int id;};
+struct p1604_edge_pick {
+    struct p1604_edge_sample pre[2],first,last;
+    unsigned before,after;
+};
+/* Ticket breaks clock ties; timestamps may be out of ticket order across CPUs. */
+static bool p1604_edge_newer(const struct p1604_edge_sample *a,const struct p1604_edge_sample *b){
+    return a->at>b->at || (a->at==b->at && a->ticket>b->ticket);
+}
+static void p1604_edge_keep(struct p1604_edge_pick *p,struct p1604_edge_sample r,bool pre){
+    if(pre){
+        p->before++;
+        if(!p->pre[0].ticket || p1604_edge_newer(&r,&p->pre[0])){
+            p->pre[1]=p->pre[0];p->pre[0]=r;
+        }else if(!p->pre[1].ticket || p1604_edge_newer(&r,&p->pre[1]))p->pre[1]=r;
+    }else{
+        p->after++;
+        if(!p->first.ticket || p1604_edge_newer(&p->first,&r))p->first=r;
+        if(!p->last.ticket || p1604_edge_newer(&r,&p->last))p->last=r;
+    }
+}
+static void p1604_edge_emit(unsigned event,const struct p1604_edge_sample *r,unsigned pre,const char *cohort,int (*emit)(const char *,...)){
+    emit("p1589-edge: event=%u at=%llu receiver=%u identity=%llu sender=%u id=%d pre=%u cohort=%s scope=dequeued_receive_not_activation\n",
+        event,(unsigned long long)r->at,r->pid,(unsigned long long)r->identity,r->sender,r->id,pre,cohort);
 }
 void hakios_p1589_dump_edges(unsigned,uint64_t,uint64_t,int (*)(const char *,...));
 void hakios_p1589_dump_edges(unsigned event,uint64_t crossing,uint64_t now,int (*emit)(const char *,...)){
     uint64_t head=__atomic_load_n(&p1589_edge_head,__ATOMIC_ACQUIRE);
     unsigned before=0,after=0,printed_before=0,printed_after=0,unstable=0;
+    const unsigned scanned=head<P1589_EDGES?(unsigned)head:P1589_EDGES;
+    const bool poster=event==3u || event==4u;
+    uint64_t oldest=0;
+    bool oldest_valid=false;
+    struct p1604_edge_pick pick[2]={0}; /* PB then RB; total still capped at eight exact edges. */
     /* Bounded aggregate of the existing receive ring; no additional hook
      * or scan of IPC payload. Group sender/receiver per time side. */
     struct {unsigned sender,receiver,pre,count;} groups[32]={0};
     unsigned ng=0,group_drop=0;
-    for(uint64_t n=0;n<head && n<P1589_EDGES;n++){
+    for(unsigned n=0;n<scanned;n++){
         uint64_t ticket=head-n;
         struct p1589_edge *r=&p1589_edges[(ticket-1)%P1589_EDGES];
         if(__atomic_load_n(&r->seq,__ATOMIC_SEQ_CST)!=ticket*2){unstable++;continue;}
         uint64_t at=__atomic_load_n(&r->at,__ATOMIC_SEQ_CST),identity=__atomic_load_n(&r->identity,__ATOMIC_SEQ_CST);
         unsigned pid=__atomic_load_n(&r->pid,__ATOMIC_SEQ_CST),sender=__atomic_load_n(&r->sender,__ATOMIC_SEQ_CST);
         int id=__atomic_load_n(&r->id,__ATOMIC_SEQ_CST);
+        unsigned role=poster?__atomic_load_n(&r->role,__ATOMIC_SEQ_CST):0;
         if(__atomic_load_n(&r->seq,__ATOMIC_SEQ_CST)!=ticket*2){unstable++;continue;}
-        if(at>now || (at<crossing && crossing-at>13000000ull))continue;
+        if(at>now)continue;
+        if(poster && (!oldest_valid || at<oldest)){oldest=at;oldest_valid=true;}
+        if(at<crossing && crossing-at>P1604_EDGE_PRE_TICKS)continue;
         unsigned pre=at<crossing;
         if(pre)before++;else after++;
         unsigned g;
@@ -498,9 +534,39 @@ void hakios_p1589_dump_edges(unsigned event,uint64_t crossing,uint64_t now,int (
         if(g<ng)groups[g].count++;
         else if(ng<32){groups[ng].sender=sender;groups[ng].receiver=pid;groups[ng].pre=pre;groups[ng].count=1;ng++;}
         else group_drop++;
+        if(poster){
+            struct p1604_edge_sample sample={ticket,at,identity,pid,sender,id};
+            if(role==P1604_EDGE_PB)p1604_edge_keep(&pick[0],sample,pre);
+            else if(role==P1604_EDGE_RB)p1604_edge_keep(&pick[1],sample,pre);
+            continue;
+        }
         if(pre?printed_before>=4:printed_after>=4)continue;
         if(pre)printed_before++;else printed_after++;
         emit("p1589-edge: event=%u at=%llu receiver=%u identity=%llu sender=%u id=%d pre=%u scope=dequeued_receive_not_activation\n",event,(unsigned long long)at,pid,(unsigned long long)identity,sender,id,pre);
+    }
+    unsigned long long dropped=__atomic_load_n(&p1589_edge_drop,__ATOMIC_RELAXED);
+    if(poster){
+        unsigned npre[2]={0},npost[2]={0};
+        for(unsigned i=0;i<2u;i++){
+            const struct p1604_edge_pick *p=&pick[i];
+            const char *cohort=i==0?"posterboard":"runningboardd";
+            for(unsigned j=0;j<2u;j++)if(p->pre[j].ticket){
+                p1604_edge_emit(event,&p->pre[j],1,cohort,emit);npre[i]++;
+            }
+            if(p->first.ticket){
+                p1604_edge_emit(event,&p->first,0,cohort,emit);npost[i]++;
+                if(p->last.ticket!=p->first.ticket){
+                    p1604_edge_emit(event,&p->last,0,cohort,emit);npost[i]++;
+                }
+            }
+        }
+        unsigned wrapped=head>P1589_EDGES;
+        uint64_t floor=crossing>P1604_EDGE_PRE_TICKS?crossing-P1604_EDGE_PRE_TICKS:0;
+        /* A retained floor does not rule out rejected writes or unstable slots. */
+        unsigned retained=!wrapped || (oldest_valid && oldest<=floor);
+        emit("p1604-ipc-window: event=%u crossing=%llu at=%llu scanned=%u oldest=%llu ring_wrapped=%u pre_floor_retained=%u unstable=%u dropped=%llu pb_pre=%u pb_post=%u pb_printed_pre=%u pb_printed_post=%u rb_pre=%u rb_post=%u rb_printed_pre=%u rb_printed_post=%u scope=retained_dequeues_not_activation\n",
+            event,(unsigned long long)crossing,(unsigned long long)now,scanned,(unsigned long long)oldest,wrapped,retained,unstable,dropped,
+            pick[0].before,pick[0].after,npre[0],npost[0],pick[1].before,pick[1].after,npre[1],npost[1]);
     }
     for(unsigned pre=0;pre<2;pre++){
         for(unsigned rank=0;rank<3;rank++){
@@ -511,7 +577,7 @@ void hakios_p1589_dump_edges(unsigned event,uint64_t crossing,uint64_t now,int (
             groups[best].count=0;
         }
     }
-    emit("p1589-edge-summary: event=%u crossing=%llu before=%u after=%u unstable=%u dropped=%llu scope=bounded_recent_receives\n",event,(unsigned long long)crossing,before,after,unstable,(unsigned long long)__atomic_load_n(&p1589_edge_drop,__ATOMIC_RELAXED));
+    emit("p1589-edge-summary: event=%u crossing=%llu before=%u after=%u unstable=%u dropped=%llu scope=bounded_recent_receives\n",event,(unsigned long long)crossing,before,after,unstable,dropped);
 }
 void hakios_p1588_ipc_recv(int,unsigned,unsigned,unsigned);
 void hakios_p1588_ipc_recv(int id,unsigned sender,unsigned result,unsigned phase){
@@ -522,7 +588,7 @@ void hakios_p1588_ipc_recv(int id,unsigned sender,unsigned result,unsigned phase
         p1588_ipc_count(c->recv,&c->recv_drop,(((uint64_t)sender<<32)|(uint32_t)id)+1,result);
         unsigned target=(slot-1)%P1588_TARGETS;
         if(phase>=2 && !result && target>=4&&target<=11)__atomic_fetch_add(&p1591_poster_work,1,__ATOMIC_RELAXED);
-        if(phase>=2 && !result && (target==3 || target==4))p1589_edge_record((unsigned)proc_getpid(proc),sender,id);
+        if(phase>=2 && !result && (target==P1604_EDGE_RB || target==P1604_EDGE_PB))p1589_edge_record((unsigned)proc_getpid(proc),sender,id,target);
     }
 }
 #define P1588_GET(x) __atomic_load_n(&(x),__ATOMIC_RELAXED)
@@ -540,15 +606,17 @@ void hakios_p1604_burst_work(unsigned event,unsigned stage,uint64_t now,uint64_t
     unsigned p=1u+event;
     if(p>=P1589_PHASES || P1588_CODES<=515u)return;
     const struct p1588_cohort *pb=&p1588_cohorts[p][4],*rb=&p1588_cohorts[p][3];
-    const struct p1588_sys_row *rd=&pb->sys[3],*rn=&pb->sys[128],*ga=&pb->sys[220],*xa=&pb->sys[234],*ul=&rb->sys[515];
-    emit("p1604-burst-work: at=%llu start=%llu event=%u stage=%u read=%llu rename=%llu getattr=%llu xattr=%llu noattr=%u ulock=%llu kevent=%llu fs_cpu=%llu fs_timed=%llu rb_cpu=%llu rb_timed=%llu pb_mixed=%u rb_mixed=%u scope=relaxed_sampled_not_cause\n",
+    const struct p1588_sys_row *rd=&pb->sys[3],*rn=&pb->sys[128],*ga=&pb->sys[220],*xa=&pb->sys[234],*ul=&rb->sys[515],*ke=&rb->sys[375];
+    emit("p1604-burst-work: at=%llu start=%llu event=%u stage=%u read=%llu rename=%llu getattr=%llu xattr=%llu noattr=%u ulock=%llu kevent=%llu fs_cpu=%llu fs_timed=%llu rb_cpu=%llu rb_timed=%llu rb_kevent_cpu=%llu rb_kevent_timed=%llu pb_mixed=%u rb_mixed=%u scope=relaxed_sampled_not_cause\n",
         (unsigned long long)now,(unsigned long long)start,event,stage,
         (unsigned long long)P1588_GET(rd->calls),(unsigned long long)P1588_GET(rn->calls),
         (unsigned long long)P1588_GET(ga->calls),(unsigned long long)P1588_GET(xa->calls),
-        P1588_GET(p1604_errno[p][234][0]),(unsigned long long)P1588_GET(ul->calls),(unsigned long long)P1588_GET(rb->sys[375].calls),
+        P1588_GET(p1604_errno[p][234][0]),(unsigned long long)P1588_GET(ul->calls),(unsigned long long)P1588_GET(ke->calls),
         (unsigned long long)(P1588_GET(rd->cpu)+P1588_GET(rn->cpu)+P1588_GET(ga->cpu)+P1588_GET(xa->cpu)),
         (unsigned long long)(P1588_GET(rd->timed)+P1588_GET(rn->timed)+P1588_GET(ga->timed)+P1588_GET(xa->timed)),
+        /* Compatibility fields rb_cpu/rb_timed describe ulock only. */
         (unsigned long long)P1588_GET(ul->cpu),(unsigned long long)P1588_GET(ul->timed),
+        (unsigned long long)P1588_GET(ke->cpu),(unsigned long long)P1588_GET(ke->timed),
         P1588_GET(pb->mixed),P1588_GET(rb->mixed));
 }
 void hakios_p1588_dump_sys(unsigned,unsigned,unsigned,int (*emit)(const char *,...));

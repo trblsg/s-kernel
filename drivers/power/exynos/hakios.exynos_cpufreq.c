@@ -223,6 +223,23 @@ say(const char *format, ...)
 	return printf("%s", line);
 }
 
+/* P1604 coverage and work rows exceed the ordinary 320-byte logger.
+ * Keep a larger buffer only in the existing Poster diagnostic worker. */
+static int p1604_trace_say(const char *format, ...) __printflike(1, 2);
+
+static int
+p1604_trace_say(const char *format, ...)
+{
+	char line[576];
+	va_list list;
+
+	va_start(list, format);
+	vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	loader_log_line(line);
+	return printf("%s", line);
+}
+
 static struct cluster {
 	const char *name;               /* "lit", "big" */
 	const char *zone;               /* the TMU's sysctl (logged once, beside the direct reading) */
@@ -2483,16 +2500,16 @@ static void p1588_tick(uint64_t now){
         /* Rolling pre-event IRQ ring, then a sample early in the burst.
          * Print bounded direct evidence even if host later stops on heat. */
         if(burst_stage==1 && ms-burst_ms>=120u){
-            if(active_event>=3u)hakios_p1604_burst_work(active_event,1u,now,burst_ticks,say);
+            if(active_event>=3u)hakios_p1604_burst_work(active_event,1u,now,burst_ticks,p1604_trace_say);
             hakios_p1588_dump_pc(2,now,15600000ull,say);
-            hakios_p1589_dump_edges(active_event,burst_ticks,now,say);
+            hakios_p1589_dump_edges(active_event,burst_ticks,now,active_event>=3u?p1604_trace_say:say);
             burst_stage=2;
         }else if(burst_stage==2 && ms-burst_ms>=(active_event>=3?180u:240u)){
             if(active_event<3){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
             }else{
-                hakios_p1604_burst_work(active_event,2u,now,burst_ticks,say);
+                hakios_p1604_burst_work(active_event,2u,now,burst_ticks,p1604_trace_say);
                 hakios_p1588_dump_sys(2u+active_event,4,1,say);
             }
             burst_stage=3;
@@ -2501,7 +2518,7 @@ static void p1588_tick(uint64_t now){
                 unsigned i=hakios_p1596_generic_pick(active_event,generic_seen96);
                 if(i<16){generic_seen96|=1u<<i;hakios_p1588_dump_sys(2u+active_event,i,1,say);}
             }else{
-                hakios_p1604_burst_work(active_event,3u,now,burst_ticks,say);
+                hakios_p1604_burst_work(active_event,3u,now,burst_ticks,p1604_trace_say);
                 hakios_p1588_dump_sys(2u+active_event,3,1,say);
             }
             burst_stage=0;
