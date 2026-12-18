@@ -128,6 +128,20 @@ int main(void){
  p1593_fs_error(poster_slot,1,ENOTSUP);p1593_fs_error(poster_slot,1,EACCES);p1593_fs_error(poster_slot,1,EINVAL);p1593_fs_error(poster_slot,1,EIO);
  p1593_fs_error(1,1,EACCES);assert(p1593_fs_errors[1][1].unsupported==1&&p1593_fs_errors[1][1].denied==1&&p1593_fs_errors[1][1].invalid==1&&p1593_fs_errors[1][1].io==1&&!p1593_fs_errors[0][1].denied);
  assert(hakios_p1594_phase()==2);
+ p1593_fs_error(poster_slot,1,ENOATTR);p1593_fs_error(poster_slot,1,ENOENT);p1593_fs_error(poster_slot,1,ERESTART);
+ assert(p1604_errno[1][1][0]==1&&p1604_errno[1][1][1]==1&&p1604_errno[1][1][2]==4&&p1604_errno[1][1][3]==1);
+ const char a4[]="/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/a";
+ const char b4[]="/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/b";
+ for(unsigned z=0;z<32;z++)p1604_path_note(1,47,a4,sizeof(a4));
+ for(unsigned z=0;z<16;z++)p1604_path_note(1,47,b4,sizeof(b4));
+ p1604_path_note(1,7,a4,sizeof(a4));p1604_path_note(2,47,a4,sizeof(a4));
+ unsigned distinct4=0,total4=0;for(unsigned z=0;z<P1604_PATH_BINS;z++)if(p1604_paths[0][z].state==2){distinct4++;total4+=p1604_paths[0][z].count;}
+ assert(distinct4==2&&total4==3&&p1604_path_seen[0]==48&&p1604_path_sampled[0]==3&&!p1604_path_seen[1]);
+ for(unsigned z=0;z<32;z++)hakios_p1604_xattr(1,0x1000,1,7,"com.apple.a",ENOATTR);
+ for(unsigned z=0;z<16;z++)hakios_p1604_xattr(1,0x1000,2,7,"com.apple.a",0);
+ for(unsigned z=0;z<16;z++)hakios_p1604_xattr(1,0x1000,1,7,"com.apple.b",EIO);
+ unsigned xd=0,xc=0,xn=0,xe=0;for(unsigned z=0;z<P1604_PATH_BINS;z++)if(p1604_xattrs[0][z].state==2){xd++;xc+=p1604_xattrs[0][z].count;xn+=p1604_xattrs[0][z].noattr;xe+=p1604_xattrs[0][z].errors;}
+ assert(xd==3&&xc==4&&xn==2&&xe==3&&p1604_xattr_sampled[0]==4);
  assert(p1594_scalar_kind(poster_slot,92)==1&&p1594_scalar_kind(poster_slot,406)==1&&p1594_scalar_kind(poster_slot,242)==2&&p1594_scalar_kind(poster_slot,245)==2);
  assert(!p1594_scalar_kind(1,92)&&!p1594_scalar_kind(poster_slot,220)&&p1594_scalar_kind(poster_slot,216)==10);
  p1594_scalar(poster_slot,1,92,63,0,ENOTSUP);

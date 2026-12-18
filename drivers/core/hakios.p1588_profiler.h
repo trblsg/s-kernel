@@ -45,6 +45,62 @@ struct p1594_bin {
 };
 static struct p1594_bin p1594_bins[P1589_PHASES][P1594_KINDS][P1594_BINS];
 static unsigned p1594_drops[P1589_PHASES][P1594_KINDS];
+/* P1604: bounded, sampled path equivalence, NOT inode identity. Raw paths
+ * and fingerprints never leave the kernel. No cache or lookup bypass. */
+#define P1604_PATH_BINS 64u
+#define P1604_PATH_LIMIT 2048u
+struct p1604_path_bin {unsigned state,cls,count;uint64_t key;};
+static struct p1604_path_bin p1604_paths[P1589_PHASES][P1604_PATH_BINS];
+static unsigned p1604_path_seen[P1589_PHASES],p1604_path_sampled[P1589_PHASES],p1604_path_dropped[P1589_PHASES];
+static unsigned p1604_errno[P1589_PHASES][P1588_CODES][4]; /* noattr,noent,other,restart */
+struct p1604_xattr_bin {unsigned state,vid,cls,count,noattr,errors;uintptr_t object;uint64_t key;};
+static struct p1604_xattr_bin p1604_xattrs[P1589_PHASES][P1604_PATH_BINS];
+static unsigned p1604_xattr_seen[P1589_PHASES],p1604_xattr_sampled[P1589_PHASES],p1604_xattr_dropped[P1589_PHASES];
+void hakios_p1604_xattr(unsigned,uintptr_t,unsigned,unsigned,const char *,int);
+void hakios_p1604_xattr(unsigned phase,uintptr_t object,unsigned vid,unsigned cls,const char *name,int error){
+    if((phase!=1&&phase!=5&&phase!=6)||!object||!name)return;
+    unsigned p=phase-1,old=__atomic_fetch_add(&p1604_xattr_seen[p],1,__ATOMIC_RELAXED);
+    if(old>=P1604_PATH_LIMIT*16u||(old&15u))return;
+    __atomic_fetch_add(&p1604_xattr_sampled[p],1,__ATOMIC_RELAXED);
+    uint64_t key=14695981039346656037ull;unsigned n=0;
+    for(;n<128u&&name[n];n++)key=(key^(unsigned char)name[n])*1099511628211ull;
+    if(n==128u)goto drop;
+    for(unsigned j=0;j<P1604_PATH_BINS;j++){
+        struct p1604_xattr_bin *b=&p1604_xattrs[p][((key^(object>>4)^vid)+j)&(P1604_PATH_BINS-1u)];
+        unsigned state=__atomic_load_n(&b->state,__ATOMIC_ACQUIRE);
+        if(!state&&__atomic_compare_exchange_n(&b->state,&state,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+            b->object=object;b->vid=vid;b->cls=cls;b->key=key;__atomic_store_n(&b->state,2,__ATOMIC_RELEASE);state=2;
+        }
+        if(state==1)break;
+        if(state==2&&b->object==object&&b->vid==vid&&b->cls==cls&&b->key==key){
+            __atomic_fetch_add(&b->count,1,__ATOMIC_RELAXED);
+            if(error)__atomic_fetch_add(&b->errors,1,__ATOMIC_RELAXED);
+            if(error==ENOATTR)__atomic_fetch_add(&b->noattr,1,__ATOMIC_RELAXED);
+            return;
+        }
+    }
+drop:
+    __atomic_fetch_add(&p1604_xattr_dropped[p],1,__ATOMIC_RELAXED);
+}
+static void p1604_path_note(unsigned phase,unsigned cls,const char *path,size_t n){
+    if((phase!=1&&phase!=5&&phase!=6)||cls<46u||cls>51u||!path||!n||n>1024||path[n-1]||path[0]!='/')return;
+    unsigned p=phase-1;
+    unsigned old=__atomic_fetch_add(&p1604_path_seen[p],1,__ATOMIC_RELAXED);
+    if(old>=P1604_PATH_LIMIT*16u||(old&15u))return;
+    __atomic_fetch_add(&p1604_path_sampled[p],1,__ATOMIC_RELAXED);
+    uint64_t key=14695981039346656037ull;
+    for(size_t i=0;i<n;i++)key=(key^(unsigned char)path[i])*1099511628211ull;
+    for(unsigned j=0;j<P1604_PATH_BINS;j++){
+        struct p1604_path_bin *b=&p1604_paths[p][(key+j)&(P1604_PATH_BINS-1u)];
+        unsigned state=__atomic_load_n(&b->state,__ATOMIC_ACQUIRE);
+        if(!state&&__atomic_compare_exchange_n(&b->state,&state,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+            b->key=key;b->cls=cls;__atomic_store_n(&b->state,2,__ATOMIC_RELEASE);state=2;
+        }
+        if(state==1)break;
+        if(state==2&&b->key==key&&b->cls==cls){__atomic_fetch_add(&b->count,1,__ATOMIC_RELAXED);return;}
+    }
+    __atomic_fetch_add(&p1604_path_dropped[p],1,__ATOMIC_RELAXED);
+}
 static unsigned p1588_phase,p1588_event;
 static uint64_t p1596_generic_calls[2][P1588_TARGETS];
 unsigned hakios_p1596_generic_pick(unsigned event,unsigned excluded);
@@ -279,7 +335,9 @@ void hakios_p1589_namei(const char *path,size_t n){
     struct proc *proc=current_proc();
     if(!proc || (strcmp(proc->p_comm,"locationd") && strcmp(proc->p_comm,"PosterBoard")))return;
     struct p1588_cohort *c=p1588_cohort(p1588_find(proc,phase));
-    if(c)__atomic_fetch_add(&c->path_classes[p1589_path_class(path,n)],1,__ATOMIC_RELAXED);
+    if(c){unsigned cls=p1589_path_class(path,n);__atomic_fetch_add(&c->path_classes[cls],1,__ATOMIC_RELAXED);
+        if(p1593_target(proc->p_comm)==4)p1604_path_note(phase,cls,path,n);
+    }
 }
 /* Exact pinned recount_current_thread_time_mach requires IRQ masked.
  * No other operation takes place in the short masked region. */
@@ -352,6 +410,8 @@ static void p1593_fs_error(unsigned slot,unsigned code,int error){
     unsigned phase=(slot-1)/P1588_TARGETS;
     if(phase>=P1589_PHASES)return;
     struct p1593_fs_err *r=&p1593_fs_errors[phase][code];
+    unsigned b=error==ENOATTR?0u:error==ENOENT?1u:(error==ERESTART||error==EJUSTRETURN)?3u:2u;
+    __atomic_fetch_add(&p1604_errno[phase][code][b],1,__ATOMIC_RELAXED);
     if(error==EACCES||error==EPERM)__atomic_fetch_add(&r->denied,1,__ATOMIC_RELAXED);
     else if(error==ENOTSUP||error==EOPNOTSUPP)__atomic_fetch_add(&r->unsupported,1,__ATOMIC_RELAXED);
     else if(error==EINVAL)__atomic_fetch_add(&r->invalid,1,__ATOMIC_RELAXED);
@@ -487,6 +547,25 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
         if(n)emit("p1589-path: phase=%u snapshot=%llu proc=%s class=%s calls=%llu scope=successful_path_copy_not_lookup_result\n",phase,snapshot,p1588_names[i],classes[j],(unsigned long long)n);
     }
     if(i==4){
+        unsigned p=phase-1,distinct=0,total=0,top=0,topcls=0;
+        for(unsigned n=0;n<P1604_PATH_BINS;n++){
+            struct p1604_path_bin *b=&p1604_paths[p][n];
+            if(__atomic_load_n(&b->state,__ATOMIC_ACQUIRE)!=2)continue;
+            unsigned count=P1588_GET(b->count);if(!count)continue;
+            distinct++;total+=count;if(count>top){top=count;topcls=b->cls;}
+        }
+        unsigned sampled=P1588_GET(p1604_path_sampled[p]);
+        if(sampled)emit("p1604-path-repeat: phase=%u snapshot=%llu seen=%u sampled=%u retained=%u distinct=%u top=%u cls=%u dropped=%u scope=sampled_absolute_spelling_not_inode\n",phase,snapshot,P1588_GET(p1604_path_seen[p]),sampled,total,distinct,top,topcls,P1588_GET(p1604_path_dropped[p]));
+        unsigned xdistinct=0,xtotal=0,xtop=0,xcls=0,xerr=0,xnoattr=0,xtopnoattr=0;
+        for(unsigned n=0;n<P1604_PATH_BINS;n++){
+            struct p1604_xattr_bin *b=&p1604_xattrs[p][n];
+            if(__atomic_load_n(&b->state,__ATOMIC_ACQUIRE)!=2)continue;
+            unsigned count=P1588_GET(b->count);if(!count)continue;
+            unsigned noattr=P1588_GET(b->noattr);xdistinct++;xtotal+=count;xerr+=P1588_GET(b->errors);xnoattr+=noattr;
+            if(count>xtop){xtop=count;xcls=b->cls;xtopnoattr=noattr;}
+        }
+        unsigned xsampled=P1588_GET(p1604_xattr_sampled[p]);
+        if(xsampled)emit("p1604-xattr-repeat: phase=%u snapshot=%llu seen=%u sampled=%u retained=%u distinct=%u top=%u cls=%u errors=%u noattr=%u top_noattr=%u dropped=%u scope=sampled_vnode_generation_name_not_inode\n",phase,snapshot,P1588_GET(p1604_xattr_seen[p]),xsampled,xtotal,xdistinct,xtop,xcls,xerr,xnoattr,xtopnoattr,P1588_GET(p1604_xattr_dropped[p]));
         for(unsigned kind=1;kind<=P1594_KINDS;kind++){
             struct p1594_bin *bins=p1594_bins[phase-1][kind-1];
             unsigned selected=0,printed=0,total=0,omitted=0;
@@ -509,11 +588,11 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
             if(total||drops)emit("p1594-bin-summary: phase=%u snapshot=%llu category=%u calls=%u printed=%u omitted=%u dropped=%u scope=relaxed_aggregate_coverage\n",phase,snapshot,kind,total,printed,omitted,drops);
         }
         static const struct {unsigned code;const char *name;} fs_calls[]={
-            {220,"getattrlist"},{221,"setattrlist"},{92,"fcntl"},{461,"getattrlistbulk"},
-            {234,"getxattr"},{236,"setxattr"},{128,"rename"},{216,"open_dprotected_np"},
-            {242,"fsctl"},{245,"ffsctl"},{406,"fcntl_nocancel"}
+            {128,"rename"},{3,"read"},{220,"getattrlist"},{234,"getxattr"},
+            {221,"setattrlist"},{92,"fcntl"},{461,"getattrlistbulk"},{236,"setxattr"},
+            {216,"open_dprotected_np"},{242,"fsctl"},{245,"ffsctl"},{406,"fcntl_nocancel"}
         };
-        unsigned limit=compact?3u:(unsigned)(sizeof(fs_calls)/sizeof(fs_calls[0]));
+        unsigned limit=compact?4u:(unsigned)(sizeof(fs_calls)/sizeof(fs_calls[0]));
         for(unsigned n=0;n<limit;n++){
             unsigned code=fs_calls[n].code;
             /* Exact pinned syscall numbers with a runtime name witness,
@@ -521,7 +600,9 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
             if(code>=P1588_CODES||code>=nsysent||strcmp(p1588_sys_name(code),fs_calls[n].name))continue;
             struct p1588_sys_row *s=&c->sys[code];struct p1593_fs_err *f=&p1593_fs_errors[phase-1][code];
             uint64_t count=P1588_GET(s->calls);
-            if(count)emit("p1593-fs: phase=%u snapshot=%llu proc=%s code=%u name=%s calls=%llu errors=%llu denied=%u unsupported=%u invalid=%u io=%u scope=actual_syscall_results_not_attr_key\n",phase,snapshot,p1588_names[i],code,fs_calls[n].name,(unsigned long long)count,(unsigned long long)P1588_GET(s->errors),P1588_GET(f->denied),P1588_GET(f->unsupported),P1588_GET(f->invalid),P1588_GET(f->io));
+            if(count){emit("p1593-fs: phase=%u snapshot=%llu proc=%s code=%u name=%s calls=%llu errors=%llu denied=%u unsupported=%u invalid=%u io=%u scope=actual_syscall_results_not_attr_key\n",phase,snapshot,p1588_names[i],code,fs_calls[n].name,(unsigned long long)count,(unsigned long long)P1588_GET(s->errors),P1588_GET(f->denied),P1588_GET(f->unsupported),P1588_GET(f->invalid),P1588_GET(f->io));
+                emit("p1604-fs-result: phase=%u snapshot=%llu code=%u calls=%llu noattr=%u noent=%u other=%u restart=%u scope=syscall_result_not_object_identity\n",phase,snapshot,code,(unsigned long long)count,P1588_GET(p1604_errno[p][code][0]),P1588_GET(p1604_errno[p][code][1]),P1588_GET(p1604_errno[p][code][2]),P1588_GET(p1604_errno[p][code][3]));
+            }
         }
     }
     unsigned tops[3][5]={{0}},ntops[3]={0};
@@ -566,12 +647,12 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
      * then other reserved FS slots; keep at most two extra rows. */
     bool late_poster=compact && (phase==5||phase==6) && i==4;
     unsigned cap=compact?(late_poster?3u:1u):8u;
-    for(unsigned pass=0;pass<(late_poster?4u:2u) && printed<cap;pass++){
-        bool fs_pass=late_poster && pass<2;
-        unsigned metric=(pass&1u)?0:1;
-        unsigned limit=fs_pass?pass+1u:cap;
-        for(unsigned k=0;k<(fs_pass?1u:ntops[metric]) && printed<limit;k++){
-            unsigned code=fs_pass?128u:tops[metric][k],per=0;
+    for(unsigned pass=0;pass<(late_poster?5u:2u) && printed<cap;pass++){
+        bool fs_pass=late_poster && pass<2,wait_pass=late_poster&&pass==2;
+        unsigned metric=late_poster?(pass==3?1u:0u):((pass&1u)?0u:1u);
+        unsigned limit=fs_pass?pass+1u:wait_pass?printed+1u:cap;
+        for(unsigned k=0;k<((fs_pass||wait_pass)?1u:ntops[metric]) && printed<limit;k++){
+            unsigned code=fs_pass?128u:wait_pass?515u:tops[metric][k],per=0;
             for(unsigned rank=0;rank<P1588_STACKS && per<2 && printed<limit;rank++){
                 unsigned j=phase==1&&i==0?(rank+P1588_STACKS/2)%P1588_STACKS:rank;
                 struct p1588_stack_row *r=&c->stack[j];
@@ -594,6 +675,7 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
                 /* Ten full-width hex addresses fit the bounded worker line. */
                 emit("p1588-stack: phase=%u snapshot=%llu proc=%s pid=%u identity=%llu tid=%llu at=%llu code=%u n=%u repeat=%u flags=%x err=%d frames=%s\n",phase,snapshot,p1588_names[i],r->pid,(unsigned long long)r->identity,(unsigned long long)r->tid,(unsigned long long)r->at,code,r->n,repeats,r->flags,r->error,frames);
                 per++;printed++;
+                if(wait_pass)cap=4u; /* one independent observed ulock entry, not proof of contention */
             }
         }
     }

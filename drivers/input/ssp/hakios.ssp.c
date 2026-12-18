@@ -736,6 +736,7 @@ static uint64_t p1603_shub_retry_at,p1603_shub_boundary,p1603_shub_retry,p1603_s
 static uint64_t p1603_shub_last_at,p1603_shub_last_deadline;
 static unsigned p1603_shub_last_flags;
 static bool p1603_shub_retried;
+static uint64_t p1604_shub_pre_high,p1604_shub_post_high,p1604_shub_pending_low,p1604_shub_clean;
 static uint64_t p1602_shub_irqs,p1602_shub_waits,p1602_shub_timeouts,p1602_shub_missed,p1602_shub_fallbacks,p1602_shub_admissions,p1602_shub_qualified;
 static void p1602_shub_irq(__unused void *ctx,uint32_t id){
     gic_v3_spi_mask(id);
@@ -804,9 +805,25 @@ static bool p1602_shub_idle(uint64_t deadline){
     uint64_t until=0;
     clock_interval_to_deadline(p1602_shub_watchdog(p1602_shub_proof),NSEC_PER_MSEC,&until);
     if(until>deadline)until=deadline;
+    /* GIC remains masked here. Never clear a known live request, and
+     * clear stale EINT before registering the wait, not afterwards.
+     * Recheck after W1C/readback; pump handles a live request unchanged. */
+    if(host_req() || gnss_pending()){
+        __atomic_fetch_add(&p1604_shub_pre_high,1,__ATOMIC_RELAXED);return true;
+    }
+    if(rd(alive,P1602_SHUB_PEND)&P1602_SHUB_BIT){
+        if(host_req() || gnss_pending()){
+            __atomic_fetch_add(&p1604_shub_pre_high,1,__ATOMIC_RELAXED);return true;
+        }
+        __atomic_fetch_add(&p1604_shub_pending_low,1,__ATOMIC_RELAXED);
+        wr(alive,P1602_SHUB_PEND,P1602_SHUB_BIT);
+        (void)rd(alive,P1602_SHUB_PEND);
+    }else __atomic_fetch_add(&p1604_shub_clean,1,__ATOMIC_RELAXED);
+    if(host_req() || gnss_pending()){
+        __atomic_fetch_add(&p1604_shub_post_high,1,__ATOMIC_RELAXED);return true;
+    }
     unsigned seq=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE);
     if(assert_wait_deadline((event_t)&p1602_shub_seq,THREAD_UNINT,until)!=THREAD_WAITING)return true;
-    wr(alive,P1602_SHUB_PEND,P1602_SHUB_BIT);
     gic_v3_spi_unmask(P1602_SHUB_INTID);
     if(host_req() || gnss_pending() || seq!=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE))
         (void)clear_wait(current_thread(),THREAD_AWAKENED);
@@ -860,6 +877,15 @@ void hakios_p1603_shub_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)__atomic_load_n(&p1603_shub_last_at,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1603_shub_last_deadline,__ATOMIC_RELAXED),
         __atomic_load_n(&p1603_shub_last_flags,__ATOMIC_RELAXED));
+}
+
+void hakios_p1604_shub_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1604_shub_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1604-shub-rearm: at=%llu pre=%llu post=%llu pending_low=%llu clean=%llu scope=before_wait_w1c_readback\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1604_shub_pre_high,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1604_shub_post_high,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1604_shub_pending_low,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1604_shub_clean,__ATOMIC_RELAXED));
 }
 
 static void

@@ -33,11 +33,11 @@ typedef int kern_return_t;
 typedef int wait_result_t;
 typedef uintptr_t event_t;
 static uintptr_t alive=1;
-static unsigned profile=1,regs[1024],spi_errors,attach_error,detaches,masks,unmasks,masked=1,waits,clears,high,fire_mode,gnss,ignore_con;
+static unsigned profile=1,regs[1024],spi_errors,attach_error,detaches,masks,unmasks,masked=1,waits,clears,high,fire_mode,gnss,ignore_con,w1c_high,w1c_count;
 static uint64_t wall=100,deadline_seen;
 static unsigned hakios_p1568_requested(void){return profile;}
 static uint32_t rd(uintptr_t p,unsigned off){assert(p==alive);return regs[off/4];}
-static void wr(uintptr_t p,unsigned off,uint32_t v){assert(p==alive);if(off==0xa04){regs[off/4]&=~v;return;}if(ignore_con&&off==0x704)return;regs[off/4]=v;}
+static void wr(uintptr_t p,unsigned off,uint32_t v){assert(p==alive);if(off==0xa04){w1c_count++;regs[off/4]&=~v;if(w1c_high)high=1;return;}if(ignore_con&&off==0x704)return;regs[off/4]=v;}
 static unsigned pin_con(uintptr_t p,unsigned b,unsigned pin){return (rd(p,b)>>(4*pin))&15;}
 static bool host_req(void){return high!=0;}
 static bool gnss_pending(void){return gnss!=0;}
@@ -56,7 +56,7 @@ static int thread_block(int c){(void)c;if(fire_mode==1){high=1;handler(NULL,83);
 ${cut(sh,'#define P1602_SHUB_INTID','void hakios_p1602_shub_report')}
 ${cut(usb,'static bool p1603_usb_stall(','static unsigned p1599_usb_choose(')}
 ${cut(pci,'static unsigned p1602_poll_interval(','static unsigned\np1600_poll_interval(')}
-static void reset_pilot(void){p1602_shub_attached=p1602_shub_fault=false;p1602_shub_proof=p1602_shub_empty=0;p1603_shub_retry_at=0;p1603_shub_retried=false;high=0;fire_mode=0;gnss=0;masked=1;regs[0x40/4]=0x1234567;regs[0x704/4]=0x23456789;regs[0x904/4]=0x55;attach_error=ignore_con=0;}
+static void reset_pilot(void){p1602_shub_attached=p1602_shub_fault=false;p1602_shub_proof=p1602_shub_empty=0;p1603_shub_retry_at=0;p1603_shub_retried=false;high=0;fire_mode=0;gnss=0;masked=1;regs[0x40/4]=0x1234567;regs[0x704/4]=0x23456789;regs[0x904/4]=0x55;attach_error=ignore_con=w1c_high=0;}
 int main(void){
  reset_pilot();profile=0;p1602_shub_start();assert(!p1602_shub_attached);profile=1;
  p1602_shub_start();assert(p1602_shub_attached&&p1602_shub_admissions==1&&masked);
@@ -79,6 +79,12 @@ int main(void){
  gnss=0;p1603_shub_maybe_retry();assert(p1602_shub_attached&&p1603_shub_retried&&p1603_shub_retry==1&&p1602_shub_proof==0);
  for(unsigned i=0;i<3;i++){high=0;fire_mode=1;assert(p1602_shub_idle(wall+300000));}
  high=0;fire_mode=4;assert(p1602_shub_idle(wall+300000)&&!p1602_shub_attached&&!p1603_shub_retry_at);
+ /* A live request before W1C, or one appearing during W1C, must go back to pump without sleeping or unmasking. */
+ reset_pilot();p1602_shub_start();unsigned oldwait=waits,oldclear=w1c_count,oldunmask=unmasks;
+ high=1;assert(p1602_shub_idle(wall+300000)&&p1604_shub_pre_high==1&&waits==oldwait&&w1c_count==oldclear&&unmasks==oldunmask&&masked);
+ high=0;regs[0xa04/4]|=128;w1c_high=1;assert(p1602_shub_idle(wall+300000)&&p1604_shub_post_high==1&&waits==oldwait&&w1c_count==oldclear+1&&unmasks==oldunmask&&masked);
+ w1c_high=0;high=0;regs[0xa04/4]|=128;assert(p1602_shub_idle(wall+300000)&&p1604_shub_pending_low==2&&waits==oldwait+1&&unmasks==oldunmask+1&&masked);
+ unsigned clean4=p1604_shub_clean;oldclear=w1c_count;assert(p1602_shub_idle(wall+300000)&&p1604_shub_clean==clean4+1&&w1c_count==oldclear&&masked);
  unsigned stalled=0;for(unsigned i=0;i<249;i++)assert(!p1603_usb_stall(1,0,&stalled));
  assert(p1603_usb_stall(1,0,&stalled));assert(!p1603_usb_stall(1,1,&stalled)&&stalled==0);
  stalled=250;assert(!p1603_usb_stall(0,0,&stalled)&&stalled==0);

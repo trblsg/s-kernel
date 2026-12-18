@@ -73,7 +73,16 @@ function xattrs(s){
  }
  return s;
 }
-export function apply(root,retireXattr=false,retireAll=false){
+// P1604 reopens only getxattr's existing result point, never the retired attrlist or fgetxattr hooks.
+function p1604Xattr(s){
+ const witness=xaDecl+'extern void hakios_p1604_xattr(unsigned,uintptr_t,unsigned,unsigned,const char *,int);\n';
+ s=one(s,'\nint\ngetxattr(', '\n'+witness+'\nint\ngetxattr(');
+ return fun(s,'getxattr',t=>{
+  const a='\terror = vn_getxattr(vp, attrname, auio, &attrsize, uap->options, ctx);';
+  return one(t,a,'\tunsigned p1604_phase=hakios_p1594_phase();\n'+a+'\n\tif(p1604_phase==1||p1604_phase==5||p1604_phase==6)hakios_p1604_xattr(p1604_phase,(uintptr_t)vp,vnode_vid(vp),p1594_xattr_class(attrname),attrname,error);');
+ });
+}
+export function apply(root,retireXattr=false,retireAll=false,p1604=false){
  const specs=[
  ['bsd/vfs/vfs_attrlist.c','206dfc157ad7d64f21242354dfbbab7aa9216e2fc4f67580ad529191805634f4',attrs],
  ['bsd/vfs/vfs_syscalls.c','a12d289cd073fd84e5ba5a979cad529a4f747e9e7c28725b88c478a6ecf28231',xattrs]
@@ -83,8 +92,8 @@ export function apply(root,retireXattr=false,retireAll=false){
   // The fork builds a fresh pinned tree. Reapplication is refused;
   // no patching of an unverified vendor source or partial output.
   if(sha(s)!==pin)throw Error('P1594 source mismatch '+rel+' '+sha(s));
-  return [f,retireAll||(retireXattr&&fn===xattrs)?s:fn(s)];
+  return [f,p1604&&fn===xattrs?p1604Xattr(s):retireAll||(retireXattr&&fn===xattrs)?s:fn(s)];
  });
  for(const [f,s] of files){fs.writeFileSync(f,s);console.log('P1594 installed '+f);}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))apply(process.argv[2],process.argv[3]==='--retire-xattr',process.argv.includes('--retire-vfs'));
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))apply(process.argv[2],process.argv[3]==='--retire-xattr',process.argv.includes('--retire-vfs'),process.argv.includes('--p1604-xattr'));

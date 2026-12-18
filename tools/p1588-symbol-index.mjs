@@ -265,9 +265,13 @@ export function buildIndex(cacheDir,rootDir,extraDir=null){
     if(imagePath.endsWith('/CoreFoundation.framework/CoreFoundation')&&mh.uuid==='14b73572a1bc3c77a58aa64a28663d46')
      entry.p1590Callsites=[0xbb8e8,0x710a8,0x7e4cc,0x94084].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
     if(imagePath.endsWith('/PosterBoard.framework/PosterBoard')&&mh.uuid==='9c2136c2e64031c98b01dee1a4e3926a'){
-     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24,0x63ff8,0x63e40,0x6398c,0x6393c,0x3c4dc,0x392b0,0x39028,0x64130,0x63f8c].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
-     const offsets=[0x36f78,0x3c12c,0x36da0,0x38c30,0x63fac,0x63e2c,0x63974,0x638c0,0x640d0,0x63e90];
+     entry.p1590Callsites=[0x3705c,0x37578,0x3c25c,0x3c288,0x36f24,0x63ff8,0x63e40,0x6398c,0x6393c,0x3c4dc,0x392b0,0x39028,0x64130,0x63f8c,0x65764,0x6172c,0x63dd4,0x638a0,0x63850].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
+     const offsets=[0x36f78,0x3c12c,0x36da0,0x38c30,0x63fac,0x63e2c,0x63974,0x638c0,0x640d0,0x63e90,0x65610,0x616f8,0x63dc0,0x63888,0x637d4];
      entry.p1592Functions=offsets.map(o=>functionWitness(readVa,mh.text.vm,mh.text.len,entry.starts||[],o));
+    }
+    if(imagePath.endsWith('/RunningBoardServices.framework/RunningBoardServices')&&mh.uuid==='4ebc9e886226357bb30f513fb25503a0'){
+     entry.p1590Callsites=[0x1288,0x1e54,0x1fd4,0x1a40,0xeec4,0x1678,0x14c4].map(o=>callsiteWitness(readVa,mh.text.vm,o,mh.text.len));
+     entry.p1592Functions=[0x121c,0x1dfc,0x1f6c,0x1a10,0xed58].map(o=>functionWitness(readVa,mh.text.vm,mh.text.len,entry.starts||[],o));
     }
     if(imagePath.endsWith('/libsystem_info.dylib')&&mh.uuid==='ec39affba7af3e14aa20dc0908df897e'){
      const exp=(entry.exports||[]).filter(r=>['_getpwuid','_si_user_byuid','_si_module_allows_caching','_si_item_is_valid'].includes(r[1]));
