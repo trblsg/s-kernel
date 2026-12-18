@@ -49,11 +49,11 @@ ${cut(hsi,'struct p1598_hsi_row','uint32_t\nhakios_hsi2c_read_reg(')}
 ${cut(spi,'#define CH_CFG ','static inline uint32_t\nrd(')}
 struct hakios_exynos_spi {vm_offset_t regs;uint32_t fifo_bytes,last_status;uint64_t regs_pa,transfers,errors;const char *name;};
 ${cut(spi,'static uint32_t\nlevel_mask(','bool\nhakios_exynos_spi_map(')}
-static unsigned sn,si,spolls,sflush,sbad,sfail;
+static unsigned sn,si,spolls,sflush,sbad,sfail,sempty;
 static uint8_t stx[256];
 static uint32_t srd(vm_offset_t r,uint32_t off){
  (void)r;
- if(off==STATUS){spolls++;if(sfail)return 0;if(sbad&&si==0&&sn)return 127u<<15;return (sn-si)<<15;}
+ if(off==STATUS){spolls++;if(sfail)return 0;if(sempty){--sempty;return 0;}if(sbad&&si==0&&sn)return 127u<<15;return (sn-si)<<15;}
  if(off==RX_DATA){assert(si<sn);return stx[si++]^0xa5;}
  return 0;
 }
@@ -96,7 +96,11 @@ int main(void){
  assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0&&spolls-before==6&&p1601_spi_final_saved==3);
  profile1601=0;s.regs_pa=0x13ac0000;before=spolls;
  assert(hakios_exynos_spi_transfer(&s,tx,buf,70)==0&&spolls-before==6&&p1601_spi_final_saved==3);
- sfail=1;s.errors=3;assert(hakios_exynos_spi_transfer(&s,tx,buf,4)!=0&&p1598_spi_errors==1);
+ profile1601=1;sempty=16;before=spolls;unsigned long long gaps0=p1603_spi_gaps;
+ assert(hakios_exynos_spi_transfer(&s,tx,buf,4)==0&&spolls-before==17&&p1603_spi_gaps-gaps0==8);
+ for(unsigned i=0;i<4;i++)assert(buf[i]==(uint8_t)(tx[i]^0xa5));
+ assert(p1603_spi_gap_end(100,1400,4,0)==126&&p1603_spi_gap_end(100,1399,4,0)==100&&p1603_spi_gap_end(100,1400,4,8)==100);
+ profile1601=0;sfail=1;s.errors=3;assert(hakios_exynos_spi_transfer(&s,tx,buf,4)!=0&&p1598_spi_errors==1);
  for(unsigned cap=1;cap<=256;cap*=2)for(unsigned level=0;level<=2*cap;level++)for(unsigned rem=0;rem<=cap;rem++){
   unsigned n=p1598_spi_batch(level,rem,cap);assert(n<=rem&&n<=cap);if(level<=cap)assert(n==(level<rem?level:rem));else assert(n==(rem?1u:0u));
  }

@@ -265,6 +265,19 @@ static void p1598_spi_note(uint64_t key,uint64_t start,uint32_t len,uint64_t pol
 
 extern unsigned hakios_p1568_requested(void);
 static uint64_t p1601_spi_empty,p1601_spi_final_saved;
+static uint64_t p1603_spi_gaps,p1603_spi_gap_ticks;
+static uint64_t p1603_spi_gap_end(uint64_t now,uint64_t deadline,unsigned streak,unsigned count){
+    /* One microsecond on the exact 26MHz S9 counter, at most 8 times
+     * per half-FIFO. No scheduler sleep, CS change or deadline extension. */
+    if(streak<4 || count>=8 || deadline<=now || deadline-now<1300ull)return now;
+    return now+26ull;
+}
+void hakios_p1603_spi_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1603_spi_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1603-spi: at=%llu gaps=%llu gap_ticks=%llu scope=bounded_counter_spin_not_cpu_sleep\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1603_spi_gaps,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_spi_gap_ticks,__ATOMIC_RELAXED));
+}
 void hakios_p1601_spi_report(uint64_t at,int (*say)(const char *,...));
 void hakios_p1601_spi_report(uint64_t at,int (*say)(const char *,...)){
     say("p1601-spi: at=%llu empty=%llu final_saved=%llu scope=hub_fifo_reads_not_cpu\n",
@@ -278,10 +291,12 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 	uint32_t done = 0;
     uint64_t start=mach_absolute_time(),polls=0,saved=0,empty=0,final_saved=0;
     bool hub=bus->regs_pa==0x13ac0000ull && hakios_p1568_requested();
+    uint64_t gaps=0,gap_ticks=0;
 
 	bus->transfers++;
 	while (done < len) {
 		uint32_t n = len - done, status = 0, got = 0;
+        unsigned empty_streak=0,gap_count=0;
 		uint64_t deadline;
 
 		if (n > bus->fifo_bytes / 2) {
@@ -296,7 +311,7 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 		for (deadline = deadline_us(10000);;) {
 			status = rd(r, STATUS);
             polls++;
-            if(hub && !rx_level(bus,status))empty++;
+            if(hub){if(!rx_level(bus,status)){empty++;if(empty_streak<4)++empty_streak;}else empty_streak=0;}
 			while (got < n && rx_level(bus, status)) {
                 uint32_t batch=p1598_spi_batch(rx_level(bus,status),n-got,bus->fifo_bytes);
                 for(uint32_t i=0;i<batch;i++){
@@ -312,9 +327,18 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 			if (got == n) {
 				break;
 			}
-			if (mach_absolute_time() > deadline) {
+            uint64_t now=mach_absolute_time();
+			if (now > deadline) {
 				break;
 			}
+            if(hub){
+                uint64_t until=p1603_spi_gap_end(now,deadline,empty_streak,gap_count);
+                if(until>now){
+                    uint64_t end;
+                    do{end=mach_absolute_time();}while(end<until);
+                    ++gap_count;++gaps;gap_ticks+=end-now;
+                }
+            }
 		}
 		wr(r, CH_CFG, rd(r, CH_CFG) & ~(CH_TXCH_ON | CH_RXCH_ON));
 		if (got != n) {
@@ -326,13 +350,13 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 				    rd(r, CH_CFG), rd(r, MODE_CFG), rd(r, SLAVE_SEL), status, rd(r, PACKET_CNT), rd(r, USI_CON));
 			}
 			flush(bus);
-            if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);}
+            if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);__atomic_fetch_add(&p1603_spi_gaps,gaps,__ATOMIC_RELAXED);__atomic_fetch_add(&p1603_spi_gap_ticks,gap_ticks,__ATOMIC_RELAXED);}
             p1598_spi_note(bus->regs_pa,start,len,polls,saved,true);
 			return bus->last_status;
 		}
 		done += n;
 	}
-    if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);}
+    if(hub){__atomic_fetch_add(&p1601_spi_empty,empty,__ATOMIC_RELAXED);__atomic_fetch_add(&p1601_spi_final_saved,final_saved,__ATOMIC_RELAXED);__atomic_fetch_add(&p1603_spi_gaps,gaps,__ATOMIC_RELAXED);__atomic_fetch_add(&p1603_spi_gap_ticks,gap_ticks,__ATOMIC_RELAXED);}
     p1598_spi_note(bus->regs_pa,start,len,polls,saved,false);
 	return 0;
 }

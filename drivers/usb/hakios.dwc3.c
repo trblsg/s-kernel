@@ -336,6 +336,16 @@ static unsigned p1599_usb_quiet;
 static bool p1599_usb_was_slow;
 static uint64_t p1602_usb_deny[10],p1602_usb_mid;
 static unsigned p1602_usb_last;
+static unsigned p1603_usb_streak;
+static uint64_t p1603_usb_stalled,p1603_usb_mid,p1603_usb_in,p1603_usb_events;
+static unsigned p1603_usb_flags,p1603_usb_backlog;
+/* Only pre-console, DTR closed, log-only IN with no progress or events.
+ * Do not stop the transfer or discard logs. Cap the existing poll at 4ms. */
+static bool p1603_usb_stall(bool eligible,bool progress,unsigned *streak){
+    if(!eligible||progress){*streak=0;return false;}
+    if(*streak<250)++*streak;
+    return *streak>=250;
+}
 static unsigned p1602_usb_mid_choose(unsigned chosen,unsigned stock,bool quiet,unsigned streak){
     return quiet&&stock==2&&chosen==2&&streak>=10?4:chosen;
 }
@@ -2300,13 +2310,22 @@ void hakios_p1602_usb_report(uint64_t at,int (*say)(const char *,...)){
     for(unsigned i=0;i<10;i++)say("p1602-usb-deny: at=%llu bit=%u count=%llu scope=cumulative_overlapping\n",
         (unsigned long long)at,1u<<i,(unsigned long long)__atomic_load_n(&p1602_usb_deny[i],__ATOMIC_RELAXED));
 }
+void hakios_p1603_usb_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1603_usb_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1603-usb: at=%llu stalled=%llu mid=%llu bytes_in=%llu events=%llu backlog=%u flags=%u scope=preconsole_stalled_log_poll\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1603_usb_stalled,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_usb_mid,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_usb_in,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_usb_events,__ATOMIC_RELAXED),
+        __atomic_load_n(&p1603_usb_backlog,__ATOMIC_RELAXED),__atomic_load_n(&p1603_usb_flags,__ATOMIC_RELAXED));
+}
 static void
 tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	uint64_t deadline;
 	uint32_t next_ms;
-    bool quiet99=false;
-    uint64_t events99=0;
+    bool quiet99=false,stall1603=false;
+    uint64_t events99=0,in1603=0,out1603=0;
 
 	__atomic_fetch_add(&p6_usb_ticks, 1, __ATOMIC_RELAXED);
 	if (connected)
@@ -2326,7 +2345,7 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 			return;
 		}
 	}
-    events99=n_events;
+    events99=n_events;in1603=n_in;out1603=n_out;
 	if (stage >= 4) {
 		link_watch();
 	}
@@ -2367,6 +2386,15 @@ tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
         __atomic_store_n(&p1602_usb_last,deny,__ATOMIC_RELAXED);
         for(unsigned i=0;i<10;i++)if(deny&(1u<<i))__atomic_fetch_add(&p1602_usb_deny[i],1,__ATOMIC_RELAXED);
         quiet99=deny==0;
+        bool closed=!(acm.lines&1) && !host_first_said;
+        bool progress=n_in!=in1603 || n_out!=out1603 || n_events!=events99;
+        bool eligible=deny==(8u|256u) && closed && poll_ms==2;
+        stall1603=p1603_usb_stall(eligible,progress,&p1603_usb_streak);
+        if(eligible&&!progress)__atomic_fetch_add(&p1603_usb_stalled,1,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_usb_in,n_in,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_usb_events,n_events,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_usb_backlog,__atomic_load_n(&ring_head,__ATOMIC_ACQUIRE)-ring_tail,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_usb_flags,(closed?1u:0u)|(progress?2u:0u)|(eligible?4u:0u),__ATOMIC_RELAXED);
     }
 	os_atomic_store(&busy, 0, release);
 	if (want_wifi_report) {
@@ -2390,6 +2418,11 @@ again:
          * cadence only after ten consecutive fully quiet polls. */
         chosen=p1602_usb_mid_choose(chosen,next_ms,quiet99,p1599_usb_quiet);
         if(chosen==4&&next_ms==2)__atomic_fetch_add(&p1602_usb_mid,1,__ATOMIC_RELAXED);
+        if(stall1603 && chosen==2 && next_ms==2 && connected && !link_stopped &&
+           !(acm.lines&1) && !host_first_said && !want_return && !want_restart && !want_drop_ms){
+            chosen=4;
+            __atomic_fetch_add(&p1603_usb_mid,1,__ATOMIC_RELAXED);
+        }
         bool slow=chosen==8&&next_ms==2;
         __atomic_fetch_add(slow?&p1599_usb_slow:&p1599_usb_fast,1,__ATOMIC_RELAXED);
         if(p1599_usb_was_slow&&!slow)__atomic_fetch_add(&p1599_usb_restore,1,__ATOMIC_RELAXED);

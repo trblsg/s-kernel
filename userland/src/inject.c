@@ -1170,7 +1170,14 @@ service_notification(__unused void *target, __unused void *refcon, __unused IOHI
     __unused uint32_t type, __unused CFDictionaryRef property)
 {
     struct service *made=refcon;
-    if(p1555_input_on && made && made->p1555_compass)__atomic_fetch_add(&made->p1555_notifies,1,__ATOMIC_RELAXED);
+    if(p1555_input_on && made && made->p1555_compass){
+        unsigned n=__atomic_fetch_add(&made->p1555_notifies,1,__ATOMIC_RELAXED);
+        if(p1602_input_on && n<8){
+            bool dict=property&&CFGetTypeID(property)==CFDictionaryGetTypeID();
+            say("p1603-mag-notify: type=%u dictionary=%u keys=%ld scope=notification_not_subscriber_count\n",
+                type,(unsigned)dict,dict?(long)CFDictionaryGetCount(property):0L);
+        }
+    }
 }
 
 static IOHIDEventRef service_copy_event(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type,
@@ -2118,9 +2125,29 @@ input_thread(__unused void *arg)
         say("p1602-hid: bundle_present=%u scope=real_main_bundle_only_no_identity_override\n",
             (unsigned)(identifier && CFStringGetLength(identifier)>0));
     }
+    /* Narrow pilot for the observed "bundleID ... attributes:(null)"
+     * warning. Use only the actual process bundle ID, no alternate
+     * identity or entitlement. Exact private server acceptance is
+     * measured, not assumed. Keep the legacy NULL fallback on refusal. */
+    CFDictionaryRef attributes1603=NULL;
+    if(p1602_input_on){
+        CFBundleRef main=CFBundleGetMainBundle();
+        CFStringRef identifier=main?CFBundleGetIdentifier(main):NULL;
+        if(identifier && CFGetTypeID(identifier)==CFStringGetTypeID() && CFStringGetLength(identifier)>0){
+            const void *keys[]={CFSTR("bundleID")},*values[]={identifier};
+            attributes1603=CFDictionaryCreate(NULL,keys,values,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+        }
+    }
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
 		/* this waits until the server (this very program) answers */
-		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
+		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], attributes1603);
+        if(attributes1603){
+            say("p1603-hid-client: type=%d attrs=1 created=%u scope=real_bundle_id_pilot\n",types[i],(unsigned)(client!=NULL));
+            if(!client){
+                client=IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
+                say("p1603-hid-client: type=%d attrs=0 created=%u scope=legacy_create_fallback\n",types[i],(unsigned)(client!=NULL));
+            }
+        }
 		if (client == NULL) {
 			say("hakios: input: no HID client of type %d\n", types[i]);
 			continue;
@@ -2132,6 +2159,7 @@ input_thread(__unused void *arg)
 			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
 		}
 	}
+    if(attributes1603)CFRelease(attributes1603);
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false, NULL);
 	}

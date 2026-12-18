@@ -10,7 +10,8 @@ for(const x of ['#define P1602_SHUB_INTID 83u','strcmp(HAKIOS_DEVICE,"starlte")'
 for(const x of ['quiet99=deny==0','n_events!=events99','pep[PEP_IN].active?8u','!want_return&&!want_restart&&!want_drop_ms','p1602_usb_mid_choose(chosen,next_ms,quiet99,p1599_usb_quiet)'])assert(usb.includes(x),x);
 for(const x of ['default_poll && r==IRQ_NONE','lx_p1602_station_quiet()','!restore_pending','p1602_empty=0'])assert(pci.includes(x),x);
 assert(cfg.includes('!__atomic_load_n(&p1602_station_busy,__ATOMIC_ACQUIRE)')&&cfg.includes('c.scan_over,__ATOMIC_ACQUIRE)==1'));
-assert(inj.includes('if(!p1602_input_on || ((struct service *)refcon)->p1602_motion)')&&inj.includes('CFBundleGetIdentifier(main)')&&inj.includes('IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL)'));
+assert(inj.includes('if(!p1602_input_on || ((struct service *)refcon)->p1602_motion)')&&inj.includes('CFBundleGetIdentifier(main)')&&inj.includes('IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL)')&&inj.includes('CFSTR("bundleID")},*values[]={identifier}')&&inj.includes('IOHIDEventSystemClientCreateWithType(NULL, types[i], attributes1603)'));
+assert(usb.includes('deny==(8u|256u) && closed && poll_ms==2')&&usb.includes('!(acm.lines&1) && !host_first_said'));
 assert(gnss.includes('p1602_status_phase?NSEC_PER_SEC/2:0')&&gnss.includes('write_status_impl(true)'));
 const c=`#include <assert.h>
 #include <stdbool.h>
@@ -51,11 +52,11 @@ static void thread_wakeup(event_t e){(void)e;}
 static int assert_wait_deadline(event_t e,int mode,uint64_t d){(void)e;(void)mode;assert(masked);deadline_seen=d;waits++;return THREAD_WAITING;}
 static int current_thread(void){return 0;}
 static int clear_wait(int t,int w){(void)t;(void)w;clears++;return 0;}
-static int thread_block(int c){(void)c;if(fire_mode==1){high=1;handler(NULL,83);return THREAD_AWAKENED;}if(fire_mode==2){high=1;return THREAD_TIMED_OUT;}if(fire_mode==3){high=0;handler(NULL,83);return THREAD_AWAKENED;}return THREAD_TIMED_OUT;}
+static int thread_block(int c){(void)c;if(fire_mode==1){high=1;handler(NULL,83);return THREAD_AWAKENED;}if(fire_mode==2){high=1;return THREAD_TIMED_OUT;}if(fire_mode==3){high=0;handler(NULL,83);return THREAD_AWAKENED;}if(fire_mode==4){high=1;regs[0xa04/4]|=128;return THREAD_TIMED_OUT;}return THREAD_TIMED_OUT;}
 ${cut(sh,'#define P1602_SHUB_INTID','void hakios_p1602_shub_report')}
-${cut(usb,'static unsigned p1602_usb_mid_choose(','static unsigned p1599_usb_choose(')}
+${cut(usb,'static bool p1603_usb_stall(','static unsigned p1599_usb_choose(')}
 ${cut(pci,'static unsigned p1602_poll_interval(','static unsigned\np1600_poll_interval(')}
-static void reset_pilot(void){p1602_shub_attached=p1602_shub_fault=false;p1602_shub_proof=p1602_shub_empty=0;high=0;fire_mode=0;gnss=0;masked=1;regs[0x40/4]=0x1234567;regs[0x704/4]=0x23456789;regs[0x904/4]=0x55;attach_error=ignore_con=0;}
+static void reset_pilot(void){p1602_shub_attached=p1602_shub_fault=false;p1602_shub_proof=p1602_shub_empty=0;p1603_shub_retry_at=0;p1603_shub_retried=false;high=0;fire_mode=0;gnss=0;masked=1;regs[0x40/4]=0x1234567;regs[0x704/4]=0x23456789;regs[0x904/4]=0x55;attach_error=ignore_con=0;}
 int main(void){
  reset_pilot();profile=0;p1602_shub_start();assert(!p1602_shub_attached);profile=1;
  p1602_shub_start();assert(p1602_shub_attached&&p1602_shub_admissions==1&&masked);
@@ -71,6 +72,16 @@ int main(void){
  reset_pilot();ignore_con=1;p1602_shub_start();assert(!p1602_shub_attached&&p1602_shub_fault);
  reset_pilot();p1602_shub_start();fire_mode=3;for(unsigned i=0;i<8;i++)assert(p1602_shub_idle(wall+300000));assert(!p1602_shub_attached&&p1602_shub_fault);
  reset_pilot();p1602_shub_start();spi_errors++;assert(!p1602_shub_idle(wall+300000)&&!p1602_shub_attached);
+ reset_pilot();p1602_shub_start();for(unsigned i=0;i<3;i++){high=0;fire_mode=1;assert(p1602_shub_idle(wall+300000));}
+ high=0;fire_mode=4;assert(p1602_shub_idle(wall+300000)&&!p1602_shub_attached&&p1603_shub_boundary==1&&p1603_shub_retry_at>wall);
+ p1603_shub_maybe_retry();assert(!p1602_shub_attached);wall=p1603_shub_retry_at+1;
+ p1603_shub_maybe_retry();assert(!p1602_shub_attached);high=0;fire_mode=0;gnss=1;p1603_shub_maybe_retry();assert(!p1602_shub_attached);
+ gnss=0;p1603_shub_maybe_retry();assert(p1602_shub_attached&&p1603_shub_retried&&p1603_shub_retry==1&&p1602_shub_proof==0);
+ for(unsigned i=0;i<3;i++){high=0;fire_mode=1;assert(p1602_shub_idle(wall+300000));}
+ high=0;fire_mode=4;assert(p1602_shub_idle(wall+300000)&&!p1602_shub_attached&&!p1603_shub_retry_at);
+ unsigned stalled=0;for(unsigned i=0;i<249;i++)assert(!p1603_usb_stall(1,0,&stalled));
+ assert(p1603_usb_stall(1,0,&stalled));assert(!p1603_usb_stall(1,1,&stalled)&&stalled==0);
+ stalled=250;assert(!p1603_usb_stall(0,0,&stalled)&&stalled==0);
  assert(p1602_usb_mid_choose(2,2,1,9)==2&&p1602_usb_mid_choose(2,2,1,10)==4);
  assert(p1602_usb_mid_choose(2,2,0,50)==2&&p1602_usb_mid_choose(8,2,1,50)==8&&p1602_usb_mid_choose(20,20,1,50)==20);
  unsigned streak=0;for(unsigned i=0;i<249;i++)assert(p1602_poll_interval(4,1,&streak)==4);

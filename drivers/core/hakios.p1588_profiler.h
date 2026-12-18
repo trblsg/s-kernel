@@ -299,7 +299,7 @@ static void p1588_stack(struct p1588_cohort *c,struct proc *proc,unsigned code){
      * stack budget; no additional user memory access or path identifiers. */
     bool poster_split=c==&p1588_cohorts[4][4]||c==&p1588_cohorts[5][4];
     bool split=loc_split||poster_split;
-    unsigned late=poster_split?(code==3||code==5||code==10||code==92||code==216||code==220):
+    unsigned late=poster_split?(code==3||code==5||code==10||code==92||code==128||code==216||code==220):
         (loc_split && mach_absolute_time()>=27ull*26000000ull);
     unsigned limit=split?P1588_STACKS/2:P1588_STACKS;
     if(__atomic_fetch_add(&c->sys[code].stack_claims[late],1,__ATOMIC_RELAXED)>=4){
@@ -561,14 +561,25 @@ void hakios_p1588_dump_sys(unsigned phase,unsigned i,unsigned compact,int (*emit
     /* Prioritize hottest sampled CPU syscalls, then highest call counts.
      * Publish up to 2 distinct stacks per selected code, immutable slots. */
     unsigned selected[P1588_STACKS]={0},printed=0;
-    for(unsigned pass=0;pass<2 && printed<(compact?1u:8u);pass++){
-        unsigned metric=pass?0:1;
-        for(unsigned k=0;k<ntops[metric] && printed<(compact?1u:8u);k++){
-            unsigned code=tops[metric][k],per=0;
-            for(unsigned rank=0;rank<P1588_STACKS && per<2 && printed<(compact?1u:8u);rank++){
+    /* A compact late Poster report must publish a filesystem witness
+     * independently of its single general stack. Use rename first,
+     * then other reserved FS slots; keep at most two extra rows. */
+    bool late_poster=compact && (phase==5||phase==6) && i==4;
+    unsigned cap=compact?(late_poster?3u:1u):8u;
+    for(unsigned pass=0;pass<(late_poster?4u:2u) && printed<cap;pass++){
+        bool fs_pass=late_poster && pass<2;
+        unsigned metric=(pass&1u)?0:1;
+        unsigned limit=fs_pass?pass+1u:cap;
+        for(unsigned k=0;k<(fs_pass?1u:ntops[metric]) && printed<limit;k++){
+            unsigned code=fs_pass?128u:tops[metric][k],per=0;
+            for(unsigned rank=0;rank<P1588_STACKS && per<2 && printed<limit;rank++){
                 unsigned j=phase==1&&i==0?(rank+P1588_STACKS/2)%P1588_STACKS:rank;
                 struct p1588_stack_row *r=&c->stack[j];
-                if(selected[j]||!__atomic_load_n(&r->valid,__ATOMIC_ACQUIRE)||r->code!=code||!r->n)continue;
+                if(selected[j]||!__atomic_load_n(&r->valid,__ATOMIC_ACQUIRE)||!r->n)continue;
+                if(fs_pass){
+                    if(j<P1588_STACKS/2 || (pass==0 && r->code!=128u))continue;
+                    code=r->code;
+                }else if(r->code!=code)continue;
                 unsigned repeats=1;selected[j]=1;
                 for(unsigned z=0;z<P1588_STACKS;z++){
                     struct p1588_stack_row *q=&c->stack[z];

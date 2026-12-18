@@ -732,6 +732,10 @@ extern void gic_v3_spi_detach(uint32_t);
 static bool p1602_shub_attached,p1602_shub_fault;
 static uint32_t p1602_shub_saved_con,p1602_shub_saved_mask,p1602_shub_saved_pin,p1602_shub_errors;
 static unsigned p1602_shub_seq,p1602_shub_proof,p1602_shub_empty;
+static uint64_t p1603_shub_retry_at,p1603_shub_boundary,p1603_shub_retry,p1603_shub_hard;
+static uint64_t p1603_shub_last_at,p1603_shub_last_deadline;
+static unsigned p1603_shub_last_flags;
+static bool p1603_shub_retried;
 static uint64_t p1602_shub_irqs,p1602_shub_waits,p1602_shub_timeouts,p1602_shub_missed,p1602_shub_fallbacks,p1602_shub_admissions,p1602_shub_qualified;
 static void p1602_shub_irq(__unused void *ctx,uint32_t id){
     gic_v3_spi_mask(id);
@@ -740,6 +744,7 @@ static void p1602_shub_irq(__unused void *ctx,uint32_t id){
     thread_wakeup((event_t)&p1602_shub_seq);
 }
 static void p1602_shub_stop(void){
+    p1603_shub_retry_at=0; /* all generic stops cancel any retry */
     if(!p1602_shub_attached)return;
     gic_v3_spi_mask(P1602_SHUB_INTID);
     wr(alive,P1602_SHUB_MASK,rd(alive,P1602_SHUB_MASK)|P1602_SHUB_BIT);
@@ -760,7 +765,7 @@ static void p1602_shub_start(void){
     if(gic_v3_spi_attach(P1602_SHUB_INTID,false,p1602_shub_irq,NULL)!=KERN_SUCCESS){
         p1602_shub_fault=true;__atomic_fetch_add(&p1602_shub_fallbacks,1,__ATOMIC_RELAXED);return;
     }
-    p1602_shub_attached=true;gic_v3_spi_mask(P1602_SHUB_INTID);
+    p1602_shub_attached=true;p1602_shub_proof=0;p1602_shub_empty=0;gic_v3_spi_mask(P1602_SHUB_INTID);
     wr(alive,P1602_SHUB_MASK,rd(alive,P1602_SHUB_MASK)|P1602_SHUB_BIT);
     wr(alive,P1602_SHUB_CON,(rd(alive,P1602_SHUB_CON)&~P1602_SHUB_FIELD)|(1u<<P1602_SHUB_SHIFT));
     wr(alive,BANK_GPA1,(rd(alive,BANK_GPA1)&~P1602_SHUB_FIELD)|P1602_SHUB_FIELD);
@@ -776,6 +781,21 @@ static void p1602_shub_start(void){
     else __atomic_fetch_add(&p1602_shub_admissions,1,__ATOMIC_RELAXED);
 }
 static unsigned p1602_shub_watchdog(unsigned proof){return proof>=3?8u:4u;}
+/* After the complete P1602 rollback, allow one fresh qualification
+ * only for a level-high timeout with a captured EINT pending witness.
+ * Stock polling must have drained the request and run for >=1s. */
+static void p1603_shub_maybe_retry(void){
+    if(!p1603_shub_retry_at)return;
+    if(spi_errors!=p1602_shub_errors){p1603_shub_retry_at=0;return;}
+    if(mach_absolute_time()<p1603_shub_retry_at || host_req() || gnss_pending())return;
+    p1603_shub_retry_at=0;
+    if(p1603_shub_retried || pin_con(alive,BANK_GPA1,PIN_HOST_REQ)!=0)return;
+    p1603_shub_retried=true;
+    __atomic_fetch_add(&p1603_shub_retry,1,__ATOMIC_RELAXED);
+    p1602_shub_fault=false;
+    p1602_shub_start();
+    if(!p1602_shub_attached)p1602_shub_fault=true;
+}
 static bool p1602_shub_idle(uint64_t deadline){
     if(!p1602_shub_attached)return false;
     if(spi_errors!=p1602_shub_errors){p1602_shub_stop();return false;}
@@ -792,13 +812,29 @@ static bool p1602_shub_idle(uint64_t deadline){
         (void)clear_wait(current_thread(),THREAD_AWAKENED);
     __atomic_fetch_add(&p1602_shub_waits,1,__ATOMIC_RELAXED);
     wait_result_t w=thread_block(THREAD_CONTINUE_NULL);
+    bool pre_high=false,pre_pending=false;
+    if(w==THREAD_TIMED_OUT){
+        pre_high=host_req();
+        pre_pending=(rd(alive,P1602_SHUB_PEND)&P1602_SHUB_BIT)!=0;
+    }
     gic_v3_spi_mask(P1602_SHUB_INTID);
     bool irq=seq!=__atomic_load_n(&p1602_shub_seq,__ATOMIC_ACQUIRE),high=host_req();
     if(w==THREAD_TIMED_OUT)__atomic_fetch_add(&p1602_shub_timeouts,1,__ATOMIC_RELAXED);
     if(irq && high){if(p1602_shub_proof<3 && ++p1602_shub_proof==3)__atomic_fetch_add(&p1602_shub_qualified,1,__ATOMIC_RELAXED);p1602_shub_empty=0;}
     else if(irq && !high && ++p1602_shub_empty>=8)p1602_shub_stop();
     else if(w==THREAD_TIMED_OUT && high && !irq){
-        __atomic_fetch_add(&p1602_shub_missed,1,__ATOMIC_RELAXED);p1602_shub_stop();
+        bool post_pending=(rd(alive,P1602_SHUB_PEND)&P1602_SHUB_BIT)!=0;
+        uint64_t stamp=mach_absolute_time();
+        bool boundary=(pre_pending||post_pending) && p1602_shub_proof>=3 && !p1603_shub_retried;
+        __atomic_store_n(&p1603_shub_last_at,stamp,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_shub_last_deadline,until,__ATOMIC_RELAXED);
+        __atomic_store_n(&p1603_shub_last_flags,(pre_high?1u:0u)|(pre_pending?2u:0u)|(high?4u:0u)|(post_pending?8u:0u),__ATOMIC_RELAXED);
+        __atomic_fetch_add(&p1602_shub_missed,1,__ATOMIC_RELAXED);
+        p1602_shub_stop();
+        if(boundary){
+            __atomic_fetch_add(&p1603_shub_boundary,1,__ATOMIC_RELAXED);
+            p1603_shub_retry_at=stamp+26000000ull;
+        }else __atomic_fetch_add(&p1603_shub_hard,1,__ATOMIC_RELAXED);
     }
     return true;
 }
@@ -813,6 +849,17 @@ void hakios_p1602_shub_report(uint64_t at,int (*say)(const char *,...)){
         (unsigned long long)__atomic_load_n(&p1602_flow_sleeps,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1602_shub_admissions,__ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&p1602_shub_qualified,__ATOMIC_RELAXED));
+}
+
+void hakios_p1603_shub_report(uint64_t at,int (*say)(const char *,...));
+void hakios_p1603_shub_report(uint64_t at,int (*say)(const char *,...)){
+    say("p1603-shub: at=%llu boundary=%llu retry=%llu hard=%llu last_at=%llu deadline=%llu flags=%u scope=rollback_then_single_requalification\n",
+        (unsigned long long)at,(unsigned long long)__atomic_load_n(&p1603_shub_boundary,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_shub_retry,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_shub_hard,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_shub_last_at,__ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&p1603_shub_last_deadline,__ATOMIC_RELAXED),
+        __atomic_load_n(&p1603_shub_last_flags,__ATOMIC_RELAXED));
 }
 
 static void
@@ -2770,6 +2817,7 @@ run(void)
 			gnss_do();
 		}
 		__atomic_store_n(&p127_shub_mask,ssp.enabled,__ATOMIC_RELEASE);
+        p1603_shub_maybe_retry();
 		pump(100, gnss_pending);
 		if (say_s != 0 && now_ns() - said_ns >= (uint64_t)say_s * NSEC_PER_SEC) {
 			tally_say((uint32_t)((now_ns() - said_ns) / NSEC_PER_SEC));
